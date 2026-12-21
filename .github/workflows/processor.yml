@@ -176,7 +176,8 @@ jobs:
       - name: 'Build · processor binary'
         shell: pwsh
         env:
-          GOCACHE: ${{ github.workspace }}/.gocache
+          GOCACHE: ${{ github.workspace }}/backend/.gocache
+        working-directory: backend
         run: backend/.github/scripts/processor/build.ps1
 
       - name: 'Cache · save Go modules'
@@ -282,6 +283,7 @@ jobs:
           PROCESSOR_MAX_HEIGHT: '0'
           PROCESSOR_LOUDNORM: 'false'
           PROCESSOR_TRANSCODE_CONCURRENCY: '1'
+        working-directory: backend
         run: backend/.github/scripts/processor/run.ps1
 
       # ── summary ──────────────────────────────────────────────────────────
@@ -291,4 +293,5 @@ jobs:
         env:
           NODE_ID: ${{ matrix.node }}
           TRIGGERED_BY: ${{ inputs.triggered_by || 'manual' }}
+        working-directory: backend
         run: backend/.github/scripts/processor/summary.ps1
