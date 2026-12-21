@@ -225,7 +225,7 @@ jobs:
           echo "USERPROFILE=$env:USERPROFILE" >> $env:GITHUB_ENV
           echo "HOME=$env:USERPROFILE" >> $env:GITHUB_ENV
           $repoName = ($env:GITHUB_REPOSITORY -split '/')[-1]
-          echo "REPO_DIR=D:\repos\$repoName" >> $env:GITHUB_ENV
+          echo "REPO_DIR=D:\repos\$repoName\backend" >> $env:GITHUB_ENV
           Remove-Item "D:\repos\$repoName\tunnel-url.txt" -Force -ErrorAction SilentlyContinue
           echo "START_TIME=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
           # Self-cancel instead of queuing: if another run may still be
