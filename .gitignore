@@ -33,7 +33,9 @@ keys.b64
 **/__pycache__/
 **/dist/
 **/build/
-**/logs/
+# (log dirs use *.log rule instead)
+backend/logs/*.log
+backend/logs/*.txt
 **/db-backups/
 **/videos/
 **/screenshots/
