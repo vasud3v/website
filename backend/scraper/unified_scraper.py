@@ -1473,6 +1473,7 @@ def run_unified_sync_cycle(
     workers: int = 3,
     supabase_deadline: Optional[float] = None,
     cycle_rotation: int = 0,
+    feeds: Optional[set] = None,
 ) -> Dict[str, int]:
     """Executes a single combined sync cycle across target websites.
 
@@ -1522,6 +1523,8 @@ def run_unified_sync_cycle(
     if len(feed_plan) > 1:
         shift = int(cycle_rotation) % len(feed_plan)
         feed_plan = feed_plan[shift:] + feed_plan[:shift]
+    if feeds:
+        feed_plan = [key for key in feed_plan if key in feeds]
 
     def feed_budget(key: str, feeds_left: int) -> Optional[float]:
         """This feed's slice of what is left of the session."""
@@ -1684,6 +1687,7 @@ def run_continuous_daemon(
     fs_pages: int = 1,
     st_pages: int = 1,
     deep_chunk_pages: int = 20,
+    feeds: Optional[set] = None,
 ) -> None:
     """
     Runs a continuous multi-site scraping daemon.
@@ -1871,6 +1875,7 @@ def run_continuous_daemon(
                 workers=workers,
                 supabase_deadline=supabase_handoff_deadline,
                 cycle_rotation=session_rotation,
+                feeds=feeds,
             )
             session_rotation = (session_rotation + 1) % max(1, len(FEED_ROTATION))
             try:
@@ -1906,6 +1911,7 @@ if __name__ == "__main__":
     parser.add_argument("--session-minutes", type=int, default=300, help="Max session duration in minutes (default: 300)")
     parser.add_argument("--interval", type=int, default=60, help="Seconds between scan cycles (default: 60)")
     parser.add_argument("--workers", type=int, default=3, help="Concurrent workers for detail resolver (default: 3)")
+    parser.add_argument("--feeds", default="", help="Comma-separated feed keys to restrict the daemon to (e.g. viral-mms,supjav,myanmar). Default: all feeds")
     parser.add_argument("--mms-pages", type=int, default=1, help="Pages of Viral MMS to scrape")
     parser.add_argument("--jav-pages", type=int, default=1, help="Pages of Japanese JAV to scrape per category")
     parser.add_argument("--of-pages", type=int, default=1, help="Pages of OnlyFans to scrape per site")
@@ -1975,6 +1981,7 @@ if __name__ == "__main__":
         else:
             log("[STOP] Supabase unavailable; 911 Tanhua sync did not start.")
     elif args.daemon:
+        feed_filter = {f.strip() for f in args.feeds.split(",") if f.strip()} or None
         run_continuous_daemon(
             session_minutes=args.session_minutes,
             interval_seconds=args.interval,
@@ -1983,6 +1990,7 @@ if __name__ == "__main__":
             fs_pages=args.fs_pages,
             st_pages=args.st_pages,
             deep_chunk_pages=args.deep_chunk_pages,
+            feeds=feed_filter,
         )
     else:
         run_unified_sync_cycle(
