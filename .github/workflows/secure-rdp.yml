@@ -56,10 +56,6 @@ env:
   SESSION_RUN_MAX_MIN: '355'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
-defaults:
-  run:
-    working-directory: backend
-
 jobs:
   # Resolve the recorder matrix once. ONE repo runs the whole recording fleet:
   # repo variable RECORDER_NODES = ["node-1","node-2","node-3","node-4","node-5"]
@@ -284,7 +280,7 @@ jobs:
       # bounded by the slowest task instead of the sum.
       - name: Parallel Setup
         shell: pwsh
-        run: pwsh ./scripts/parallel-setup.ps1
+        run: pwsh backend/scripts/parallel-setup.ps1
 
       # Save before the 6h keep-alive loop so cancelled runs still persist caches.
       - name: Save tools cache
@@ -337,7 +333,7 @@ jobs:
         if: always()
         continue-on-error: true
         shell: pwsh
-        run: pwsh ./scripts/prepare-cookies.ps1
+        run: pwsh backend/scripts/prepare-cookies.ps1
 
       # 6h recording loop. Passes cookie-grab bounds so the DVR's own refresh
       # stays within the same limits as the dedicated prep step. The thumbnail
@@ -348,7 +344,7 @@ jobs:
         env:
           GRAB_TOTAL_TIMEOUT: '240'
           SCRAPLING_BUDGET: '120'
-        run: pwsh ./scripts/keep-alive.ps1
+        run: pwsh backend/scripts/keep-alive.ps1
 
       - name: Restore Network for Upload
         if: always()
