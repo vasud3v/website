@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chuglii scraper fleet — audit &amp; fixes</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#131823; --panel2:#171d2b; --line:#25304a;
+    --ink:#e7ecf6; --muted:#93a1bd; --dim:#6b7a99;
+    --ok:#3ddc97; --warn:#ffc857; --bad:#ff5d6c; --fix:#5aa9ff; --acc:#a78bfa;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;}
+  .wrap{max-width:1180px;margin:0 auto;padding:40px 24px 80px}
+  header{border-bottom:1px solid var(--line);padding-bottom:26px;margin-bottom:34px}
+  h1{font-size:29px;line-height:1.25;margin:0 0 10px;letter-spacing:-.02em}
+  h2{font-size:19px;margin:44px 0 14px;letter-spacing:-.01em}
+  h3{font-size:14px;margin:22px 0 8px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+  p{margin:0 0 12px;color:var(--muted)}
+  .lede{font-size:16px;color:var(--ink);max-width:74ch}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:12px;margin:26px 0 8px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .kpi b{display:block;font:600 25px/1.15 var(--mono);color:var(--ink);letter-spacing:-.03em}
+  .kpi span{display:block;font-size:12px;color:var(--dim);margin-top:5px;text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0 6px;font-size:14px}
+  th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);font-weight:600;
+     background:var(--panel2);position:sticky;top:0}
+  tr:hover td{background:#101623}
+  code{font-family:var(--mono);font-size:12.5px;background:#0d121c;border:1px solid var(--line);
+       border-radius:4px;padding:1px 5px;color:#cfe0ff}
+  .pill{display:inline-block;font:600 11px/1 var(--mono);padding:4px 8px;border-radius:999px;
+        white-space:nowrap;letter-spacing:.02em}
+  .p-bad{background:rgba(255,93,108,.14);color:var(--bad);border:1px solid rgba(255,93,108,.4)}
+  .p-warn{background:rgba(255,200,87,.12);color:var(--warn);border:1px solid rgba(255,200,87,.38)}
+  .p-ok{background:rgba(61,220,151,.12);color:var(--ok);border:1px solid rgba(61,220,151,.36)}
+  .p-fix{background:rgba(90,169,255,.12);color:var(--fix);border:1px solid rgba(90,169,255,.38)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin:16px 0}
+  .card.bad{border-left:3px solid var(--bad)}
+  .card.good{border-left:3px solid var(--ok)}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:820px){.row{grid-template-columns:1fr}}
+  ul{margin:8px 0 12px;padding-left:20px;color:var(--muted)}
+  li{margin:5px 0}
+  .timeline{font-family:var(--mono);font-size:13px;background:#0d121c;border:1px solid var(--line);
+    border-radius:10px;padding:14px 16px;overflow-x:auto;color:#b9c7e2;white-space:pre}
+  .split{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+  .big{font:600 16px/1.45 var(--mono);color:var(--ink)}
+  footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);color:var(--dim);font-size:13px}
+  a{color:var(--fix)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="split" style="margin-bottom:12px">
+    <span class="pill p-fix">audit</span>
+    <span class="pill p-ok">fixed &amp; deployed</span>
+    <span class="pill p-bad">2 data-loss incidents</span>
+  </div>
+  <h1>Chuglii scraper fleet — deep log audit and fixes</h1>
+  <p class="lede">Three production runs were read end to end (fleet 46004601681, fleet
+  46050520954, maintenance 46093407022), then every category website was re-probed live.
+  Two of the failures were losing catalogue data, not just time. Everything listed here is
+  fixed, tested and pushed; the first post-fix run completed and self-chained instead of
+  being cancelled at the job timeout.</p>
+  <div class="kpis">
+    <div class="kpi"><b>10,512</b><span>live ids wrongly marked dead — restored</span></div>
+    <div class="kpi"><b>5h25m</b><span>sessions that died at the job timeout before</span></div>
+    <div class="kpi"><b>10/10</b><span>feeds ran in the verification session</span></div>
+    <div class="kpi"><b>210</b><span>tests passing (was 177)</span></div>
+  </div>
+</header>
+
+<h2>1. The session died before most feeds ran</h2>
+<div class="card bad">
+  <div class="split"><span class="pill p-bad">critical</span><span class="big">One feed could consume a whole 4-hour session</span></div>
+  <p style="margin-top:10px">Reconstructed from the run timestamp columns:</p>
+  <div class="timeline">13:09:47  daemon starts (session 240 min, job timeout 325 min)
+13:09:49  DEEP backfill begins        ← 88 min, budget was 60 min
+14:37:35  >>> CYCLE #1
+14:50:49  FEED 6/6 Chinese starts
+18:34:19  job timeout kills the run   ← 3h44m inside the Chinese feed
+          ✗ feeds 7 (fangsung) and 8 (studios) NEVER ran
+          ✗ checkpoint commit never ran
+          ✗ successor never dispatched → 24/7 chaining stopped</div>
+  <ul style="margin-top:14px">
+    <li><b>Cause:</b> no feed had a budget. <code>run_category_crawl</code> looped 37 zones with no deadline, and the deep-backfill chunk only checked its deadline <i>between</i> chunks (a 20-page chunk took 100 min).</li>
+    <li><b>Extra loss:</b> cursors only advanced when a chunk <i>returned</i>, so the 53 minutes spent on zone 20340496 were thrown away and the next session re-crawled the same pages.</li>
+  </ul>
+  <h3>Fix</h3>
+  <ul>
+    <li>New <code>scraper/budget.py</code>: every feed gets <code>remaining ÷ feeds_left</code> (floor 240 s); a fast feed returns its unused time to the pool.</li>
+    <li><code>FEED_ROTATION</code> rotates each cycle — the feed that went last goes first next time.</li>
+    <li>Every <code>run_*_sync</code> and <code>run_category_crawl</code> checks the deadline <b>before each page</b>, so a stopped chunk still keeps the pages it stored.</li>
+    <li>Deep backfill passes the deadline into each chunk; session default 240 → 280 min inside the 325-min timeout.</li>
+  </ul>
+</div>
+
+<h2>2. A site outage was recorded as 10,512 dead videos</h2>
+<div class="card bad">
+  <div class="split"><span class="pill p-bad">data loss</span><span class="big">HTTP 200 + “Internal server error.” read as “no videos”</span></div>
+  <p style="margin-top:10px"><code>borntobefuck.com</code>’s origin returned <b>HTTP 200</b> with a
+  22-byte body for hours. The id sweep read “no title on the page” as “video is gone”:</p>
+  <table>
+    <thead><tr><th>Hour (UTC)</th><th>dead</th><th>stored</th><th>Reading</th></tr></thead>
+    <tbody>
+      <tr><td>2026-11-27 02:00</td><td>761</td><td>1,345</td><td><span class="pill p-ok">healthy</span></td></tr>
+      <tr><td>2026-11-27 17:00</td><td>3,474</td><td>0</td><td><span class="pill p-bad">outage</span></td></tr>
+      <tr><td>2026-11-28 02:00</td><td>3,582</td><td>0</td><td><span class="pill p-bad">outage</span></td></tr>
+    </tbody>
+  </table>
+  <p>Proof it was the site and not the catalogue: the very next step in the same job,
+  <code>verify_dead.py</code>, re-checked 975 of those records and found <b>974 alive</b>.
+  Because the known-id ledger is returned regardless of <code>status</code>, those rows
+  would have blocked re-ingest permanently.</p>
+  <h3>Fix</h3>
+  <ul>
+    <li><code>net.is_origin_error_page()</code> + <code>Page.error</code>: an origin error page is never content, never cached and never proof a URL is gone (detected from the edge’s echoed <code>status: 500</code> header or an error phrase inside a body too small to be a page).</li>
+    <li>Sweep circuit breaker: if ≥95 % of 40 verdicts are “dead”, it stops, persists nothing and holds its cursor.</li>
+    <li><code>scrape_metadata_from_watch</code>/<code>player_fragment</code> return <code>UNAVAILABLE</code> (not <code>None</code>) when a page could not be read → retried, never written off.</li>
+    <li>Ledger repaired in production: <b>10,512</b> false “dead” rows forgotten, cursor rewound to 25,247 so the sweep re-probes them honestly. Dead count 11,522 → 1,010.</li>
+  </ul>
+</div>
+
+<h2>3. Every category website, re-checked live</h2>
+<p>Each adapter was called directly against the origin (scrapling / curl_cffi, Chrome
+fingerprint) and the card count compared with the checkpoint backlog.</p>
+<table>
+  <thead><tr><th>Category</th><th>Source</th><th>Live probe</th><th>Status</th></tr></thead>
+  <tbody>
+    <tr><td>Viral MMS</td><td>spicymms</td><td>20 cards · 441 pages</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Viral MMS</td><td>desi49</td><td>56 cards · 460 pages</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Viral MMS</td><td>mydesi</td><td>56 cards · 56 pages</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Viral MMS</td><td>indianbfclips</td><td>20 cards · 1,211 pages</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Japanese JAV</td><td>supjav.com</td><td>Cloudflare solved, 24 cards/category</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Myanmar</td><td>buumal</td><td>20 cards</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Myanmar</td><td>samusar</td><td>20 cards</td><td><span class="pill p-warn">deadline kwarg bug — fixed</span></td></tr>
+    <tr><td>OnlyFans</td><td>influencersgonewild</td><td>14 cards</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>OnlyFans</td><td>sheeshfans</td><td>20 cards · 792 pages</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>OnlyFans</td><td>uncutx (PostgREST)</td><td>1,000 rows</td><td><span class="pill p-warn">416 read as an error — fixed</span></td></tr>
+    <tr><td>OnlyFans</td><td>borntobefuck</td><td>origin returns <code>Internal server error.</code></td><td><span class="pill p-bad">site down — handled</span></td></tr>
+    <tr><td>Voyeur House</td><td>voyeur-house.org</td><td>50 cards · 789 pages</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Voyeur House</td><td>reallifecam.to</td><td>36 cards · 560 pages</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Voyeur House</td><td>hotscopes ×3</td><td>403 Turnstile on every page, even via a solved browser</td><td><span class="pill p-bad">blocked at origin</span></td></tr>
+    <tr><td>Chinese</td><td>uxj.838238.xyz</td><td>37 zones, 20 cards each</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Fangsung</td><td>fangsung.com</td><td>10 region terms, 19–20 cards</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Studios</td><td>madouer.cc</td><td>20 zones, 36 cards</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Studios</td><td>91dasj.com</td><td>5 zones, 38–39 cards</td><td><span class="pill p-ok">parsing</span></td></tr>
+    <tr><td>Studios</td><td>madouhd.cc</td><td>152 zones, 20 cards</td><td><span class="pill p-ok">parsing</span></td></tr>
+  </tbody>
+</table>
+<p><b>Net result:</b> no parsing regression anywhere. The “not scraping everything” symptom
+came from scheduling, dead-route time-outs and one falsely retired ledger — not from broken
+selectors.</p>
+
+<h2>4. Time burned on dead routes</h2>
+<div class="card">
+  <table>
+    <thead><tr><th>Waste</th><th>Evidence</th><th>Fix</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>3× internal curl retries on every direct request</td>
+        <td><code>Proxy 'None' failed (attempt 1…3)</code> 1,235 times; one URL cost 90 s before <code>net.fetch</code> even retried</td>
+        <td>one attempt per fetch; retry policy lives in <code>net.fetch</code></td>
+      </tr>
+      <tr>
+        <td>Direct timeout re-paid forever</td>
+        <td><code>ujx</code> managed ~1 URL per 90 s although a proxy answered</td>
+        <td>a proxy success marks the <b>host</b> egress-blocked</td>
+      </tr>
+      <tr>
+        <td>Host that no route can reach</td>
+        <td>4 min/page on uxj: 20 fetches × (30 s direct + 30 s proxy)</td>
+        <td>after 3 unreachable fetches the host is skipped 10 min; items stay queued</td>
+      </tr>
+      <tr>
+        <td>Hopeless Cloudflare solve every cycle</td>
+        <td>hotscopes.net: 6 browser launches × ~50 s per host</td>
+        <td>2 failed solves → 30-min no-browser cooldown (~9 min → ~1 min/cycle)</td>
+      </tr>
+      <tr>
+        <td>Blocked read as “end of catalogue”</td>
+        <td><code>[-] No Voyeur House cards … Ending crawl</code> after a 403</td>
+        <td><code>ListingUnavailable</code>: cursor kept, site reported <code>blocked</code></td>
+      </tr>
+      <tr>
+        <td>Translation backfill gave up mid-batch</td>
+        <td>697 translated, <b>767 skipped</b> after one rate limit</td>
+        <td>breaker is now a cooldown (60 s → 300 s) that clears on success</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>5. Backlog the fleet is grinding</h2>
+<table>
+  <thead><tr><th>Category</th><th>Zones</th><th>Zones complete</th><th>Pages remaining</th></tr></thead>
+  <tbody>
+    <tr><td>Chinese (uxj)</td><td>48</td><td>9</td><td>17,170</td></tr>
+    <tr><td>Studios (madouer/dasj91/madouhd)</td><td>178</td><td>0</td><td>18,181</td></tr>
+    <tr><td>Voyeur House</td><td>5</td><td>1</td><td>2,289</td></tr>
+    <tr><td>Fangsung</td><td>10</td><td>0</td><td>518</td></tr>
+    <tr><td>OnlyFans</td><td>4</td><td>0</td><td>453</td></tr>
+    <tr><td><b>Total</b></td><td><b>245</b></td><td><b>10</b></td><td><b>38,611</b></td></tr>
+  </tbody>
+</table>
+<p>The Chinese origin caps throughput at ~20 detail requests per 15 s regardless of worker
+count (measured: 8 and 14 workers both finish a page in ~15 s), so the backlog is a
+server-side limit, not a client one. What changed is that every session now actually spends
+its time grinding instead of dying inside cycle #1.</p>
+
+<h2>6. Verification</h2>
+<p>Verified in production, not just in tests. Run <b>46125781105</b> (20-minute session,
+final code) exercised all ten feeds:</p>
+<table>
+  <thead><tr><th>Feed</th><th>Slice given</th><th>Actually used</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>1 Viral MMS</td><td>4.0 min</td><td>0.0 min</td><td>top of catalogue already indexed</td></tr>
+    <tr><td>1b Viral MMS sites</td><td>4.0 min</td><td>1.1 min</td><td><b>+40</b> videos</td></tr>
+    <tr><td>2 SupJav</td><td>4.0 min</td><td>1.5 min</td><td><b>+72</b> videos</td></tr>
+    <tr><td>3 Myanmar</td><td>4.0 min</td><td>0.1 min</td><td><b>+20</b> videos</td></tr>
+    <tr><td>3b Samusar</td><td>4.0 min</td><td>0.1 min</td><td><b>+24</b> videos (no longer fails)</td></tr>
+    <tr><td>4 OnlyFans</td><td>4.0 min</td><td>1.0 min</td><td><b>+32</b> videos</td></tr>
+    <tr><td>5 Voyeur House</td><td>4.0 min</td><td>4.2 min</td><td><b>+50</b> videos</td></tr>
+    <tr><td>6 Chinese</td><td>4.0 min</td><td>1.6 min</td><td><span class="pill p-warn">origin unreachable</span> bailed out, items queued</td></tr>
+    <tr><td>7 Fangsung</td><td>4.0 min</td><td>1.5 min</td><td><b>+2</b> videos — <i>first time it ever ran</i></td></tr>
+    <tr><td>8 Studios</td><td>4.0 min</td><td>4.2 min</td><td>crawled — <i>first time it ever ran</i></td></tr>
+  </tbody>
+</table>
+<div class="card good">
+  <h3 style="margin-top:0">What the log says end to end</h3>
+  <div class="timeline">[BUDGET] feed [chinese] has 4.0 min of this session
+[SKIP]   uxj.838238.xyz is unreachable through every route; remaining zones resume next cycle
+[DONE]   feed [chinese] finished in 1.6 min
+[BUDGET] feed [fangsung] has 4.0 min of this session
+[DONE]   feed [fangsung] finished in 1.5 min
+[BUDGET] feed [studios] has 4.0 min of this session
+[DONE]   feed [studios] finished in 4.2 min
+
+CYCLE SUMMARY | Elapsed: 936.3s | Status: partial
+  - Failed feeds: none
+  - Degraded feeds: chinese, studios, voyeurhouse (items pending retry)
+
+[HANDOFF] Session limit reached (19.8m / 20m)
+[HANDOFF] Exiting cleanly so successor job can run without queuing
+[*] Checkpoint progress detected … committing updates
+[✓] Successor workflow dispatched. 24/7 handoff complete.</div>
+</div>
+<p>Earlier verification run 46122179927 caught three follow-ups that are now fixed as well:
+<code>run_pipeline() got an unexpected keyword argument 'deadline'</code> (samusar feed),
+supjav taking 8.5 min of a 4-min slice (JAV category loop had no deadline check), and the
+Chinese feed spending 8.5 min on an unreachable origin (detection now trips in ~1 min and
+the zone loop stops instead of walking 36 more zones).</p>
+
+<h2>7. What is still outside the code’s control</h2>
+<ul>
+  <li><b>hotscopes.net</b> answers 403 with a Turnstile challenge to this runner on every page, including through a solved browser. It needs a residential proxy or a different egress; until then the three Voyeur House hotscopes sources report <code>blocked</code> instead of pretending to finish.</li>
+  <li><b>borntobefuck.com</b>’s origin is currently down (HTTP 200 + <code>Internal server error.</code>). The sweep and the listing crawl now record <i>nothing</i> for it and retry when it recovers.</li>
+  <li><b>Supabase</b> returned HTTP 530 for ~2 minutes mid-run; the daemon pauses politely and resumes, which is the intended behaviour.</li>
+</ul>
+
+<footer>
+  Tests: <code>python -m pytest tests -q</code> → 210 passing.
+  Regression suites: <code>test_budget.py</code>, <code>test_deadline_crawl.py</code>,
+  <code>test_feed_fairness.py</code>, <code>test_net.py</code> (origin errors, unreachable hosts),
+  <code>test_sweep_ids.py</code> (circuit breaker), <code>test_translate_cache.py</code> (cooldown).
+  Commits: <code>918478f</code>, <code>50d3052</code>, <code>564d948</code>, <code>3333296</code>, <code>7e9db42</code>. Verified by runs <code>46114735791</code>, <code>46122179927</code>, <code>46125781105</code>.
+</footer>
+</div>
+</body>
+</html>

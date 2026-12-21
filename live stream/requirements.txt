@@ -1,0 +1,2 @@
+scrapling>=0.5
+cryptography>=42
