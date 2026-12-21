@@ -1,0 +1,5 @@
+# Search engines must be able to crawl pages to see route-level noindex directives.
+User-agent: *
+Allow: /
+
+Sitemap: https://chuglii.in/sitemap.xml

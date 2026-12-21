@@ -1,0 +1,294 @@
+name: Processor Fleet
+run-name: "Processor Fleet · ${{ inputs.triggered_by || 'manual' }} · #${{ github.run_number }}"
+
+# Dedicated processing node. NEVER records, holds no channel and is never
+# assigned one (role='processor' in the nodes table; the assignment
+# controller skips it). Each session claims queued recordings from
+# processing_queue, downloads the master copy from the master-archive hosts,
+# processes the video with FFmpeg (lossless faststart remux + thumbnails) and
+# uploads it to every playback video host.
+#
+# node-watchman dispatches this workflow whenever no session is running.
+# All PowerShell bodies live in .github/scripts/processor/ so the Actions log
+# shows one clean line per step instead of echoing whole scripts.
+on:
+  workflow_call:
+    inputs:
+      triggered_by:
+        required: false
+        type: string
+        default: ''
+      nodes:
+        required: false
+        type: string
+        default: ''
+      # Node COUNT: generate node-6a, node-6b, ... instead of listing ids
+      # (wraps to node-7a... after 26). Precedence: `nodes` JSON > `count` >
+      # repo var PROCESSOR_NODES > 5-node fallback.
+      count:
+        required: false
+        type: string
+        default: ''
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  # Resolve matrix shards once so single-node mode (default) and multi-node
+  # matrix mode share the exact same safe workflow. Set repo variable
+  # PROCESSOR_NODES='["node-6a","node-6b"]' (or pass input `nodes`, or `count`
+  # to generate node-6a..N) to scale.
+  # prepare job outputs `shards` count so processor scales per-node master host caps.
+  # Scaling note: max-parallel must cover the whole matrix or wave-2 jobs would
+  # start after the first batch finishes; max_parallel = max(8, node count),
+  # capped at 20 (GitHub's concurrent hosted-runner limit for this plan).
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      nodes: ${{ steps.cfg.outputs.nodes }}
+      leader: ${{ steps.cfg.outputs.leader }}
+      workers: ${{ steps.cfg.outputs.workers }}
+      shards: ${{ steps.cfg.outputs.shards }}
+      max_parallel: ${{ steps.cfg.outputs.max_parallel }}
+    steps:
+      - id: cfg
+        shell: pwsh
+        env:
+          INPUT_NODES: ${{ inputs.nodes }}
+          INPUT_COUNT: ${{ inputs.count }}
+          VAR_NODES: ${{ vars.PROCESSOR_NODES }}
+          VAR_RECORDERS: ${{ vars.RECORDER_NODES }}
+          FALLBACK_NODES: '["node-6a","node-6b","node-6c","node-6d","node-6e"]'
+        run: |
+          function Parse-NodeList([string]$json) {
+            if ([string]::IsNullOrWhiteSpace($json)) { return @() }
+            $parsed = $json | ConvertFrom-Json
+            if ($parsed -is [System.Array]) { return @($parsed | ForEach-Object { "$_".Trim() } | Where-Object { $_ -ne '' }) }
+            return @("$parsed".Trim())
+          }
+          $arr = @(Parse-NodeList $env:INPUT_NODES)
+          if ($arr.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($env:INPUT_COUNT)) {
+            $n = 0
+            if (-not [int]::TryParse($env:INPUT_COUNT, [ref]$n) -or $n -lt 1 -or $n -gt 20) { throw "processor count must be an integer 1..20 (got '$($env:INPUT_COUNT)')" }
+            # Keep the existing node-6a..node-6e naming family: node-6a..node-6z,
+            # then node-7a... (0-indexed: floor(i/26)+6, letter i%26).
+            $arr = @(for ($i = 0; $i -lt $n; $i++) { "node-$([math]::Floor($i / 26) + 6)$([char](97 + ($i % 26)))" })
+            Write-Host "Generated $n processor node ids from count"
+          }
+          if ($arr.Count -eq 0) { $arr = @(Parse-NodeList $env:VAR_NODES) }
+          if ($arr.Count -eq 0) { $arr = @(Parse-NodeList $env:FALLBACK_NODES) }
+          $arr = @($arr | Select-Object -Unique)
+          if ($arr.Count -eq 0) { throw "PROCESSOR_NODES resolved to an empty list" }
+          foreach ($n in $arr) {
+            if ($n -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$') { throw "invalid processor node id: $n" }
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:VAR_RECORDERS)) {
+            try {
+              $ra = @((($env:VAR_RECORDERS | ConvertFrom-Json)) | ForEach-Object { "$_".Trim() })
+              $overlap = @($arr | Where-Object { $ra -contains $_ })
+              if ($overlap.Count -gt 0) { throw "recorder/processor node id overlap: $($overlap -join ', ')" }
+            } catch { if ($_.Exception.Message -like 'recorder/processor*') { throw } }
+          }
+          $json = ($arr | ConvertTo-Json -Compress)
+          if ($arr.Count -eq 1 -and -not $json.StartsWith('[')) { $json = "[$json]" }
+          $leader = $arr[0]
+          $shards = "$($arr.Count)"
+          $workers = if ($arr.Count -gt 1) { '2' } else { '5' }
+          $maxParallel = [math]::Max(8, $arr.Count)
+          if ($maxParallel -gt 20) { $maxParallel = 20 }
+          "nodes=$json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "leader=$leader" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "workers=$workers" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "shards=$shards" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "max_parallel=$maxParallel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Matrix nodes=$json leader=$leader workers=$workers shards=$shards max_parallel=$maxParallel"
+
+  processor:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJson(needs.prepare.outputs.max_parallel) }}
+      matrix:
+        node: ${{ fromJson(needs.prepare.outputs.nodes) }}
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: 'Source · checkout'
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 'Bootstrap · runner'
+        shell: pwsh
+        env:
+          PROCESSOR_TRIGGER: ${{ inputs.triggered_by || 'manual' }}
+        run: ./.github/scripts/processor/bootstrap.ps1
+
+      - name: 'Config · write .env'
+        shell: pwsh
+        env:
+          MINI_ENV: ${{ secrets.MINI_ENV }}
+        run: ./.github/scripts/processor/write-env.ps1
+
+      # ── caches + toolchains ──────────────────────────────────────────────
+      - name: 'Cache · Go modules'
+        id: cache-gomod
+        uses: actions/cache@v6
+        with:
+          path: C:/Users/runneradmin/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+
+      - name: 'Cache · Go build'
+        id: cache-gobuild
+        uses: actions/cache@v6
+        with:
+          path: .gocache
+          key: go-build-${{ runner.os }}-${{ hashFiles('go.sum', '**/*.go') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-build-${{ runner.os }}-
+
+      - name: 'Toolchain · Go 1.26'
+        shell: pwsh
+        run: ./.github/scripts/processor/install-go.ps1
+
+      - name: 'Cache · FFmpeg'
+        id: cache-ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: C:/ffmpeg-bin
+          key: ffmpeg-win64-real-v2
+
+      - name: 'Toolchain · FFmpeg'
+        shell: pwsh
+        run: ./.github/scripts/processor/install-ffmpeg.ps1
+
+      - name: 'Cache · save FFmpeg'
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true' && matrix.node == needs.prepare.outputs.leader
+        uses: actions/cache/save@v6
+        with:
+          path: C:/ffmpeg-bin
+          key: ffmpeg-win64-real-v2
+
+      # ── build ────────────────────────────────────────────────────────────
+      - name: 'Build · processor binary'
+        shell: pwsh
+        env:
+          GOCACHE: ${{ github.workspace }}/.gocache
+        run: ./.github/scripts/processor/build.ps1
+
+      - name: 'Cache · save Go modules'
+        if: steps.cache-gomod.outputs.cache-hit != 'true' && matrix.node == needs.prepare.outputs.leader
+        uses: actions/cache/save@v6
+        with:
+          path: C:/Users/runneradmin/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+
+      - name: 'Cache · save Go build'
+        if: steps.cache-gobuild.outputs.cache-hit != 'true' && matrix.node == needs.prepare.outputs.leader
+        uses: actions/cache/save@v6
+        with:
+          path: .gocache
+          key: go-build-${{ runner.os }}-${{ hashFiles('go.sum', '**/*.go') }}
+
+      # ── run ──────────────────────────────────────────────────────────────
+      # Fleet startup: Supabase boots concurrently inside this same fleet run.
+      # Wait briefly so the processor starts against a live DB instead of
+      # hitting HTTP 530 during the first minutes.
+      - name: Wait for Supabase
+        shell: pwsh
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        run: |
+          $base = "$env:SUPABASE_URL".Trim().TrimEnd('/')
+          if (-not $base) { Write-Host "SUPABASE_URL not set - skipping wait"; exit 0 }
+          if ($base -notmatch '^https?://') { $base = "https://$base" }
+          $url = "$base/rest/v1/"
+          for ($i = 1; $i -le 100; $i++) {
+            try {
+              $code = & curl.exe -s -o NUL -w "%{http_code}" --max-time 5 $url 2>$null
+              if ("$code" -match '^[24]\d\d$') { Write-Host "Supabase reachable (HTTP $code) after $($i-1)x3s"; exit 0 }
+            } catch {}
+            Start-Sleep -Seconds 3
+          }
+          Write-Host "::warning::Supabase not reachable after 5 minutes - continuing"
+
+      - name: 'Run · processing node'
+        shell: pwsh
+        env:
+          SESSION_DURATION: '330m'
+          PROCESSOR_MODE: 'true'
+          REFRESH_COOKIES: 'false'
+          NODE_ID: ${{ matrix.node }}
+          PROCESSOR_SHARD_COUNT: ${{ needs.prepare.outputs.shards }}
+          PROCESSOR_MAINTENANCE_LEADER: ${{ matrix.node == needs.prepare.outputs.leader }}
+          PROCESSOR_WORK_DIR: 'D:/videos'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DATABASE_PASSWORD: ${{ secrets.DATABASE_PASSWORD }}
+          DISABLED_UPLOAD_HOSTS: ${{ secrets.DISABLED_UPLOAD_HOSTS }}
+          UPLOADG_TOKEN: ${{ secrets.UPLOADG_TOKEN }}
+          UPLOADG_TOKENS: ${{ secrets.UPLOADG_TOKENS }}
+          # Legacy Uploadg account token: DOWNLOAD-ONLY. A master is only
+          # downloadable by the account that uploaded it, so the backlog recorded
+          # before the 5-account rotation stays readable while uploads spread across
+          # the new tokens (each account has its own daily API download quota).
+          UPLOADG_LEGACY_TOKEN: ${{ secrets.UPLOADG_LEGACY_TOKEN }}
+          UPLOADG_LEGACY_TOKENS: ${{ secrets.UPLOADG_LEGACY_TOKENS }}
+          ORIGRID_API_KEY: ${{ secrets.ORIGRID_API_KEY }}
+          FREEDL_API_KEY: ${{ secrets.FREEDL_API_KEY }}
+          # MewPocket transfer tier. Downloading a master needs nothing (links in
+          # the journal are public), but DELETING the finished copy after the
+          # fan-out authenticates with the archive account — without these the
+          # cleanup silently warns and the storage is never reclaimed.
+          MEWPOCKET_BASE_URL: ${{ secrets.MEWPOCKET_BASE_URL || 'https://mew-pocket.de5.net' }}
+          MEWPOCKET_USERHASH: ${{ secrets.MEWPOCKET_USERHASH }}
+          MEWPOCKET_TOKEN: ${{ secrets.MEWPOCKET_TOKEN }}
+          # Albums for the files this node uploads. The PROCESSOR is what uploads
+          # thumbnails/sprites/previews, so without MEWPOCKET_ALBUM_IMAGE every
+          # MewPocket image landed ungrouped (2026-12-19: three thumbnails in the
+          # account, none in the album).
+          MEWPOCKET_ALBUM_VIDEO: ${{ secrets.MEWPOCKET_ALBUM_VIDEO || 'wtle11' }}
+          MEWPOCKET_ALBUM_IMAGE: ${{ secrets.MEWPOCKET_ALBUM_IMAGE || 'nxtcto' }}
+          MEWPOCKET_DELETE_AFTER_FANOUT: '0'
+          GOFILE_DELETE_AFTER_FANOUT: '0'
+          # PeeStream is an upload-only cold-copy master (never deletes).
+          PEESTREAM_API_KEY: ${{ secrets.PEESTREAM_API_KEY }}
+          # Stream Origin: upload-only cold-copy master (kept forever, original quality).
+          STREAMORIGIN_API_KEY: ${{ secrets.STREAMORIGIN_API_KEY }}
+          VOESX_API_KEY: ${{ secrets.VOESX_API_KEY }}
+          PROCESSOR_POLL_SECONDS: '20'
+          PROCESSOR_MAX_ATTEMPTS: '5'
+          PROCESSOR_RETRY_MINUTES: '10'
+          PROCESSOR_WORKERS: ${{ needs.prepare.outputs.workers }}
+          PROCESSOR_JOB_TIMEOUT_MINUTES: '60'
+          PROCESSOR_MIN_FREE_GB: '20'
+          # Small on purpose: D:/videos/cache is persisted by actions/cache
+          # after the session, and a 6-8 GB entry took so long to upload that
+          # the queued next session sat idle for it (2026-12-20). Masters are
+          # now re-downloadable quota-free from the GoFile transfer tier, so a
+          # 2 GB resume window is enough.
+          PROCESSOR_CACHE_GB: '1'
+          PROCESSOR_RECOVER_MINUTES: '60'
+          PROCESSOR_BACKLOG_ALERT: '25'
+          # Operator alert sink for processor-level incidents (Uploadg daily
+          # download-quota outage, backlog alert). Same Discord webhook the
+          # rest of the fleet alerts through.
+          PROCESSOR_ALERT_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL || secrets.DISCORD_WEBHOOK }}
+          PROCESSOR_COMPRESS: 'auto'
+          PROCESSOR_MAX_HEIGHT: '0'
+          PROCESSOR_LOUDNORM: 'false'
+          PROCESSOR_TRANSCODE_CONCURRENCY: '1'
+        run: ./.github/scripts/processor/run.ps1
+
+      # ── summary ──────────────────────────────────────────────────────────
+      - name: 'Summary · session report'
+        if: always()
+        shell: pwsh
+        env:
+          NODE_ID: ${{ matrix.node }}
+          TRIGGERED_BY: ${{ inputs.triggered_by || 'manual' }}
+        run: ./.github/scripts/processor/summary.ps1

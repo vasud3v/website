@@ -1,0 +1,73 @@
+{
+  "total_ingested": 0,
+  "tanhua911:tanhua-shipin": {
+    "max_pages": 735,
+    "current_page": 265
+  },
+  "tanhua911:zipai-toupai": {
+    "max_pages": 773,
+    "current_page": 263
+  },
+  "tanhua911:mote-sipai": {
+    "max_pages": 224,
+    "current_page": 225,
+    "catalog_completed": true
+  },
+  "tanhua911:yanzhi-dingshe": {
+    "max_pages": 180,
+    "current_page": 181,
+    "catalog_completed": true
+  },
+  "tanhua911:wangbao-chigua": {
+    "max_pages": 186,
+    "current_page": 187
+  },
+  "tanhua911:jiudian-shexiangtou": {
+    "max_pages": 177,
+    "current_page": 178
+  },
+  "tanhua911:sm-tiaojiao": {
+    "max_pages": 169,
+    "current_page": 170
+  },
+  "tanhua911:luoliao": {
+    "max_pages": 144,
+    "current_page": 145,
+    "catalog_completed": true
+  },
+  "tanhua911:zhibo-luping": {
+    "max_pages": 154,
+    "current_page": 155,
+    "catalog_completed": true
+  },
+  "tanhua911:zhifu-youhuo": {
+    "max_pages": 141,
+    "current_page": 142
+  },
+  "tanhua911:huisuo-anmo": {
+    "max_pages": 107,
+    "current_page": 108,
+    "catalog_completed": true
+  },
+  "tanhua911:jietou-chaodi": {
+    "max_pages": 82,
+    "current_page": 83
+  },
+  "tanhua911:zhongkou-jiqing": {
+    "max_pages": 69,
+    "current_page": 70
+  },
+  "tanhua911:jietou-dashan": {
+    "max_pages": 59,
+    "current_page": 60
+  },
+  "tanhua911:xingba-tanhua": {
+    "max_pages": 40,
+    "current_page": 41
+  },
+  "tanhua911:dingmei-tanhua": {
+    "max_pages": 31,
+    "current_page": 32
+  },
+  "timestamp": "2026-12-21 06:35:14"
+}

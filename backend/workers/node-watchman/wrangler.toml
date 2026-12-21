@@ -1,0 +1,37 @@
+name = "node-watchman"
+main = "src/index.js"
+compatibility_date = "2025-04-01"
+
+# Account B (lendijhaatkebaal) is GONE: the GitHub account was suspended
+# (2026-12-15; user API 404, b-node-* last uploaded 2026-12-13). Its vars and
+# the GITHUB_TOKEN_B secret were removed — until then the watchman polled five
+# dead repos every minute and logged runs-API 403s for each. If a replacement
+# account ever comes back, re-add here (docs/SECOND_GITHUB_ACCOUNT_PLAN.md):
+#   GITHUB_OWNER_B = "<owner>"
+#   NODE_REPOS_B   = "node-1,...,node-N"
+#   wrangler secret put GITHUB_TOKEN_B
+[vars]
+GITHUB_OWNER = "apunlegendhai010-cell"
+FLEET_REPO = "chuglii-fleet"
+KEEPER_URL = "https://link-keeper.maskmails.workers.dev"
+MASTER_KEEPER_URL = "https://master-keeper.maskmails.workers.dev"
+
+# The GitHub Personal Access Token (classic with `repo` + `workflow` scopes)
+# used to read workflow runs and dispatch new ones.
+# Set via: wrangler secret put GITHUB_TOKEN
+# Or copy .dev.vars.example -> .dev.vars for local dev.
+
+# Optional Discord webhook for restart/error notifications.
+# Set via: wrangler secret put DISCORD_WEBHOOK_URL
+
+[triggers]
+crons = ["*/1 * * * *"]
+
+# Optional token guarding the public dashboard/metrics pages (sent as
+# 'x-watchman-token' header or ?token= query param). Leave unset for open access.
+# Set via: wrangler secret put DASHBOARD_TOKEN
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+

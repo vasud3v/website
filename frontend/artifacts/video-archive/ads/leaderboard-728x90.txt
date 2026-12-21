@@ -1,0 +1,10 @@
+<!--
+  leaderboard-728x90.txt — 728 x 90 leaderboard
+  Used on: top strip (medium screens), FOOTER (desktop), Browse top,
+  VideoDetail above the player, section dividers.
+
+  Paste your CrakRevenue banner / HTML ad / iframe code below.
+  Rotate several creatives: separate each one with a line containing only
+  three dashes (see README.txt). Empty file = nothing renders (reserved
+  placeholders are off for now).
+-->

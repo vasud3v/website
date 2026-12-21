@@ -1,0 +1,14 @@
+<!--
+  popunder.txt — site-wide POPUNDER (CrakRevenue "Pop Code" / any network)
+
+  Paste your popunder script below, e.g.
+      <script src="https://example.com/pop.js"></script>
+
+  Rotation: one RANDOM creative from this file fires once per page load.
+  Put several codes in and each page load then picks a different
+  network/offer automatically (separate codes with a line of only three
+  dashes — see README.txt). Empty file = no popunder at all.
+
+  Paste starting below this comment.
+-->
+<script src='https://chaturbate.com/affiliates/promotools/popup/LKGEE/popchaturbate.js' type='text/javascript'></script>

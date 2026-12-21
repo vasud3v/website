@@ -1,0 +1,129 @@
+{
+  "at": "2026-12-17T05:05:39.418Z",
+  "sections": [
+    "supabase",
+    "actions",
+    "uploads"
+  ],
+  "nodes": [
+    {
+      "node_id": "node-1",
+      "hostname": "runnervm97w80",
+      "instance_label": "49952287176",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 185,
+      "last_heartbeat": "2026-12-17T05:02:54.805896+00:00",
+      "web_url": "https://mia-ranked-sox-veteran.trycloudflare.com",
+      "created_at": "2026-11-01T07:29:25.406345+00:00",
+      "updated_at": "2026-12-17T05:02:54.805896+00:00",
+      "session_deadline": "2026-12-17T06:44:24+00:00",
+      "role": "recorder"
+    },
+    {
+      "node_id": "node-2",
+      "hostname": "runnervm97w80",
+      "instance_label": "49952297667",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 185,
+      "last_heartbeat": "2026-12-17T05:03:10.773137+00:00",
+      "web_url": "https://based-investigators-magic-cardiac.trycloudflare.com",
+      "created_at": "2026-11-01T07:29:56.747446+00:00",
+      "updated_at": "2026-12-17T05:03:10.773137+00:00",
+      "session_deadline": "2026-12-17T06:46:11+00:00",
+      "role": "recorder"
+    },
+    {
+      "node_id": "node-3",
+      "hostname": "runnervm8z2it",
+      "instance_label": "49952307509",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 185,
+      "last_heartbeat": "2026-12-17T05:03:15.433425+00:00",
+      "web_url": "https://stones-vermont-hero-jail.trycloudflare.com",
+      "created_at": "2026-11-01T07:29:34.466892+00:00",
+      "updated_at": "2026-12-17T05:03:15.433425+00:00",
+      "session_deadline": "2026-12-17T06:47:15+00:00",
+      "role": "recorder"
+    },
+    {
+      "node_id": "node-4",
+      "hostname": "runnervm97w80",
+      "instance_label": "49951719443",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 0,
+      "last_heartbeat": "2026-12-17T05:03:00.687355+00:00",
+      "web_url": "https://result-phenomenon-knight-acre.trycloudflare.com",
+      "created_at": "2026-11-01T07:29:25.853501+00:00",
+      "updated_at": "2026-12-17T05:03:15.822704+00:00",
+      "session_deadline": "2026-12-17T07:22:36+00:00",
+      "role": "recorder"
+    },
+    {
+      "node_id": "node-5",
+      "hostname": "runnervm8z2it",
+      "instance_label": "49951730728",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 185,
+      "last_heartbeat": "2026-12-17T05:03:04.271901+00:00",
+      "web_url": "https://paperback-emacs-writings-exec.trycloudflare.com",
+      "created_at": "2026-11-01T07:29:47.157414+00:00",
+      "updated_at": "2026-12-17T05:03:04.271901+00:00",
+      "session_deadline": "2026-12-17T06:44:33+00:00",
+      "role": "recorder"
+    },
+    {
+      "node_id": "node-6",
+      "hostname": "runnervm97w80",
+      "instance_label": "",
+      "software_version": "processor",
+      "status": "online",
+      "current_load": 5,
+      "last_heartbeat": "2026-12-17T01:24:23.464533+00:00",
+      "web_url": "",
+      "created_at": "2026-12-16T05:53:14.455005+00:00",
+      "updated_at": "2026-12-17T01:24:23.464533+00:00",
+      "session_deadline": null,
+      "role": "processor"
+    }
+  ],
+  "uploads": {
+    "okRows": 5,
+    "total": 5,
+    "unreachable": 0
+  },
+  "problems": {
+    "node-2": [
+      "11 zero-byte orphan files (stuck recordings)",
+      "10 persisted errors in 24h",
+      "11 channels status=recording while is_live=false (stuck recordings)"
+    ],
+    "node-3": [
+      "8 zero-byte orphan files (stuck recordings)",
+      "9 persisted errors in 24h",
+      "7 channels status=recording while is_live=false (stuck recordings)"
+    ],
+    "node-1": [
+      "10 zero-byte orphan files (stuck recordings)",
+      "7 persisted errors in 24h",
+      "9 channels status=recording while is_live=false (stuck recordings)"
+    ],
+    "node-5": [
+      "7 zero-byte orphan files (stuck recordings)",
+      "3 persisted errors in 24h",
+      "7 channels status=recording while is_live=false (stuck recordings)"
+    ],
+    "node-4": [
+      "9 zero-byte orphan files (stuck recordings)",
+      "4 persisted errors in 24h",
+      "8 channels status=recording while is_live=false (stuck recordings)"
+    ],
+    "node-6": [
+      "no tunnel URL published"
+    ]
+  }
+}

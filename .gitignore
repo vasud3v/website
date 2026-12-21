@@ -17,3 +17,39 @@ daemon_logs.txt
 run_log_*.txt
 _backup_*.txt
 _gcp_sniper_key
+# --- secrets (never commit) ---
+*.env
+remote.env
+**/.env
+**/remote.env
+keys.b64
+**/keys.b64
+
+# --- nested repo internals absorbed into this repo ---
+.git-bak/
+
+# --- heavy junk / build artifacts ---
+**/node_modules/
+**/__pycache__/
+**/dist/
+**/build/
+**/logs/
+**/db-backups/
+**/videos/
+**/screenshots/
+**/attached_assets/
+**/tmp/
+**/temp/
+**/.scratch/
+**/scratch/
+**/.pytest_cache/
+**/.playwright-mcp/
+**/.wrangler/
+**/.next/
+**/tsconfig.tsbuildinfo
+*.exe
+*.log
+*.b64
+backend/_*
+frontend/build-spa.log
+frontend/tsc-*.txt

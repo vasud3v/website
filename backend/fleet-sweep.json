@@ -1,0 +1,75 @@
+{
+  "at": "2026-12-15T19:29:38.665Z",
+  "sections": [
+    "keeper"
+  ],
+  "nodes": [
+    {
+      "node_id": "node-1",
+      "hostname": "runnervm97w80",
+      "instance_label": "49586326573",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 188,
+      "last_heartbeat": "2026-12-15T17:22:59.03965+00:00",
+      "web_url": "https://radiation-hypothesis-constitute-mystery.trycloudflare.com",
+      "created_at": "2026-11-01T07:29:25.406345+00:00",
+      "updated_at": "2026-12-15T17:22:59.03965+00:00",
+      "session_deadline": "2026-12-15T21:29:27+00:00"
+    },
+    {
+      "node_id": "node-2",
+      "hostname": "runnervm97w80",
+      "instance_label": "49541776990",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 186,
+      "last_heartbeat": "2026-12-15T17:23:11.191375+00:00",
+      "web_url": "https://insight-screw-refugees-hugh.trycloudflare.com",
+      "created_at": "2026-11-01T07:29:56.747446+00:00",
+      "updated_at": "2026-12-15T17:23:11.191375+00:00",
+      "session_deadline": "2026-12-15T17:51:39+00:00"
+    },
+    {
+      "node_id": "node-3",
+      "hostname": "runnervm97w80",
+      "instance_label": "49596579443",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 179,
+      "last_heartbeat": "2026-12-15T17:22:59.831177+00:00",
+      "web_url": "",
+      "created_at": "2026-11-01T07:29:34.466892+00:00",
+      "updated_at": "2026-12-15T17:22:59.831177+00:00",
+      "session_deadline": "2026-12-15T22:14:59+00:00"
+    },
+    {
+      "node_id": "node-4",
+      "hostname": "runnervm97w80",
+      "instance_label": "49541785374",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 188,
+      "last_heartbeat": "2026-12-15T17:22:45.056262+00:00",
+      "web_url": "https://compliant-remaining-indicators-stayed.trycloudflare.com",
+      "created_at": "2026-11-01T07:29:25.853501+00:00",
+      "updated_at": "2026-12-15T17:22:45.056262+00:00",
+      "session_deadline": "2026-12-15T17:53:45+00:00"
+    },
+    {
+      "node_id": "node-5",
+      "hostname": "runnervm97w80",
+      "instance_label": "49585826699",
+      "software_version": "dev",
+      "status": "online",
+      "current_load": 184,
+      "last_heartbeat": "2026-12-15T17:23:08.229793+00:00",
+      "web_url": "",
+      "created_at": "2026-11-01T07:29:47.157414+00:00",
+      "updated_at": "2026-12-15T17:23:08.229793+00:00",
+      "session_deadline": "2026-12-15T21:30:07+00:00"
+    }
+  ],
+  "uploads": null,
+  "problems": {}
+}

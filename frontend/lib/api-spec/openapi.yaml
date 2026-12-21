@@ -1,0 +1,706 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: Video archive API backed by Supabase
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: recordings
+    description: Video recordings
+  - name: performers
+    description: Performer profiles
+  - name: tags
+    description: Tag browsing
+  - name: reactions
+    description: Like/dislike reactions
+  - name: comments
+    description: Threaded comments
+
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /recordings:
+    get:
+      operationId: listRecordings
+      tags: [recordings]
+      summary: List recordings with optional filtering
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 24 }
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: tags
+          in: query
+          schema: { type: string }
+          description: Comma-separated list of tags to filter by
+        - name: gender
+          in: query
+          schema: { type: string }
+        - name: username
+          in: query
+          schema: { type: string }
+        - name: resolution
+          in: query
+          schema: { type: string }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [newest, oldest, largest, popular, relevant] }
+      responses:
+        "200":
+          description: Paginated recordings list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordingListResponse"
+
+  /recordings/{id}:
+    get:
+      operationId: getRecording
+      tags: [recordings]
+      summary: Get a single recording by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Recording detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recording"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /recordings/related:
+    get:
+      operationId: listRelatedRecordings
+      tags: [recordings]
+      summary: Get recordings related to a given recording (same performer or shared tags)
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 8 }
+      responses:
+        "200":
+          description: List of related recordings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Recording"
+
+  /performers:
+    get:
+      operationId: listPerformers
+      tags: [performers]
+      summary: List all performers with their recording counts
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 24 }
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: gender
+          in: query
+          schema: { type: string }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [count, name], default: count }
+      responses:
+        "200":
+          description: Performer list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PerformersListResponse"
+
+  /performers/{username}:
+    get:
+      operationId: getPerformer
+      tags: [performers]
+      summary: Get performer profile with recent recordings
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Performer profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PerformerProfile"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /tags:
+    get:
+      operationId: listTags
+      tags: [tags]
+      summary: List all tags with occurrence counts
+      responses:
+        "200":
+          description: Tag list with counts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TagCount"
+
+  /stats:
+    get:
+      operationId: getStats
+      tags: [recordings]
+      summary: Get site-wide stats (total recordings, performers, tags, storage)
+      responses:
+        "200":
+          description: Site stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteStats"
+
+  /reactions:
+    get:
+      operationId: getReactions
+      tags: [reactions]
+      summary: Get like/dislike counts for a recording
+      parameters:
+        - name: recording_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: session_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Reaction counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReactionCount"
+    post:
+      operationId: toggleReaction
+      tags: [reactions]
+      summary: Toggle a like or dislike on a recording
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReactionInput"
+      responses:
+        "200":
+          description: Updated reaction counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReactionCount"
+
+  /comments:
+    get:
+      operationId: listComments
+      tags: [comments]
+      summary: List threaded comments for a recording
+      parameters:
+        - name: recording_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [top, new, old] }
+        - name: session_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Threaded comment list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Comment"
+    post:
+      operationId: createComment
+      tags: [comments]
+      summary: Post a comment on a recording
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCommentInput"
+      responses:
+        "201":
+          description: Created comment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Comment"
+
+  /comments/{commentId}/replies:
+    post:
+      operationId: createReply
+      tags: [comments]
+      summary: Reply to a comment
+      parameters:
+        - name: commentId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReplyInput"
+      responses:
+        "201":
+          description: Created reply
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Comment"
+
+  /requests:
+    post:
+      operationId: createRequest
+      tags: [recordings]
+      summary: Submit a recording request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRequestInput"
+      responses:
+        "201":
+          description: Request submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordingRequest"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      operationId: listRequests
+      tags: [recordings]
+      summary: List all submitted recording requests
+      responses:
+        "200":
+          description: Request list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RecordingRequest"
+
+  /comments/{commentId}/like:
+    post:
+      operationId: toggleCommentLike
+      tags: [comments]
+      summary: Toggle like on a comment
+      parameters:
+        - name: commentId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionInput"
+      responses:
+        "200":
+          description: Updated like status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommentLikeResult"
+
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+      required: [status]
+
+    Recording:
+      type: object
+      required: [id, username, filename, timestamp, created_at]
+      properties:
+        id:
+          type: string
+        channel_id:
+          type: ["string", "null"]
+        username:
+          type: string
+        filename:
+          type: string
+        timestamp:
+          type: string
+        room_title:
+          type: ["string", "null"]
+        tags:
+          type: array
+          items: { type: string }
+        viewers:
+          type: ["integer", "null"]
+        resolution:
+          type: ["string", "null"]
+        framerate:
+          type: ["integer", "null"]
+        filesize:
+          type: ["integer", "null"]
+        duration:
+          type: ["number", "null"]
+        gender:
+          type: ["string", "null"]
+        thumbnail_url:
+          type: ["string", "null"]
+        sprite_url:
+          type: ["string", "null"]
+        embed_url:
+          type: ["string", "null"]
+        preview_url:
+          type: ["string", "null"]
+        instance_id:
+          type: ["string", "null"]
+        created_at:
+          type: string
+        updated_at:
+          type: ["string", "null"]
+        links:
+          type: ["object", "null"]
+          description: JSON object mapping host names to embed URLs (e.g., {"Streamtape": "https://...", "Mixdrop": "https://..."})
+          additionalProperties:
+            type: string
+        thumbnail_mirrors:
+          type: ["object", "null"]
+          description: JSON object mapping host names to thumbnail URL mirrors for fallback
+          additionalProperties:
+            type: string
+        sprite_mirrors:
+          type: ["object", "null"]
+          description: JSON object mapping host names to sprite URL mirrors for fallback
+          additionalProperties:
+            type: string
+        preview_mirrors:
+          type: ["object", "null"]
+          description: JSON object mapping host names to preview URL mirrors for fallback
+          additionalProperties:
+            type: string
+        site:
+          type: ["string", "null"]
+          description: Origin platform of the recording (chaturbate or stripchat)
+
+    RecordingListResponse:
+      type: object
+      required: [data, total, page, limit]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Recording"
+        total:
+          type: integer
+          description: Exact for normal browsing; may be planner-estimated for text search.
+        page:
+          type: integer
+        limit:
+          type: integer
+        totalPages:
+          type: integer
+        totalIsEstimate:
+          type: boolean
+          description: True when a text-search result uses an estimated total count.
+
+    Performer:
+      type: object
+      required: [username, recording_count]
+      properties:
+        username:
+          type: string
+        recording_count:
+          type: integer
+        latest_thumbnail:
+          type: ["string", "null"]
+        gender:
+          type: ["string", "null"]
+        latest_timestamp:
+          type: ["string", "null"]
+
+    PerformersListResponse:
+      type: object
+      required: [performers, total, page, limit, totalPages]
+      properties:
+        performers:
+          type: array
+          items:
+            $ref: "#/components/schemas/Performer"
+        total:
+          type: integer
+        page:
+          type: integer
+        limit:
+          type: integer
+        totalPages:
+          type: integer
+
+    PerformerProfile:
+      type: object
+      required: [username, recordings]
+      properties:
+        username:
+          type: string
+        recording_count:
+          type: integer
+        gender:
+          type: ["string", "null"]
+        recordings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Recording"
+        similar_performers:
+          type: array
+          description: Performers ranked by shared-tag similarity (global, non-personalised).
+          items:
+            $ref: "#/components/schemas/SimilarPerformer"
+        display_name:
+          type: ["string", "null"]
+          description: Public display name from the channel catalogue.
+        avatar_url:
+          type: ["string", "null"]
+          description: Profile avatar from the channel catalogue (present when there are no recordings yet).
+        site:
+          type: ["string", "null"]
+          description: Source cam site from the recording pool.
+        is_live:
+          type: boolean
+          description: Whether the performer is currently live (from the DVR pool).
+        in_pool:
+          type: boolean
+          description: True when the performer is tracked in the recording pool but has no linked recordings yet.
+        pool_status:
+          type: ["string", "null"]
+          description: DVR fleet assignment status when in_pool is true.
+
+    SimilarPerformer:
+      type: object
+      required: [username, recording_count]
+      properties:
+        username:
+          type: string
+        recording_count:
+          type: integer
+        shared_tags:
+          type: integer
+        latest_thumbnail:
+          type: ["string", "null"]
+        pick_id:
+          type: ["string", "null"]
+
+    TagCount:
+      type: object
+      required: [tag, count]
+      properties:
+        tag:
+          type: string
+        count:
+          type: integer
+
+    SiteStats:
+      type: object
+      required: [total_recordings, total_performers, total_tags, total_size_bytes]
+      properties:
+        total_recordings:
+          type: integer
+        total_performers:
+          type: integer
+        total_tags:
+          type: integer
+        total_size_bytes:
+          type: integer
+        newest_recording:
+          type: ["string", "null"]
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    ReactionCount:
+      type: object
+      required: [likes, dislikes]
+      properties:
+        likes:
+          type: integer
+        dislikes:
+          type: integer
+        user_reaction:
+          type: ["string", "null"]
+
+    ReactionInput:
+      type: object
+      required: [recording_id, type, session_id]
+      properties:
+        recording_id:
+          type: string
+        type:
+          type: string
+        session_id:
+          type: string
+
+    Comment:
+      type: object
+      required: [id, recording_id, author, content, created_at, likes]
+      properties:
+        id:
+          type: integer
+        recording_id:
+          type: string
+        parent_id:
+          type: ["integer", "null"]
+        author:
+          type: string
+        content:
+          type: string
+        deleted:
+          type: boolean
+        likes:
+          type: integer
+        user_liked:
+          type: boolean
+        created_at:
+          type: string
+        replies:
+          type: array
+          items:
+            $ref: "#/components/schemas/Comment"
+
+    CreateCommentInput:
+      type: object
+      required: [recording_id, author, content, session_id]
+      properties:
+        recording_id:
+          type: string
+        author:
+          type: string
+        content:
+          type: string
+        session_id:
+          type: string
+
+    CreateReplyInput:
+      type: object
+      required: [author, content, session_id]
+      properties:
+        author:
+          type: string
+        content:
+          type: string
+        session_id:
+          type: string
+
+    SessionInput:
+      type: object
+      required: [session_id]
+      properties:
+        session_id:
+          type: string
+
+    CommentLikeResult:
+      type: object
+      required: [likes, liked]
+      properties:
+        likes:
+          type: integer
+        liked:
+          type: boolean
+
+    CreateRequestInput:
+      type: object
+      properties:
+        performer_username:
+          type: string
+        stream_link:
+          type: string
+        notes:
+          type: string
+        priority:
+          type: string
+          enum: [low, normal, high]
+
+    RecordingRequest:
+      type: object
+      required: [status, created_at]
+      properties:
+        id:
+          type: ["integer", "null"]
+        performer_username:
+          type: ["string", "null"]
+        stream_link:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+        priority:
+          type: ["string", "null"]
+        status:
+          type: string
+        created_at:
+          type: string
