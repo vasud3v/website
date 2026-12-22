@@ -42,6 +42,12 @@ func isAccountDisabledError(err error) bool {
 		"storage space",
 		"maximum storage",
 		"storage quota",
+		// FileHost free tier: "This upload does not fit in your storage limit
+		// of 100.00 GB (level New)" — without this wording the 403 fell through
+		// to the generic "all keys exhausted" branch (misleading log + alert).
+		"storage limit",
+		"storage_limit",
+		"quotas exceed",
 		"quota exceeded",
 		"insufficient storage",
 		"over capacity",

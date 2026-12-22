@@ -95,42 +95,66 @@ func (u *PeeStreamUploader) UploadWithProgress(filePath string, progress Progres
 	}
 
 	var lastErr error
-	maxAttempts := 3
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if attempt > 1 {
-			time.Sleep(uploadBackoff(attempt-2, lastErr))
-		}
+	var allKeysRejectedErr error
+	keyAttempts := u.keys.count()
+	if keyAttempts < 1 {
+		keyAttempts = 1
+	}
+	const maxAttempts = 3 // per-key upload retries (backoff on rate-limit)
 
-		link, err := u.uploadFile(filePath, u.keys.current(), wrapped)
-		if err == nil {
-			return link, nil
-		}
-		lastErr = fmt.Errorf("upload file: %w", err)
+	for k := 0; k < keyAttempts; k++ {
+		key := u.keys.current()
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			if attempt > 1 {
+				time.Sleep(uploadBackoff(attempt-2, lastErr))
+			}
 
-		if bodyFullySent {
+			link, err := u.uploadFile(filePath, key, wrapped)
+			if err == nil {
+				return link, nil
+			}
+			lastErr = fmt.Errorf("upload file: %w", err)
+
+			if bodyFullySent {
+				return "", lastErr
+			}
+			if isDoodStreamQuotaError(err) {
+				u.keys.rotateReason("storage quota full")
+				allKeysRejectedErr = fmt.Errorf("storage quota full: %w", lastErr)
+				lastErr = nil
+				break
+			}
+			if isDoodStreamAuthError(err) {
+				u.keys.rotateReason("authentication rejected")
+				allKeysRejectedErr = fmt.Errorf("authentication rejected: %w", lastErr)
+				lastErr = nil
+				break
+			}
+			if isUploadRateLimited(err) {
+				// Preserve the real 429 error: exhausting the retry budget on a
+				// transient rate limit must not become "all keys exhausted"
+				// (which disabled the host fleet-wide for 6h with a valid key).
+				if attempt < maxAttempts {
+					continue // top-of-loop backoff waits (rate-limit aware)
+				}
+				return "", lastErr
+			}
+			if attempt < maxAttempts {
+				continue
+			}
 			return "", lastErr
 		}
-		if isDoodStreamQuotaError(err) {
-			u.keys.rotateReason("storage quota full")
-			lastErr = nil
-			continue
-		}
-		if isDoodStreamAuthError(err) {
-			u.keys.rotateReason("authentication rejected")
-			lastErr = nil
-			continue
-		}
-		if isUploadRateLimited(err) {
-			time.Sleep(uploadBackoff(attempt, err))
-			lastErr = nil
-			continue
-		}
 	}
 
-	if lastErr == nil {
-		lastErr = fmt.Errorf("PeeStream upload failed: all keys exhausted")
+	if lastErr != nil {
+		return "", lastErr
 	}
-	return "", lastErr
+	if allKeysRejectedErr != nil {
+		// Include the real cause (storage quota full / authentication rejected)
+		// so MultiHostUploader classifies an account-level block correctly.
+		return "", fmt.Errorf("PeeStream upload failed: all keys exhausted, last: %w", allKeysRejectedErr)
+	}
+	return "", fmt.Errorf("PeeStream upload failed: all keys exhausted")
 }
 
 // getUploadServer asks PeeStream which upload node this key should use.

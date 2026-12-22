@@ -271,6 +271,12 @@ jobs:
           GOFILE_ACCOUNT_TOKENS: ${{ secrets.GOFILE_ACCOUNT_TOKENS }}
           GOFILE_ACCOUNT_TOKEN: ${{ secrets.GOFILE_ACCOUNT_TOKEN }}
           GOFILE_DELETE_AFTER_FANOUT: '0'
+          # Proxies for IP-gated hosts (Catbox 412 / Streamain guest block):
+          # the processor uploads thumbnails and playback copies too, so it
+          # needs the same relay URLs the recorder workflow gets explicitly
+          # instead of relying on whatever is baked into the MINI_ENV blob.
+          CATBOX_PROXY_URL: ${{ secrets.CATBOX_PROXY_URL }}
+          STREAMAIN_PROXY_URL: ${{ secrets.STREAMAIN_PROXY_URL }}
           # PeeStream is an upload-only cold-copy master (never deletes).
           PEESTREAM_API_KEY: ${{ secrets.PEESTREAM_API_KEY }}
           # Stream Origin: upload-only cold-copy master (kept forever, original quality).

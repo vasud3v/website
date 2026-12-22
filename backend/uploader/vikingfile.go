@@ -141,30 +141,24 @@ func (u *VikingFileUploader) UploadWithProgress(filePath string, progress Progre
 		startResp, err := u.getUploadURL(fi.Size())
 		if err != nil {
 			lastErr = fmt.Errorf("get upload url: %w", err)
-			if isUploadRateLimited(err) {
-				time.Sleep(uploadBackoff(attempt, err))
-				lastErr = nil
-			}
+			// Rate-limit: keep lastErr so exhaustion reports the real cause;
+			// the top-of-loop backoff already waits (rate-limit aware).
 			continue
 		}
 
 		etags, err := u.uploadParts(filePath, fi.Size(), startResp, progress)
 		if err != nil {
 			lastErr = fmt.Errorf("upload parts: %w", err)
-			if isUploadRateLimited(err) {
-				time.Sleep(uploadBackoff(attempt, err))
-				lastErr = nil
-			}
+			// Rate-limit: keep lastErr so exhaustion reports the real cause;
+			// the top-of-loop backoff already waits (rate-limit aware).
 			continue
 		}
 
 		link, err := u.completeUpload(startResp.Key, startResp.UploadID, filepath.Base(filePath), etags)
 		if err != nil {
 			lastErr = fmt.Errorf("complete upload: %w", err)
-			if isUploadRateLimited(err) {
-				time.Sleep(uploadBackoff(attempt, err))
-				lastErr = nil
-			}
+			// Rate-limit: keep lastErr so exhaustion reports the real cause;
+			// the top-of-loop backoff already waits (rate-limit aware).
 			continue
 		}
 

@@ -20,6 +20,7 @@ func TestAccountDisabledClassifier(t *testing.T) {
 		{"dropload live wording", errors.New(`upload rejected: status 200 (msg: 0:0:0:not enough disk space on your account)`), true},
 		{"voe storage", errors.New("VOE.sx: your maximum storage has been reached"), true},
 		{"generic quota", errors.New("upload failed: storage quota exceeded"), true},
+		{"filehost storage limit", errors.New(`FileHost upload failed: all keys exhausted, last: chunked upload: start chunked upload failed with status 403: This upload does not fit in your storage limit of 100.00 GB (level New).`), true},
 		{"over capacity", errors.New("server status not ok: 503 (msg: server is over capacity)"), true},
 		{"banned", errors.New("HTTP 403: account banned"), true},
 		{"suspended", errors.New("account suspended for abuse"), true},

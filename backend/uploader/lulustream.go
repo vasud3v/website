@@ -215,8 +215,10 @@ func (u *LuluStreamUploader) UploadWithProgress(filePath string, progress Progre
 					break
 				}
 				if isUploadRateLimited(err) {
-					time.Sleep(uploadBackoff(attempt, err))
-					lastErr = nil
+					// Keep lastErr so exhausting the retry budget returns the real
+					// 429/rate-limit error, never "all keys exhausted" (which made
+					// MultiHostUploader bench the host fleet-wide for 6h). The
+					// top-of-loop backoff already waits (rate-limit aware).
 					continue
 				}
 				if isLuluStreamAuthError(err) {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -89,5 +90,54 @@ func TestPeeStreamNoKeyFailsFast(t *testing.T) {
 	_, err := u.Upload("whatever.mp4")
 	if err == nil || !strings.Contains(err.Error(), "key not configured") {
 		t.Errorf("err = %v, want a key-not-configured error", err)
+	}
+}
+
+// TestPeeStreamQuotaPreservesCauseAndTriesKeyOnce: a valid key whose account is
+// out of storage must rotate exactly once (not hammer the same single key 3x)
+// and must surface the real storage-quota wording so MultiHostUploader
+// classifies it as account-level instead of a generic "all keys exhausted".
+func TestPeeStreamQuotaPreservesCauseAndTriesKeyOnce(t *testing.T) {
+	oldAPI := peeStreamAPIBase
+	oldEnv := os.Getenv("PEESTREAM_API_KEY")
+	t.Cleanup(func() {
+		peeStreamAPIBase = oldAPI
+		os.Setenv("PEESTREAM_API_KEY", oldEnv)
+	})
+	os.Setenv("PEESTREAM_API_KEY", "unit-test-key")
+
+	var uploadHits int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/api/upload/server"):
+			_, _ = w.Write([]byte(`{"status":200,"result":"http://` + r.Host + `/upload/01?utok=x"}`))
+		case strings.HasSuffix(r.URL.Path, "/upload/01"):
+			atomic.AddInt32(&uploadHits, 1)
+			// HTTP 200 with an application-level storage-quota rejection.
+			_, _ = w.Write([]byte(`{"status":403,"msg":"storage quota full"}`))
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	peeStreamAPIBase = upstream.URL + "/api"
+
+	dir := t.TempDir()
+	p := filepath.Join(dir, "sample.mp4")
+	if err := os.WriteFile(p, []byte("fake video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	u := NewPeeStreamUploader()
+	_, err := u.Upload(p)
+	if err == nil {
+		t.Fatal("expected quota error, got nil")
+	}
+	if !strings.Contains(err.Error(), "storage quota full") {
+		t.Errorf("err = %v, want the real storage-quota cause preserved", err)
+	}
+	if got := atomic.LoadInt32(&uploadHits); got != 1 {
+		t.Errorf("single-key quota rejection hit the upload endpoint %d times, want 1 (rotate once, do not hammer)", got)
 	}
 }

@@ -213,6 +213,9 @@ func Run(ctx context.Context, cfg Config) error {
 
 // workerLoop claims and processes jobs until the session context ends.
 func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx int) {
+	// quotaLoggedUntil dedupes the outage warning: it was emitted every poll
+	// (~31s) for the whole 30-minute outage window, flooding the node log ring.
+	var quotaLoggedUntil time.Time
 	for {
 		if ctx.Err() != nil {
 			return
@@ -241,16 +244,20 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 		if until, active := uploadgQuotaOutageActive(); active {
 			quotaOutage = true
 			quotaUntil = until
-			if idx == 0 {
+			// Log once per outage window (the breaker re-arms with a new
+			// timestamp after each 30-min probe), not on every poll.
+			if idx == 0 && !until.Equal(quotaLoggedUntil) {
+				quotaLoggedUntil = until
 				cfg.Logger.Warn("[%s/w%d] uploadg download quota outage until %s — preferring recordings archived on a readable host",
 					cfg.NodeID, idx, until.Format(time.RFC3339))
 			}
 		}
 		// During the outage, queue order is meaningless: hundreds of rows are
 		// Uploadg-only and unreadable, while a few have a master on the healthy
-		// tier. Ask for those candidates by name first, otherwise the loop would
-		// keep parking on the blocked head of the queue and the readable work
-		// would never drain.
+		// tier. Claim ONLY those readable candidates by name — never fall through
+		// to the newest-first claim, which just grabs an Uploadg-only row and
+		// releases it again every poll (the 31s claim/release churn + WARN spam
+		// observed live on node-6b during the 13:44–14:14Z outage).
 		var job *database.ProcessingJob
 		if quotaOutage {
 			if names, nErr := client.ReadableMasterFilenames(50); nErr == nil && len(names) > 0 {
@@ -270,29 +277,36 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 					}
 				}
 			}
-		}
-		var err error
-		if job == nil {
+			if job == nil {
+				// No readable pending master available right now; idle until the
+				// next tick (or until the breaker lapses and the probe runs).
+				if !sleepCtx(ctx, cfg.PollInterval) {
+					return
+				}
+				continue
+			}
+		} else {
 			// FRESH-FIRST: only worker 0 drains the backlog oldest-first; every
 			// other worker takes the NEWEST pending recording. FIFO on a 1,225-row
 			// backlog published 2-day-old recordings while today's sat at the tail
 			// — the site showed "last upload 6 h ago" (2026-12-20 04:00Z) even
 			// though the processor was busy the whole time.
-			newestFirst := quotaOutage || idx > 0
+			newestFirst := idx > 0
+			var err error
 			job, err = client.ClaimNextProcessingJob(cfg.NodeID, cfg.MaxAttempts, cfg.RetryBackoff, newestFirst)
-		}
-		if err != nil {
-			cfg.Logger.Warn("[%s/w%d] claim job: %v", cfg.NodeID, idx, err)
-			if !sleepCtx(ctx, cfg.PollInterval) {
-				return
+			if err != nil {
+				cfg.Logger.Warn("[%s/w%d] claim job: %v", cfg.NodeID, idx, err)
+				if !sleepCtx(ctx, cfg.PollInterval) {
+					return
+				}
+				continue
 			}
-			continue
-		}
-		if job == nil {
-			if !sleepCtx(ctx, cfg.PollInterval) {
-				return
+			if job == nil {
+				if !sleepCtx(ctx, cfg.PollInterval) {
+					return
+				}
+				continue
 			}
-			continue
 		}
 
 		// A job whose only master is on the quota-blocked host cannot progress:

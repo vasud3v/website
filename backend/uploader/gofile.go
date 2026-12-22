@@ -98,10 +98,13 @@ func (u *GoFileUploader) UploadWithProgress(filePath string, progress ProgressFu
 		if err != nil {
 			lastErr = fmt.Errorf("upload file: %w", err)
 			if isUploadRateLimited(err) {
-				// Rate limit — backoff and clear lastErr to avoid double-sleep next iteration
-				time.Sleep(uploadBackoff(attempt, err))
-				lastErr = nil
-				continue
+				// Keep lastErr so exhausting retries returns the real rate-limit
+				// error (it used to return ("", nil), a bogus success); the
+				// top-of-loop backoff already waits (rate-limit aware).
+				if attempt < maxAttempts {
+					continue
+				}
+				return "", lastErr
 			}
 			if attempt < maxAttempts {
 				continue
