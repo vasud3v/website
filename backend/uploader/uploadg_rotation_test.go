@@ -110,3 +110,84 @@ func TestUploadgAuthRejectedErrorIsClassified(t *testing.T) {
 		}
 	}
 }
+
+// TestUploadgRotationSharedAcrossInstances: recording nodes build a fresh
+// MastersUploader/UploadgUploader for every recording. The round-robin cursor
+// must be process-wide, otherwise every upload starts at idx 0 and the extra
+// accounts never receive anything.
+func TestUploadgRotationSharedAcrossInstances(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		u := NewUploadgUploader("800|acc1,801|acc2,802|acc3")
+		seen[u.rotateUploadToken()] = true
+	}
+	if len(seen) != 3 {
+		t.Fatalf("three fresh uploader instances picked %d distinct accounts (%v), want 3", len(seen), seen)
+	}
+}
+
+// TestUploadgUploadRotatesOnAccountBufferContention: a 422 "Pending resumable
+// upload buffer limit" on one account must rotate to the next configured
+// account instead of failing the master upload.
+func TestUploadgUploadRotatesOnAccountBufferContention(t *testing.T) {
+	payload := []byte("uploadg-buffer-rotation-test")
+	sum := sha256.Sum256(payload)
+	checksum := hex.EncodeToString(sum[:])
+
+	var mu sync.Mutex
+	var uploads []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		switch {
+		case r.URL.Path == "/uploads":
+			mu.Lock()
+			uploads = append(uploads, auth)
+			mu.Unlock()
+			if auth == "800|full" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"message":"Pending resumable upload buffer limit (10 GB)"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"fileEntry": map[string]any{"id": 9, "checksum": checksum},
+			})
+		case strings.HasSuffix(r.URL.Path, "/shareable-link"):
+			if auth == "800|full" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"link": map[string]any{"hash": "bufok", "expires_at": nil},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	old := uploadgAPIBase
+	uploadgAPIBase = srv.URL
+	defer func() { uploadgAPIBase = old }()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "master.mp4")
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Force the next round-robin pick to index 0 (the saturated account).
+	uploadgUploadRR.Store(^uint64(0))
+	u := NewUploadgUploader("800|full,801|live")
+	link, err := u.Upload(path)
+	if err != nil {
+		t.Fatalf("upload should rotate past the saturated account: %v", err)
+	}
+	if link != "https://uploadg.com/drive/s/bufok" {
+		t.Fatalf("link = %q", link)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(uploads) < 2 || uploads[0] != "800|full" || uploads[len(uploads)-1] != "801|live" {
+		t.Fatalf("upload attempts = %v, want 800|full then 801|live", uploads)
+	}
+}

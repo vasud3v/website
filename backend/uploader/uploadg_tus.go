@@ -190,6 +190,12 @@ func tusCreateWithRetry(u *UploadgUploader, createReq *http.Request) (*http.Resp
 		}
 		if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusLocked {
 			lastErr = fmt.Errorf("create tus upload failed with status %d: %s", resp.StatusCode, string(b))
+			// With multiple accounts configured, hand the 422/423 straight back
+			// to uploadWithWait so it can rotate to an account whose pending
+			// buffer is not saturated instead of sleeping ~5 min on this one.
+			if u.tokenCount() > 1 {
+				return nil, lastErr
+			}
 			continue
 		}
 		return nil, fmt.Errorf("create tus upload failed with status %d: %s", resp.StatusCode, string(b))

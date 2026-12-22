@@ -745,7 +745,20 @@ func downloadUploadg(ctx context.Context, shareURL, filename, dest string, logf 
 		if isUploadgQuotaError(err) {
 			markUploadgTokenQuota(tok)
 			quotaSeen = true
-			logf("processing: uploadg token #%d daily download quota exhausted — trying the next account", i+1)
+			// Say what actually happens next: the old unconditional "trying the
+			// next account" was misleading when only one token was configured
+			// and the download aborted immediately.
+			remaining := 0
+			for j := i + 1; j < len(order); j++ {
+				if !uploadgTokenCooling(order[j]) {
+					remaining++
+				}
+			}
+			if remaining > 0 {
+				logf("processing: uploadg token #%d/%d daily download quota exhausted — trying next account (%d left)", i+1, len(order), remaining)
+			} else {
+				logf("processing: uploadg token #%d/%d daily download quota exhausted — no other account available", i+1, len(order))
+			}
 			continue
 		}
 		return err

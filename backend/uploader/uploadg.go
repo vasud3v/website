@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,6 +47,14 @@ type UploadgUploader struct {
 	client *http.Client
 }
 
+// uploadgUploadRR is a PROCESS-WIDE round-robin cursor. Recording nodes build a
+// fresh MastersUploader (and therefore a fresh UploadgUploader with idx=0) for
+// every recording, so a per-instance cursor always picked the same account and
+// the extra Uploadg accounts never received a single upload. A shared counter
+// makes consecutive uploads spread across every configured account regardless
+// of which uploader instance serves them.
+var uploadgUploadRR atomic.Uint64
+
 // rotateUploadToken advances the round-robin cursor and RETURNS the token the
 // caller must use for its whole upload. The token is pinned by the caller (not
 // read from u.token mid-flight): two concurrent uploads on one uploader used to
@@ -58,10 +67,32 @@ func (u *UploadgUploader) rotateUploadToken() string {
 		return ""
 	}
 	if len(u.tokens) > 1 {
-		u.idx = (u.idx + 1) % len(u.tokens)
+		n := uploadgUploadRR.Add(1)
+		u.idx = int(n % uint64(len(u.tokens)))
 	}
 	u.token = u.tokens[u.idx]
 	return u.token
+}
+
+// isUploadgAccountContentionError reports whether err is Uploadg's
+// per-account concurrency/buffer rejection:
+//
+//	422 "Pending resumable upload buffer limit (10 GB)" — this account's
+//	    pending-TUS buffer is full; another account can take the upload now.
+//	423 "Another resumable upload is starting" — this account already has a
+//	    resumable create in flight.
+//
+// With several accounts configured the uploader rotates to the next account
+// instead of waiting minutes on a saturated one.
+func isUploadgAccountContentionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "status 422") ||
+		strings.Contains(m, "status 423") ||
+		strings.Contains(m, "pending resumable upload buffer limit") ||
+		strings.Contains(m, "another resumable upload is starting")
 }
 
 // nextToken returns the account token after prev (wrapping). ok is false when
@@ -161,9 +192,10 @@ func (u *UploadgUploader) uploadWithWait(filePath string, progress ProgressFunc,
 	}
 	defer release()
 
-	// Enough attempts to walk every account when credentials are rejected.
+	// Enough attempts to walk every account when credentials are rejected or
+	// an account's upload buffer is saturated, plus one spare retry.
 	attempts := 3
-	if n := u.tokenCount(); n > attempts {
+	if n := u.tokenCount() + 1; n > attempts {
 		attempts = n
 	}
 	var lastErr error
@@ -184,6 +216,20 @@ func (u *UploadgUploader) uploadWithWait(filePath string, progress ProgressFunc,
 		if isUploadAuthError(err) {
 			if rejected >= u.tokenCount() {
 				return "", fmt.Errorf("uploadg: %w (all %d configured accounts rejected the credential)", lastErr, rejected)
+			}
+			next, ok := u.nextToken(tok)
+			if !ok {
+				return "", lastErr
+			}
+			rejected++
+			tok = next
+			continue
+		}
+		if isUploadgAccountContentionError(err) {
+			// Per-account TUS buffer full / concurrent create: try the next
+			// configured account instead of burning the backoff on one.
+			if rejected >= u.tokenCount() {
+				return "", fmt.Errorf("uploadg: %w (all %d configured accounts busy)", lastErr, rejected)
 			}
 			next, ok := u.nextToken(tok)
 			if !ok {
