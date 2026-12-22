@@ -100,11 +100,11 @@ jobs:
     # every leg was skipped (e.g. a typo'd or over-restrictive `services`
     # value matched nothing), chaining would perpetuate empty sessions
     # forever — stop the chain instead and let node-watchman re-dispatch.
-    if: always()
+    if: ${{ !cancelled()
       && !(needs.recorders.result == 'skipped'
         && needs.processors.result == 'skipped'
         && needs.supabase.result == 'skipped'
-        && needs.scraper.result == 'skipped')
+        && needs.scraper.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
