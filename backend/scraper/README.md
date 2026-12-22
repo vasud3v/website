@@ -7,7 +7,7 @@ This directory contains the video scraping and ingestion infrastructure for [Chu
 - **Categories System**: Each folder inside `scraper/categories/` maps directly to a parent category shown in the frontend navigation (`/leak?category=<category-name>`).
 - **Viral MMS**: Stored in `scraper/categories/viral-mms/` (targeting MMS sources and storing into Supabase `scraper.videos` with parent category `viral-mms`).
 - **Sub-tagging**: Regional origins (`indian`, `pakistani`, `bangladeshi`) and content classifications (`desi-mms`, `bhabhi`, `viral-clips`, `web-series`, `amateur`, `village`, etc.) are preserved and extracted as searchable tags within each category.
-- **Automated Cloudflare Ingestion**: Handled in production by the dedicated Cloudflare Worker `backend/workers/chuglii-scraper` running on a 15-minute cron schedule (`*/15 * * * *`).
+- **Automated Ingestion**: Handled in production by the GitHub Actions fleet workflow (`.github/workflows/fleet.yml`) running `unified_scraper.py` on a scheduled session.
 
 ## Directory Structure
 
