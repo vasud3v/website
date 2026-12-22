@@ -385,6 +385,18 @@ publishes it fleet-wide. If the hub answers 403 `You do not own that album.`
 album for that kind and replaces the published pointer instead of logging the
 same 403 on every upload forever.
 
+**Cross-node creation race:** node-6a and node-6b once created two
+`Chuglii Sprites & Previews` albums 2s apart when both hit the recovery path
+simultaneously. `ClaimMewPocketAlbum` (app_settings key
+`archive:mewpocket_album_claim_<kind>`, 2-minute lease, fail-open if Supabase
+is unreachable) now elects one creator; the other node waits for the published
+short and adds its file to that album instead of minting a duplicate.
+
+**Cleanup 2026-12-22:** the duplicate sprite album `cl3s6b` had its 2 live
+sprite mirrors (`3z1g40.jpg`, `rm7pty.jpg`) moved into the active album
+`ypqoo6`, then was deleted; the stale `archive:mewpocket_album_image -> wpuo0j`
+pointer (old MewPocket account) was removed from `app_settings`.
+
 ### What the live run proved
 
 * **Small path** (≤ `maxFileSize`, 20 MB): Catbox-protocol upload → image album.

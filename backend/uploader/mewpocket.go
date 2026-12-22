@@ -61,10 +61,10 @@ type MewPocketUploader struct {
 	token    string
 	client   *http.Client
 
-	ceilingMu    sync.Mutex
-	ceiling      int64
-	maxObjSize   int64
-	ceilingAt    time.Time
+	ceilingMu  sync.Mutex
+	ceiling    int64
+	maxObjSize int64
+	ceilingAt  time.Time
 }
 
 // NewMewPocketUploader builds the uploader from the environment. Everything is
@@ -1006,6 +1006,31 @@ func (u *MewPocketUploader) createAlbumForKind(kind, oldShort, fileURL string) (
 	if name == "" {
 		return "", fmt.Errorf("mewpocket album: no file name")
 	}
+	// Coordinate with the other node(s): only one node mints the album for
+	// this kind; the others adopt the published short and add their own file
+	// there instead of creating a duplicate album (seen live 2026-12-22:
+	// node-6a and node-6b created two sprite albums 2s apart).
+	acquired, cerr := server.ClaimMewPocketAlbum(kind)
+	if cerr != nil {
+		log.Printf("mewpocket: album claim failed (continuing): %v", cerr)
+	}
+	if !acquired {
+		if short := waitForPublishedAlbum(kind, oldShort, 25*time.Second); short != "" {
+			if aerr := u.addToAlbum(short, fileURL); aerr != nil {
+				return short, fmt.Errorf("mewpocket album: adopted %s but adding %s failed: %w", short, name, aerr)
+			}
+			return short, nil
+		}
+		acquired, cerr = server.ClaimMewPocketAlbum(kind)
+		if cerr != nil {
+			log.Printf("mewpocket: album claim retry failed (continuing): %v", cerr)
+		}
+		if !acquired {
+			return "", fmt.Errorf("mewpocket createalbum: another node is still creating the %s album", kind)
+		}
+	}
+	defer server.ReleaseMewPocketAlbumClaim(kind)
+
 	var title, desc string
 	switch kind {
 	case "video":
@@ -1069,6 +1094,21 @@ func (u *MewPocketUploader) createAlbumForKind(kind, oldShort, fileURL string) (
 		return short, fmt.Errorf("mewpocket createalbum: created %s but could not publish it: %w", short, err)
 	}
 	return short, nil
+}
+
+// waitForPublishedAlbum polls the fleet album pointer until a short different
+// from previous appears (another node created/rotated the album) or timeout.
+func waitForPublishedAlbum(kind, previous string, timeout time.Duration) string {
+	deadline := time.Now().Add(timeout)
+	for {
+		if short := strings.TrimSpace(server.LoadMewPocketAlbum(kind)); short != "" && short != previous {
+			return short
+		}
+		if time.Now().After(deadline) {
+			return ""
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 // albumTitle reads the public title of an album (best effort, "" on failure).

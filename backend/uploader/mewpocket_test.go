@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/teacat/chaturbate-dvr/entity"
 	"github.com/teacat/chaturbate-dvr/server"
@@ -614,6 +615,18 @@ func TestMewPocketAlbumStalePointerRecovers(t *testing.T) {
 				Value json.RawMessage `json:"value"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&row)
+			if r.URL.Query().Get("on_conflict") == "key" {
+				// InsertSettingIfAbsent: first writer wins, return=representation.
+				if _, exists := settings[row.Key]; exists {
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte("[]"))
+					return
+				}
+				settings[row.Key] = row.Value
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"key": row.Key, "value": row.Value}})
+				return
+			}
 			settings[row.Key] = row.Value
 			w.WriteHeader(http.StatusCreated)
 		case http.MethodGet:
@@ -682,6 +695,114 @@ func TestMewPocketAlbumStalePointerRecovers(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &st); err != nil || st.Short != "newvid" {
 		t.Fatalf("published video short = %s (%v), want newvid", raw, err)
+	}
+}
+
+// TestMewPocketCreateAlbumAdoptsConcurrentWinner covers the cross-node race:
+// while another node holds the album claim and publishes its short, this node
+// must adopt that album (and add its own file there) instead of minting a
+// duplicate album.
+func TestMewPocketCreateAlbumAdoptsConcurrentWinner(t *testing.T) {
+	clearTimedDisablesForTest()
+	var mu sync.Mutex
+	settings := map[string]json.RawMessage{
+		"archive:mewpocket_album_claim_video": json.RawMessage(`{"token":"other-node","at":` + strconv.FormatInt(time.Now().Unix(), 10) + `}`),
+	}
+	supa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rest/v1/app_settings" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodPost:
+			var row struct {
+				Key   string          `json:"key"`
+				Value json.RawMessage `json:"value"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&row)
+			if r.URL.Query().Get("on_conflict") == "key" {
+				if _, exists := settings[row.Key]; exists {
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte("[]"))
+					return
+				}
+				settings[row.Key] = row.Value
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"key": row.Key, "value": row.Value}})
+				return
+			}
+			settings[row.Key] = row.Value
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			key := strings.TrimPrefix(r.URL.Query().Get("key"), "eq.")
+			if v, ok := settings[key]; ok {
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"key": key, "value": v}})
+			} else {
+				_, _ = w.Write([]byte("[]"))
+			}
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer supa.Close()
+	prevCfg := server.Config
+	server.Config = &entity.Config{SupabaseURL: supa.URL, SupabaseAPIKey: "test-key"}
+	server.ResetDBClient()
+	defer func() { server.Config = prevCfg; server.ResetDBClient() }()
+
+	var muHub sync.Mutex
+	var created, added []string
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/config" {
+			_, _ = w.Write([]byte(`{"maxFileSize":8388608,"maxUploadSize":8589934592}`))
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/user/api.php" {
+			_ = r.ParseMultipartForm(8 << 20)
+			switch r.FormValue("reqtype") {
+			case "addtoalbum":
+				muHub.Lock()
+				added = append(added, r.FormValue("short")+":"+r.FormValue("files"))
+				muHub.Unlock()
+				_, _ = w.Write([]byte("Added 1 file(s)."))
+			case "createalbum":
+				muHub.Lock()
+				created = append(created, r.FormValue("files"))
+				muHub.Unlock()
+				_, _ = w.Write([]byte("https://mew-pocket.example/a/dupe"))
+			default:
+				http.Error(w, "unexpected reqtype", http.StatusBadRequest)
+			}
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer hub.Close()
+
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		mu.Lock()
+		settings["archive:mewpocket_album_video"] = json.RawMessage(`{"short":"winner"}`)
+		mu.Unlock()
+	}()
+
+	u := newTestMewPocketUploader(t, hub.URL, "uh-owner")
+	short, err := u.createAlbumForKind("video", "", "https://mew-pocket.example/files/myfile.mp4")
+	if err != nil {
+		t.Fatalf("createAlbumForKind: %v", err)
+	}
+	if short != "winner" {
+		t.Fatalf("adopted short = %q, want winner", short)
+	}
+	muHub.Lock()
+	defer muHub.Unlock()
+	if len(created) != 0 {
+		t.Fatalf("duplicate album was created: %v", created)
+	}
+	if len(added) != 1 || added[0] != "winner:myfile.mp4" {
+		t.Fatalf("album adds = %v, want [winner:myfile.mp4]", added)
 	}
 }
 

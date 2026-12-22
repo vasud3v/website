@@ -84,12 +84,12 @@ func detectPoolMode() string {
 }
 
 // detectNodeID auto-detects the node identity using a priority chain:
-// 1. NODE_ID env var (explicit; REQUIRED in GitHub Actions matrix jobs)
-// 2. GITHUB_REPOSITORY env var — ONLY for legacy per-node repos whose repo
-//    name starts with node- (a single fleet repo like chuglii-backend would
-//    otherwise make every matrix job report the same node id)
-// 3. os.Hostname() (VPS / local)
-// 4. Random fallback (defensive)
+//  1. NODE_ID env var (explicit; REQUIRED in GitHub Actions matrix jobs)
+//  2. GITHUB_REPOSITORY env var — ONLY for legacy per-node repos whose repo
+//     name starts with node- (a single fleet repo like chuglii-backend would
+//     otherwise make every matrix job report the same node id)
+//  3. os.Hostname() (VPS / local)
+//  4. Random fallback (defensive)
 func detectNodeID() string {
 	// Ignore placeholder values (empty/whitespace/"-") so a "-" NODE_ID secret
 	// can never register a bogus "-" row in the Supabase nodes table.
@@ -2339,6 +2339,66 @@ func PublishMewPocketAlbum(kind, short string) error {
 		return fmt.Errorf("Supabase not configured")
 	}
 	return client.SaveSetting(mewPocketAlbumKey(kind), map[string]string{"short": short})
+}
+
+func mewPocketAlbumClaimKey(kind string) string {
+	return "archive:mewpocket_album_claim_" + kind
+}
+
+// ClaimMewPocketAlbum coordinates album creation/rotation across fleet nodes.
+// It returns true when this node won the claim and should mint the album;
+// false means another node is already doing it, so the caller waits for the
+// published short and adds its file there instead of creating a duplicate
+// album (seen live 2026-12-22: node-6a and node-6b both created a
+// "Chuglii Sprites & Previews" album 2s apart). Claims older than two minutes
+// are treated as abandoned (crashed node) and may be taken over. Any Supabase
+// failure fails open (acquired=true) so uploads never depend on coordination.
+func ClaimMewPocketAlbum(kind string) (bool, error) {
+	client := GetDBClient()
+	if client == nil {
+		return true, nil
+	}
+	key := mewPocketAlbumClaimKey(kind)
+	token := fmt.Sprintf("%s-%d-%d", "archive-album", os.Getpid(), time.Now().UnixNano())
+	payload := map[string]any{"token": token, "at": time.Now().Unix()}
+	ok, err := client.InsertSettingIfAbsent(key, payload)
+	if err != nil {
+		return true, err
+	}
+	if ok {
+		return true, nil
+	}
+	var cur struct {
+		Token string `json:"token"`
+		At    int64  `json:"at"`
+	}
+	if gerr := client.GetSetting(key, &cur); gerr != nil {
+		return true, gerr
+	}
+	if cur.Token != "" && time.Now().Unix()-cur.At <= 120 {
+		return false, nil
+	}
+	// Stale/abandoned claim: replace it, then confirm our token stuck.
+	if serr := client.SaveSetting(key, payload); serr != nil {
+		return false, serr
+	}
+	var after struct {
+		Token string `json:"token"`
+	}
+	if gerr := client.GetSetting(key, &after); gerr == nil && after.Token != token {
+		return false, nil
+	}
+	return true, nil
+}
+
+// ReleaseMewPocketAlbumClaim clears the creation claim so a later rotation or
+// migration can claim the kind again.
+func ReleaseMewPocketAlbumClaim(kind string) {
+	client := GetDBClient()
+	if client == nil {
+		return
+	}
+	_ = client.SaveSetting(mewPocketAlbumClaimKey(kind), map[string]any{"token": "", "at": 0})
 }
 
 // LoadMewPocketAlbum returns the published album short id for kind, or "".
