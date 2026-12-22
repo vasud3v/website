@@ -1,11 +1,13 @@
 # Minimal Python deps for scripts/uploadg_cf.py (Uploadg Cloudflare + proxy fallback).
 curl_cffi==0.15.0
+scrapling[fetchers]==0.4.9
 # Plain Playwright (NOT patchright) drives the headed Chrome that mints the
 # share-gate Turnstile token: patchright's isolated world drops injected
 # script tags, so window.turnstile never loads there. Uses system Chrome
-# (channel="chrome"), no browser download needed.
-playwright==1.66.0
-scrapling[fetchers]==0.4.9
+# (channel="chrome"), no browser download needed. Must match the pin inside
+# scrapling[fetchers]==0.4.9 (playwright==1.60.0) or pip resolution fails and
+# the whole helper loses its deps (observed live in fleet run #14).
+playwright==1.60.0
 browserforge==1.2.4
 apify_fingerprint_datapoints==0.13.0
 pysocks==1.7.1
