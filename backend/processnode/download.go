@@ -634,6 +634,47 @@ func clearUploadgTokenQuota(token string) {
 	uploadgTokenQuotaMu.Unlock()
 }
 
+// uploadgProbeDirectOwner checks whether Uploadg serves the entry through the
+// direct owner endpoint with only the Bearer token (no share gate, no ticket).
+// It requests a single byte and reports ok when media comes back, quota when
+// the account's daily API download limit is exhausted, and a descriptive error
+// for any other refusal so the caller can fall back to the share-gate flow.
+func uploadgProbeDirectOwner(ctx context.Context, rawURL, token, hash, ua string) (ok, quota bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL+"?_download_probe=1", nil)
+	if err != nil {
+		return false, false, err
+	}
+	if ua == "" {
+		ua = browserUA
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Referer", "https://uploadg.com/drive/s/"+hash)
+	req.Header.Set("Range", "bytes=0-0")
+	req.Header.Set("Accept", "*/*")
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: &http.Transport{
+			DialContext: uploader.DohDialContext,
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, false, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if resp.StatusCode == http.StatusTooManyRequests && uploadgQuotaBody(body) {
+		return false, true, nil
+	}
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	media := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
+	if !media || strings.HasPrefix(ct, "text/html") || strings.Contains(ct, "application/json") {
+		return false, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet(body))
+	}
+	return true, false, nil
+}
+
 // downloadUploadg pulls a master from Uploadg trying the configured accounts in
 // turn: the token that last worked goes first, then the others. A token whose
 // daily download quota is spent is marked for the rest of the UTC day and
@@ -783,137 +824,159 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 		return err
 	}
 
-	// 2-4. challenge → proof of work → verify. Uploadg's share gate now runs
-	// in unified_turnstile mode: the challenge announces requireTurnstile and
-	// verify rejects a token-less body with HTTP 422 turnstile_required.
-	fetchChallenge := func() (uploadgGateChallenge, error) {
-		resp, body, err := c.do(http.MethodGet, c.base+"/share-gate/challenge?hash="+url.QueryEscape(c.hash), nil, auth)
-		if err != nil {
-			return uploadgGateChallenge{}, fmt.Errorf("uploadg challenge: %w", err)
-		}
-		if resp.StatusCode != 200 {
-			return uploadgGateChallenge{}, fmt.Errorf("uploadg challenge HTTP %d: %s", resp.StatusCode, snippet(body))
-		}
-		var ch uploadgGateChallenge
-		if err := json.Unmarshal(body, &ch); err != nil {
-			return uploadgGateChallenge{}, fmt.Errorf("decode uploadg challenge: %w", err)
-		}
-		return ch, nil
+	// Direct owner download first: Uploadg serves
+	// /file-entries/download/<entryHash> to the owning account's Bearer token
+	// without the share gate (no PoW, no Turnstile, no ticket). This is the
+	// only path that works from datacenter IPs (GitHub Actions), where
+	// Cloudflare Turnstile client-side answers 600010 even in a headed Chrome.
+	// The share-gate flow below stays as fallback if the direct route is
+	// refused (e.g. a policy change that requires a ticket).
+	dlURLBase := fmt.Sprintf("%s/file-entries/download/%s", c.base, url.PathEscape(entryHash))
+	directOK, directQuota, probeErr := uploadgProbeDirectOwner(ctx, dlURLBase, c.token, c.hash, c.ua)
+	if directQuota {
+		return errUploadgQuotaExhausted
 	}
-	solveChallenge := func(ch uploadgGateChallenge) (int, error) {
-		target, err := hex.DecodeString(ch.Challenge)
-		if err != nil {
-			return -1, fmt.Errorf("uploadg challenge hex: %w", err)
-		}
-		for i := 0; i <= ch.MaxNumber; i++ {
-			h := sha256.Sum256([]byte(ch.Salt + strconv.Itoa(i)))
-			if string(h[:]) == string(target) {
-				return i, nil
-			}
-		}
-		return -1, fmt.Errorf("uploadg proof-of-work not solved within %d", ch.MaxNumber)
-	}
-	postVerify := func(ch uploadgGateChallenge, number int, turnstileToken string) (*http.Response, []byte, error) {
-		payload := map[string]any{
-			"salt": ch.Salt, "challenge": ch.Challenge, "number": number,
-			"signature": ch.Signature, "expires": ch.Expires, "hash": c.hash,
-			"botd": map[string]any{"bot": false, "kind": "none"},
-		}
-		if turnstileToken != "" {
-			payload["turnstileToken"] = turnstileToken
-		}
-		verifyBody, _ := json.Marshal(payload)
-		return c.do(http.MethodPost, c.base+"/share-gate/verify", strings.NewReader(string(verifyBody)), auth)
-	}
-	// solveVerify runs challenge + PoW + verify with the given Turnstile token.
-	solveVerify := func(turnstileToken string) (*http.Response, []byte, error) {
-		ch, cerr := fetchChallenge()
-		if cerr != nil {
-			return nil, nil, cerr
-		}
-		number, serr := solveChallenge(ch)
-		if serr != nil {
-			return nil, nil, serr
-		}
-		resp, body, verr := postVerify(ch, number, turnstileToken)
-		if verr != nil {
-			return nil, nil, fmt.Errorf("uploadg verify: %w", verr)
-		}
-		return resp, body, nil
+	if directOK {
+		logf("processing: uploadg direct owner download available — skipping share-gate/Turnstile")
+	} else if probeErr != nil {
+		logf("processing: uploadg direct owner download unavailable (%v) — falling back to share gate", probeErr)
 	}
 
-	ch, err := fetchChallenge()
-	if err != nil {
-		return err
-	}
-	turnstileToken := ""
-	if ch.RequireTurnstile || strings.TrimSpace(ch.TurnstileSiteKey) != "" {
-		sitekey := strings.TrimSpace(ch.TurnstileSiteKey)
-		logf("processing: uploadg share gate requires Turnstile — minting a token")
-		token, terr := uploadgGetTurnstileToken(ctx, sitekey)
-		if terr != nil {
-			return fmt.Errorf("uploadg turnstile: %w", terr)
-		}
-		turnstileToken = token
-		// The token is minted after ~40s in the browser; solveVerify fetches a
-		// fresh challenge + PoW so the expiry window starts now.
-	}
-	resp, body, err := solveVerify(turnstileToken)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != 200 {
-		// The share-gate verify endpoint 429s with {"message":"Too Many
-		// Attempts."} while the account's daily download quota is exhausted —
-		// surface the quota sentinel so the worker breaker pauses claiming
-		// instead of cycling every job's attempts against a hard daily limit.
-		if resp.StatusCode == http.StatusTooManyRequests && strings.Contains(strings.ToLower(snippet(body)), "too many attempts") {
-			return errUploadgQuotaExhausted
-		}
-		// The gate can demand Turnstile even when the challenge did not announce
-		// it; mint a token and retry verify once.
-		if sitekey, required := uploadgTurnstileRequired(resp.StatusCode, body); required && turnstileToken == "" {
-			if sitekey == "" {
-				sitekey = strings.TrimSpace(ch.TurnstileSiteKey)
+	if !directOK {
+		// 2-4. challenge → proof of work → verify. Uploadg's share gate now runs
+		// in unified_turnstile mode: the challenge announces requireTurnstile and
+		// verify rejects a token-less body with HTTP 422 turnstile_required.
+		fetchChallenge := func() (uploadgGateChallenge, error) {
+			resp, body, err := c.do(http.MethodGet, c.base+"/share-gate/challenge?hash="+url.QueryEscape(c.hash), nil, auth)
+			if err != nil {
+				return uploadgGateChallenge{}, fmt.Errorf("uploadg challenge: %w", err)
 			}
-			logf("processing: uploadg verify requires Turnstile (HTTP %d) — minting a token and retrying", resp.StatusCode)
+			if resp.StatusCode != 200 {
+				return uploadgGateChallenge{}, fmt.Errorf("uploadg challenge HTTP %d: %s", resp.StatusCode, snippet(body))
+			}
+			var ch uploadgGateChallenge
+			if err := json.Unmarshal(body, &ch); err != nil {
+				return uploadgGateChallenge{}, fmt.Errorf("decode uploadg challenge: %w", err)
+			}
+			return ch, nil
+		}
+		solveChallenge := func(ch uploadgGateChallenge) (int, error) {
+			target, err := hex.DecodeString(ch.Challenge)
+			if err != nil {
+				return -1, fmt.Errorf("uploadg challenge hex: %w", err)
+			}
+			for i := 0; i <= ch.MaxNumber; i++ {
+				h := sha256.Sum256([]byte(ch.Salt + strconv.Itoa(i)))
+				if string(h[:]) == string(target) {
+					return i, nil
+				}
+			}
+			return -1, fmt.Errorf("uploadg proof-of-work not solved within %d", ch.MaxNumber)
+		}
+		postVerify := func(ch uploadgGateChallenge, number int, turnstileToken string) (*http.Response, []byte, error) {
+			payload := map[string]any{
+				"salt": ch.Salt, "challenge": ch.Challenge, "number": number,
+				"signature": ch.Signature, "expires": ch.Expires, "hash": c.hash,
+				"botd": map[string]any{"bot": false, "kind": "none"},
+			}
+			if turnstileToken != "" {
+				payload["turnstileToken"] = turnstileToken
+			}
+			verifyBody, _ := json.Marshal(payload)
+			return c.do(http.MethodPost, c.base+"/share-gate/verify", strings.NewReader(string(verifyBody)), auth)
+		}
+		// solveVerify runs challenge + PoW + verify with the given Turnstile token.
+		solveVerify := func(turnstileToken string) (*http.Response, []byte, error) {
+			ch, cerr := fetchChallenge()
+			if cerr != nil {
+				return nil, nil, cerr
+			}
+			number, serr := solveChallenge(ch)
+			if serr != nil {
+				return nil, nil, serr
+			}
+			resp, body, verr := postVerify(ch, number, turnstileToken)
+			if verr != nil {
+				return nil, nil, fmt.Errorf("uploadg verify: %w", verr)
+			}
+			return resp, body, nil
+		}
+
+		ch, err := fetchChallenge()
+		if err != nil {
+			return err
+		}
+		turnstileToken := ""
+		if ch.RequireTurnstile || strings.TrimSpace(ch.TurnstileSiteKey) != "" {
+			sitekey := strings.TrimSpace(ch.TurnstileSiteKey)
+			logf("processing: uploadg share gate requires Turnstile — minting a token")
 			token, terr := uploadgGetTurnstileToken(ctx, sitekey)
 			if terr != nil {
 				return fmt.Errorf("uploadg turnstile: %w", terr)
 			}
 			turnstileToken = token
-			resp, body, err = solveVerify(turnstileToken)
-			if err != nil {
-				return err
+			// The token is minted after ~40s in the browser; solveVerify fetches a
+			// fresh challenge + PoW so the expiry window starts now.
+		}
+		resp, body, err := solveVerify(turnstileToken)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != 200 {
+			// The share-gate verify endpoint 429s with {"message":"Too Many
+			// Attempts."} while the account's daily download quota is exhausted —
+			// surface the quota sentinel so the worker breaker pauses claiming
+			// instead of cycling every job's attempts against a hard daily limit.
+			if resp.StatusCode == http.StatusTooManyRequests && strings.Contains(strings.ToLower(snippet(body)), "too many attempts") {
+				return errUploadgQuotaExhausted
+			}
+			// The gate can demand Turnstile even when the challenge did not announce
+			// it; mint a token and retry verify once.
+			if sitekey, required := uploadgTurnstileRequired(resp.StatusCode, body); required && turnstileToken == "" {
+				if sitekey == "" {
+					sitekey = strings.TrimSpace(ch.TurnstileSiteKey)
+				}
+				logf("processing: uploadg verify requires Turnstile (HTTP %d) — minting a token and retrying", resp.StatusCode)
+				token, terr := uploadgGetTurnstileToken(ctx, sitekey)
+				if terr != nil {
+					return fmt.Errorf("uploadg turnstile: %w", terr)
+				}
+				turnstileToken = token
+				resp, body, err = solveVerify(turnstileToken)
+				if err != nil {
+					return err
+				}
 			}
 		}
-	}
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("uploadg verify HTTP %d: %s", resp.StatusCode, snippet(body))
-	}
+		if resp.StatusCode != 200 {
+			return fmt.Errorf("uploadg verify HTTP %d: %s", resp.StatusCode, snippet(body))
+		}
 
-	// 5. download ticket
-	resp, body, err = c.do(http.MethodPost, c.base+"/shareable-links/"+url.QueryEscape(c.hash)+"/download-ticket", strings.NewReader("{}"), auth)
-	if err != nil {
-		return fmt.Errorf("uploadg ticket: %w", err)
-	}
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("uploadg ticket HTTP %d: %s", resp.StatusCode, snippet(body))
-	}
-	var ticket struct {
-		Ticket      string `json:"ticket"`
-		WaitSeconds int    `json:"waitSeconds"`
-	}
-	if err := json.Unmarshal(body, &ticket); err != nil || ticket.Ticket == "" {
-		return fmt.Errorf("uploadg ticket missing in response: %s", snippet(body))
-	}
+		// 5. download ticket
+		resp, body, err = c.do(http.MethodPost, c.base+"/shareable-links/"+url.QueryEscape(c.hash)+"/download-ticket", strings.NewReader("{}"), auth)
+		if err != nil {
+			return fmt.Errorf("uploadg ticket: %w", err)
+		}
+		if resp.StatusCode != 200 {
+			return fmt.Errorf("uploadg ticket HTTP %d: %s", resp.StatusCode, snippet(body))
+		}
+		var ticket struct {
+			Ticket      string `json:"ticket"`
+			WaitSeconds int    `json:"waitSeconds"`
+		}
+		if err := json.Unmarshal(body, &ticket); err != nil || ticket.Ticket == "" {
+			return fmt.Errorf("uploadg ticket missing in response: %s", snippet(body))
+		}
 
-	// (entryHash was resolved up front by the ownership check.)
+		// (entryHash was resolved up front by the ownership check.)
 
-	// The share gate enforces a short wait between ticket and download.
-	if ticket.WaitSeconds > 0 && ticket.WaitSeconds < 60 {
-		time.Sleep(time.Duration(ticket.WaitSeconds+1) * time.Second)
-	}
+		// The share gate enforces a short wait between ticket and download.
+		if ticket.WaitSeconds > 0 && ticket.WaitSeconds < 60 {
+			time.Sleep(time.Duration(ticket.WaitSeconds+1) * time.Second)
+		}
+		dlURLBase = fmt.Sprintf("%s/file-entries/download/%s?download_ticket=%s",
+			c.base, url.PathEscape(entryHash), url.QueryEscape(ticket.Ticket))
+	} // end share-gate fallback
 
 	// 7. download (the API redirects to the CDN; keep cookies + Bearer).
 	// The CDN sometimes answers 206 Partial Content with only part of the file
@@ -949,8 +1012,6 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 	}
 	defer f.Close()
 	total := int64(-1)
-	dlURLBase := fmt.Sprintf("%s/file-entries/download/%s?download_ticket=%s",
-		c.base, url.PathEscape(entryHash), url.QueryEscape(ticket.Ticket))
 	proxyURL := ""
 	proxyTried := false
 
@@ -959,7 +1020,11 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 			return ctx.Err()
 		}
 		nonce := fmt.Sprintf("%d-%.8x", time.Now().UnixMilli(), time.Now().UnixNano()&0xffffffff)
-		dlURL := dlURLBase + "&_download_nonce=" + nonce
+		sep := "?"
+		if strings.Contains(dlURLBase, "?") {
+			sep = "&"
+		}
+		dlURL := dlURLBase + sep + "_download_nonce=" + nonce
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 		if err != nil {
 			return err

@@ -219,6 +219,19 @@ VikingFile, Streamain, AsiaStream.
   serialized by `uploadgTurnstileMu` (one browser window at a time).
   Verified locally end-to-end: Turnstile verify → ticket → full 313 MB master
   download with matching sha256.
+- **Datacenter IPs cannot pass this Turnstile (600010).** Fleet run #15 showed
+  `turnstile error 600010` from GitHub Actions runners even in a headed Chrome
+  (generic challenge failure, bot signals + datacenter IP). So the downloader
+  now probes the owning account's **direct owner endpoint first**:
+  `GET /api/v1/file-entries/download/<entryHash>` with only the Bearer token
+  (no share gate, no PoW, no Turnstile, no ticket) serves `206` media with
+  `Range`. It is used when it answers media (verified locally end-to-end with
+  the real token: direct download, 313 MB, matching sha256); the share-gate +
+  Turnstile flow stays as the fallback if the direct route is refused. The
+  probe also reports `429 pat_download_limit_exceeded` as the quota sentinel.
+- `playwright==1.60.0` must match `scrapling[fetchers]==0.4.9`'s pin; a 1.66.0
+  pin made `requirements-uploadg.txt` unresolvable and emptied the helper deps
+  (seen in fleet #14 as `No module named 'playwright'`).
 
 ### Image-host cleanup from the same log (run 49755070364)
 
