@@ -76,10 +76,32 @@ def _stream_host(url: str) -> str:
 
 
 def _stream_is_live(url: str) -> bool:
-    """Cheap manifest probe: a live HLS entry point returns an #EXTM3U body."""
+    """Cheap manifest probe: a live HLS entry point returns an #EXTM3U body.
+
+    Goes through the shared net layer (proxy-aware) instead of a bare curl:
+    the CDNs the site rotates to (e.g. vod1.ttbfp2.com, seen 2026-12-22 on
+    types 31/32) block datacenter/geo egress entirely — a direct probe from
+    the runner answers nothing and every such item was dropped as
+    "unresolved" (59 items in run 51043808240). The proxy pool that already
+    served the play page serves the manifest too. Bare curl is only a
+    last-resort fallback.
+    """
+    try:
+        page = _net.fetch(
+            url,
+            timeout=15,
+            retries=1,
+            referer=BASE_URL,
+            allow_cache=False,   # a cached dead answer must not mark a stream live
+            accept_challenge_fallback=False,
+        )
+        if page is not None and page.status == 200 and not page.error:
+            return page.html_content.lstrip().startswith("#EXTM3U")
+    except Exception:
+        pass
     try:
         r = subprocess.run(
-            ["curl", "-s", "--max-time", "12", "-A", UA, url],
+            ["curl", "-s", "--max-time", "12", "-A", UA, "-e", BASE_URL, url],
             capture_output=True, text=True, timeout=18,
         )
         return r.stdout.lstrip().startswith("#EXTM3U")

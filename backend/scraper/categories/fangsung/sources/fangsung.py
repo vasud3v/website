@@ -95,11 +95,29 @@ def _stream_host(url: str) -> str:
 
 def _stream_is_live(url: str) -> bool:
     """Cheap manifest probe: a live HLS entry point returns an #EXTM3U body.
-    Dead/parked hosts return HTML regardless of status code."""
+    Dead/parked hosts return HTML regardless of status code.
+
+    Goes through the shared net layer (proxy-aware) instead of a bare curl:
+    rotated CDN subdomains can block datacenter egress, and a direct probe
+    then marks perfectly live manifests dead. Bare curl is only a
+    last-resort fallback."""
+    try:
+        page = _net.fetch(
+            url,
+            timeout=15,
+            retries=1,
+            referer=BASE_URL,
+            allow_cache=False,   # a cached dead answer must not mark a stream live
+            accept_challenge_fallback=False,
+        )
+        if page is not None and page.status == 200 and not page.error:
+            return page.html_content.lstrip().startswith("#EXTM3U")
+    except Exception:
+        pass
     try:
         import subprocess as _sp
         r = _sp.run(
-            ["curl", "-s", "--max-time", "12", "-A", UA, url],
+            ["curl", "-s", "--max-time", "12", "-A", UA, "-e", BASE_URL, url],
             capture_output=True, text=True, timeout=18,
         )
         return r.stdout.lstrip().startswith("#EXTM3U")
