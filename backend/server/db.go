@@ -2271,13 +2271,30 @@ func UploadgDownloadQuotaArmed() bool {
 
 const goFileAccountKey = "archive:gofile_account"
 
-// PublishGoFileAccount stores the GoFile guest account token fleet-wide.
-func PublishGoFileAccount(token string) error {
+// PublishGoFileAccount stores the GoFile guest account token fleet-wide using
+// first-wins semantics and returns the effective shared token. Multiple
+// recorder nodes booting at once used to each create a guest account and
+// overwrite the setting; files uploaded by the losing accounts then could not
+// be downloaded by the processor (the CDN requires the account that owns the
+// file). InsertSettingIfAbsent makes the first published token win and every
+// later node adopts it instead of replacing it.
+func PublishGoFileAccount(token string) (string, error) {
 	client := GetDBClient()
 	if client == nil {
-		return fmt.Errorf("Supabase not configured")
+		return "", fmt.Errorf("Supabase not configured")
 	}
-	return client.SaveSetting(goFileAccountKey, map[string]string{"token": token})
+	inserted, err := client.InsertSettingIfAbsent(goFileAccountKey, map[string]string{"token": token})
+	if err != nil {
+		return "", err
+	}
+	if inserted {
+		return token, nil
+	}
+	// Another node published concurrently — adopt its token.
+	if existing := LoadGoFileAccount(); existing != "" {
+		return existing, nil
+	}
+	return token, nil
 }
 
 // LoadGoFileAccount returns the published GoFile account token, or "".

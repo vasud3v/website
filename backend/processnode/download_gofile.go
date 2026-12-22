@@ -36,6 +36,15 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 		written = st.Size()
 	}
 
+	// The CDN link is account-scoped: GoFile answers the HTML landing page
+	// unless the request carries the token of the account that uploaded the
+	// file. Resolve it once from the fleet-wide setting and reuse it on every
+	// retry (re-reading the DB inside the loop was both slower and racy).
+	acct := goFileAccountForDownload()
+	contentID := goFileContentID(shareURL)
+	currentURL := shareURL
+	refreshed := false
+
 	client := &http.Client{
 		Timeout: 0, // masters are multi-GB; the job context carries the deadline
 		Transport: &http.Transport{
@@ -67,14 +76,15 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 			}
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, shareURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, currentURL, nil)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("User-Agent", browserUA)
 		req.Header.Set("Accept", "*/*")
-		if acct := goFileAccountForDownload(); acct != "" {
+		if acct != "" {
 			req.Header.Set("Cookie", strings.Join([]string{"account" + "Token", acct}, "="))
+			req.Header.Set("Authorization", "Bearer "+acct)
 		}
 		if written > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", written))
@@ -107,6 +117,15 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 			resp.Body.Close()
 			msg := strings.TrimSpace(string(body))
 			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+				if fresh, ok := refreshGoFileLink(currentURL, contentID, acct, refreshed, logf); ok {
+					currentURL, refreshed = fresh, true
+					if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
+						return fmt.Errorf("gofile: reset partial download: %w", err)
+					}
+					written = 0
+					lastErr = fmt.Errorf("gofile download HTTP %d (link dead, refreshed): %s", resp.StatusCode, msg)
+					continue
+				}
 				return fmt.Errorf("gofile download HTTP %d (link dead): %s", resp.StatusCode, msg)
 			}
 			if resp.StatusCode == http.StatusTooManyRequests {
@@ -122,7 +141,19 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 		// hash mismatch on HTML bytes.
 		if ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))); strings.HasPrefix(ct, "text/html") {
 			resp.Body.Close()
-			return fmt.Errorf("gofile download returned HTML instead of video (link dead or missing/invalid accountToken)")
+			if fresh, ok := refreshGoFileLink(currentURL, contentID, acct, refreshed, logf); ok {
+				currentURL, refreshed = fresh, true
+				if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("gofile: reset partial download: %w", err)
+				}
+				written = 0
+				lastErr = fmt.Errorf("gofile returned the HTML landing page — retrying with the freshly resolved link")
+				continue
+			}
+			if acct == "" {
+				return fmt.Errorf("gofile download returned HTML instead of video (link is account-scoped and no fleet GoFile account token is published)")
+			}
+			return fmt.Errorf("gofile download returned HTML instead of video (link dead or account token does not own the file)")
 		}
 
 		total := int64(-1)
@@ -173,6 +204,29 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 		lastErr = fmt.Errorf("gofile download failed")
 	}
 	return lastErr
+}
+
+// refreshGoFileLink re-resolves the direct store link for a GoFile content id
+// through the contents API with the owning account token. It returns the fresh
+// URL only when it differs from the current one and we have not tried already.
+func refreshGoFileLink(currentURL, contentID, acct string, alreadyRefreshed bool, logf func(string, ...any)) (string, bool) {
+	if alreadyRefreshed || acct == "" || contentID == "" {
+		return "", false
+	}
+	fresh, err := uploader.NewGoFileMasterUploader().ResolveFileLink(contentID, acct)
+	if err != nil {
+		if logf != nil {
+			logf("processing: gofile link refresh failed for %s: %v", contentID, err)
+		}
+		return "", false
+	}
+	if strings.TrimSpace(fresh) == "" || fresh == currentURL {
+		return "", false
+	}
+	if logf != nil {
+		logf("processing: gofile direct link expired — refreshed %s via the contents API", contentID)
+	}
+	return fresh, true
 }
 
 // goFileAccountForDownload returns the fleet-wide GoFile guest account token

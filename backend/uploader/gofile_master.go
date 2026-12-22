@@ -132,9 +132,13 @@ func (u *GoFileMasterUploader) AccountToken() (string, error) {
 	tok := out.Data.Token
 	u.token = tok
 	// The processor needs the same account to resolve/delete the transfer copy.
-	if perr := server.PublishGoFileAccount(tok); perr != nil {
-		// Non-fatal: uploads still work, only post-fan-out cleanup is limited.
-		_ = perr
+	// PublishGoFileAccount is first-wins: if another node published first, it
+	// returns that node's token and this node must upload under it, otherwise
+	// the file would be owned by an account the processor cannot see.
+	if effective, perr := server.PublishGoFileAccount(tok); perr == nil && effective != "" {
+		u.token = effective
+	} else if shared := server.LoadGoFileAccount(); shared != "" {
+		u.token = shared
 	}
 	return u.token, nil
 }
@@ -317,6 +321,56 @@ func (u *GoFileMasterUploader) ResolveDirectLink(parentCode, code, contentID, to
 		}
 	}
 	return "", fmt.Errorf("gofile: could not resolve a direct link for %s", code)
+}
+
+// ResolveFileLink asks /contents/{contentID} for a single file's current direct
+// download link. Used by the processor when a journaled store link has expired
+// or redirects to the HTML landing page: the account token that owns the file
+// can always re-resolve a fresh store link.
+func (u *GoFileMasterUploader) ResolveFileLink(contentID, token string) (string, error) {
+	contentID = strings.TrimSpace(contentID)
+	token = strings.TrimSpace(token)
+	if contentID == "" || token == "" {
+		return "", fmt.Errorf("gofile: resolve file link needs content id and account token")
+	}
+	url := fmt.Sprintf("%s/contents/%s?contentFilter=&page=1&pageSize=1000&sortField=name&sortDirection=1", goFileAPIBase, contentID)
+	for attempt := 0; attempt < 5; attempt++ {
+		req, _ := http.NewRequest("GET", url, nil)
+		setGoFileHeaders(req, token, true)
+		resp, err := u.client.Do(req)
+		if err != nil {
+			time.Sleep(time.Duration(2+attempt*2) * time.Second)
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+		resp.Body.Close()
+		if resp.StatusCode == 429 || strings.Contains(string(b), "error-rateLimit") {
+			time.Sleep(time.Duration(5+attempt*5) * time.Second)
+			continue
+		}
+		var out struct {
+			Data struct {
+				Link     string `json:"link"`
+				Children map[string]struct {
+					Link string `json:"link"`
+					ID   string `json:"id"`
+				} `json:"children"`
+			} `json:"data"`
+		}
+		if jerr := json.Unmarshal(b, &out); jerr != nil {
+			return "", fmt.Errorf("gofile: contents response: %s", snippet(b))
+		}
+		if out.Data.Link != "" {
+			return out.Data.Link, nil
+		}
+		for _, ch := range out.Data.Children {
+			if ch.Link != "" {
+				return ch.Link, nil
+			}
+		}
+		return "", fmt.Errorf("gofile: contents had no direct link: %s", snippet(b))
+	}
+	return "", fmt.Errorf("gofile: could not resolve a fresh link for %s", contentID)
 }
 
 // DeleteContent removes a transfer copy once the recording is safe on the

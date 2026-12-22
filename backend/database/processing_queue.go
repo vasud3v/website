@@ -209,6 +209,11 @@ func permanentProcessingError(msg string) bool {
 	for _, needle := range []string{
 		"recording row missing",
 		"no successful master-archive link",
+		"gofile download returned html instead of video",
+		"gofile download http 404 (link dead)",
+		"gofile download http 410 (link dead)",
+		"gofile download http 404: link dead",
+		"gofile download http 410: link dead",
 		"no machine-downloadable master link",
 		"file entry not found",
 		"not machine-downloadable",

@@ -164,6 +164,7 @@ func isPermanentDownloadError(err error) bool {
 	for _, needle := range []string{
 		"hash mismatch", "not found", "http 404", "http 410", "unrecognized",
 		"requires recaptcha", "no download token", "invalid", "recording row missing",
+		"returned html instead of video", "link dead", "does not own the file",
 	} {
 		if strings.Contains(m, needle) {
 			return true

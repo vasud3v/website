@@ -13,6 +13,7 @@ func TestPermanentProcessingError(t *testing.T) {
 		"recording row missing for x.mp4",
 		"no successful master-archive link in the journal",
 		"uploadg file entry not found for \"x.mp4\"",
+		"all master downloads failed: GoFileMaster: gofile download returned HTML instead of video (link dead or account token does not own the file)",
 	}
 	for _, m := range permanent {
 		if !permanentProcessingError(m) {
@@ -130,5 +131,38 @@ func TestGetMasterJournalLinksByHash(t *testing.T) {
 	}
 	if _, leaked := links["VOE.sx"]; leaked {
 		t.Fatalf("playback host must not be returned as master link: %v", links)
+	}
+}
+
+func TestInsertSettingIfAbsentUsesIgnoreDuplicates(t *testing.T) {
+	var gotMethod, gotPath, gotPrefer string
+	inserted := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotPrefer = r.Method, r.URL.RequestURI(), r.Header.Get("Prefer")
+		w.Header().Set("Content-Type", "application/json")
+		if inserted {
+			_, _ = w.Write([]byte(`[{"key":"archive:gofile_account"}]`))
+		} else {
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "test-key")
+	ok, err := c.InsertSettingIfAbsent("archive:gofile_account", map[string]string{"token": "t"})
+	if err != nil || !ok {
+		t.Fatalf("first insert = (%v, %v), want (true, nil)", ok, err)
+	}
+	if gotMethod != http.MethodPost || !strings.Contains(gotPath, "/app_settings") || !strings.Contains(gotPath, "on_conflict=key") {
+		t.Fatalf("unexpected request: %s %s", gotMethod, gotPath)
+	}
+	if !strings.Contains(gotPrefer, "resolution=ignore-duplicates") {
+		t.Fatalf("Prefer must be ignore-duplicates, got %q", gotPrefer)
+	}
+
+	inserted = false
+	ok, err = c.InsertSettingIfAbsent("archive:gofile_account", map[string]string{"token": "t2"})
+	if err != nil || ok {
+		t.Fatalf("duplicate insert = (%v, %v), want (false, nil)", ok, err)
 	}
 }

@@ -1744,6 +1744,34 @@ func (c *Client) SaveSetting(key string, value interface{}) error {
 	return nil
 }
 
+// InsertSettingIfAbsent creates an app setting only when the key does not
+// already exist (PostgREST resolution=ignore-duplicates). It returns true when
+// this call inserted the row, false when another writer already owned the key.
+// Used for first-wins fleet coordination such as publishing the shared GoFile
+// guest account token so concurrent nodes cannot overwrite each other's token.
+func (c *Client) InsertSettingIfAbsent(key string, value interface{}) (bool, error) {
+	jsonValue, err := json.Marshal(value)
+	if err != nil {
+		return false, fmt.Errorf("marshal value: %w", err)
+	}
+	setting := &AppSetting{Key: key, Value: jsonValue}
+	resp, err := c.requestPrefer("POST", "/app_settings?on_conflict=key", setting,
+		"resolution=ignore-duplicates,return=representation")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	var rows []AppSetting
+	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+		return false, nil
+	}
+	return len(rows) > 0, nil
+}
+
 // GetSetting retrieves an app setting
 func (c *Client) GetSetting(key string, result interface{}) error {
 	var settings []AppSetting
