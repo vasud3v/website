@@ -275,8 +275,11 @@ type RecordingReconciliation struct {
 	// ones whose local copy is already gone can never be re-uploaded, so this is
 	// the fleet-wide "upload never landed" tally the orphan list only shows for
 	// files still on this node's disk.
-	NoHosts    int
-	HasNoHosts bool // true when the upload-link index query succeeded
+	NoHosts int
+	// NoHostsCapped is true when the zero-link count hit the database
+	// function's 1000-row cap, so the real number may be higher.
+	NoHostsCapped bool
+	HasNoHosts    bool // true when the upload-link index query succeeded
 
 	// LinkWritePath is this node's upload-link write-path canary (see
 	// server.VerifyUploadLinkWritePath).  It answers the question NoHosts only
@@ -334,6 +337,7 @@ func computeRecordingReconciliation(uploads *entity.UploadsResponse) *RecordingR
 	// upload-link index scanOrphanFiles uses, so it costs no extra query.
 	if all, links, err := server.RecordingUploadLinkIndex(); err == nil {
 		r.NoHosts = len(all) - len(links)
+		r.NoHostsCapped = r.NoHosts >= database.NoHostsPageCap
 		r.HasNoHosts = true
 	}
 	// Canary result, from the last periodic check (no extra request here: the
@@ -370,6 +374,7 @@ func computeRecordingReconciliation(uploads *entity.UploadsResponse) *RecordingR
 	orphans := scanOrphanFiles()
 	var orphanBytes, stuckBytesAcc int64
 	now := time.Now()
+	realOrphans := 0
 	for _, o := range orphans {
 		// Session-continuity merge intermediates are held on disk by design
 		// (no cloud metadata yet), so they are not a "permanent loss"
@@ -392,15 +397,17 @@ func computeRecordingReconciliation(uploads *entity.UploadsResponse) *RecordingR
 			}
 			r.ZeroByteStuck++
 			r.Stuck++
+			realOrphans++
 			continue
 		}
+		realOrphans++
 		orphanBytes += o.Size
 		if !inFlight[o.Filename] && now.Sub(mod) > stuckOrphanThreshold {
 			r.Stuck++
 			stuckBytesAcc += o.Size
 		}
 	}
-	r.Orphans = len(orphans)
+	r.Orphans = realOrphans
 	r.OrphanBytesHuman = humanBytes(orphanBytes)
 	r.StuckBytesHuman = humanBytes(stuckBytesAcc)
 
@@ -438,7 +445,9 @@ func humanBytes(n int64) string {
 
 // AdminPage renders the admin panel with deep upload/orphan matrices.
 func AdminPage(c *gin.Context) {
-	c.Header("Cache-Control", "public, max-age=15")
+	// Admin data is authenticated operational state: never store it in shared
+	// caches (the old public max-age=15 could serve a stale/leaked panel).
+	c.Header("Cache-Control", "no-store")
 
 	channels := server.Manager.ChannelInfo()
 	uploads := server.Manager.UploadEntries()
@@ -1954,6 +1963,18 @@ func scanOrphanFiles() []orphanEntry {
 		}
 	}
 
+	// Files a channel is RECORDING RIGHT NOW must never be reported as
+	// orphans: they have no recordings row/upload link yet by definition, and
+	// listing them made the admin page scream "N orphan files exceed the active
+	// upload queue (0)" while N recordings were happily writing (observed
+	// 2026-12-22: 9 "orphans" = the node's active recording files).
+	activeRecs := map[string]bool{}
+	if server.Manager != nil {
+		for _, p := range server.Manager.ActiveRecordingFiles() {
+			activeRecs[filepath.Base(p)] = true
+		}
+	}
+
 	var orphans []orphanEntry
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
@@ -1965,6 +1986,9 @@ func scanOrphanFiles() []orphanEntry {
 				continue
 			}
 			name := e.Name()
+			if activeRecs[name] {
+				continue // live recording — not an orphan
+			}
 			ext := strings.ToLower(filepath.Ext(name))
 			if ext != ".mp4" && ext != ".mkv" {
 				continue
@@ -2466,7 +2490,7 @@ type NodesData struct {
 
 // NodesPage renders the nodes dashboard.
 func NodesPage(c *gin.Context) {
-	c.Header("Cache-Control", "public, max-age=15")
+	c.Header("Cache-Control", "no-store")
 
 	client := server.GetDBClient()
 	var nodes []database.Node
@@ -2659,7 +2683,7 @@ func poolEntries() ([]PoolEntry, string) {
 
 // PoolPage renders the pool editor page.
 func PoolPage(c *gin.Context) {
-	c.Header("Cache-Control", "public, max-age=15")
+	c.Header("Cache-Control", "no-store")
 
 	entries, mode := poolEntries()
 	c.HTML(200, "pool.html", &PoolData{

@@ -187,6 +187,32 @@ func templateFuncs() template.FuncMap {
 			}
 			return t.Local().Format("2006-01-02 15:04")
 		},
+		// hbago renders a node's RFC3339 heartbeat as a compact relative age
+		// ("12s ago") instead of raw ISO text in the admin Nodes table.
+		"hbago": func(s string) string {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return "—"
+			}
+			t, err := time.Parse(time.RFC3339Nano, s)
+			if err != nil {
+				return s
+			}
+			d := time.Since(t)
+			if d < 0 {
+				d = 0
+			}
+			switch {
+			case d < time.Minute:
+				return fmt.Sprintf("%ds ago", int(d.Seconds()))
+			case d < time.Hour:
+				return fmt.Sprintf("%dm ago", int(d.Minutes()))
+			case d < 24*time.Hour:
+				return fmt.Sprintf("%dh%dm ago", int(d.Hours()), int(d.Minutes())%60)
+			default:
+				return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+			}
+		},
 		"isWebp": func(url string) bool { return strings.HasSuffix(url, ".webp") },
 		// proxy routes an external image URL (thumbnail/sprite/preview on the
 		// image hosts) through the DVR server so the browser loads it same-origin.

@@ -1268,31 +1268,32 @@ func SaveTunnelToDB(tunnelURL string, runID int) error {
 	return nil
 }
 
-// LoadCurrentTunnel loads the active tunnel URL from Supabase, falling back
-// to the node's own web_url when no active tunnels row exists.  The tunnel URL
-// is mirrored onto nodes.web_url at save time, so either source should be
-// sufficient — but the cloudflared quick-tunnel URL rotates each run and the
-// tunnels insert can race/lose a row, leaving nodes.web_url as the fresher
-// source of truth. Returning the node's web_url instead of an error keeps the
-// admin panel's tunnel link live even when the tunnels table is empty.
+// LoadCurrentTunnel loads this node's live tunnel URL from Supabase.
+//
+// The per-node nodes.web_url column is the authoritative source: keep-alive.ps1
+// refreshes it every session, while the legacy tunnels table has had no live
+// writer since the fleet moved to per-node trycloudflare tunnels — its old
+// is_active rows linger forever and made the admin header link point at a dead
+// previous-session tunnel (observed 2026-12-22: node-1's page linked to a
+// stale spin-maternity-reunion-spell URL instead of its live tunnel). Prefer
+// nodes.web_url and fall back to the legacy tunnels table only when the node
+// row has no URL yet (e.g. right at boot before the first publish).
 func LoadCurrentTunnel() (string, error) {
 	client := GetDBClient()
 	if client == nil {
 		return "", nil
 	}
 
-	tunnel, err := client.GetActiveTunnel(DBInstanceID())
-	if err == nil && tunnel != nil && tunnel.URL != "" {
-		return tunnel.URL, nil
-	}
-
-	// Fall back to this node's web_url, which SaveTunnelToDB keeps in sync.
 	if id := NodeID(); id != "" {
 		if node, nerr := client.GetNode(id); nerr == nil && node != nil && node.WebURL != "" {
 			return node.WebURL, nil
 		}
 	}
 
+	tunnel, err := client.GetActiveTunnel(DBInstanceID())
+	if err == nil && tunnel != nil && tunnel.URL != "" {
+		return tunnel.URL, nil
+	}
 	return "", err
 }
 

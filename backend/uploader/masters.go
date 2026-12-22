@@ -140,7 +140,14 @@ type MastersUploader struct {
 	goFile    *GoFileMasterUploader
 	available map[string]uploaderFunc
 	once      sync.Once
+	progress  ProgressFunc
 }
+
+// SetProgressCallback installs a per-host byte-progress callback forwarded to
+// every archive host uploader (Uploadg tus, MewPocket, GoFileMaster all report
+// through ProgressFunc). Used by the recording node's master-upload stage to
+// drive the admin page's live upload progress/matrix.
+func (m *MastersUploader) SetProgressCallback(fn ProgressFunc) { m.progress = fn }
 
 // NewMastersUploader builds the archive-tier uploader set from env.
 func NewMastersUploader() *MastersUploader {
@@ -209,7 +216,7 @@ func (m *MastersUploader) UploadTo(filePath string, hosts []string) []UploadResu
 					return
 				}
 			}
-			link, err := fn(filePath, nil)
+			link, err := fn(filePath, m.progress)
 			if err == nil && strings.TrimSpace(link) == "" {
 				// A success with no share URL must never reach the journal:
 				// it created "Uploadg success" rows with an empty link that

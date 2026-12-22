@@ -17,9 +17,10 @@ import (
 
 // stubManager is a minimal IManager implementation for pool handler tests.
 type stubManager struct {
-	channels []*entity.ChannelInfo
-	created  []*entity.ChannelConfig
-	stopped  []string
+	channels    []*entity.ChannelInfo
+	created     []*entity.ChannelConfig
+	stopped     []string
+	activeFiles []string
 }
 
 func (s *stubManager) CreateChannel(conf *entity.ChannelConfig, shouldSave bool) error {
@@ -72,7 +73,7 @@ func (s *stubManager) IsFileUploadInFlight(filePath string) bool {
 func (s *stubManager) IsThumbnailAssetUploadInFlight(filePath string) bool {
 	return false
 }
-func (s *stubManager) ActiveRecordingFiles() []string     { return nil }
+func (s *stubManager) ActiveRecordingFiles() []string     { return s.activeFiles }
 func (s *stubManager) SessionInfo() (time.Duration, bool) { return 0, false }
 
 func (s *stubManager) IsProcessingSession() bool { return false }

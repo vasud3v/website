@@ -347,3 +347,37 @@ func TestMastersUploadToRejectsEmptySuccessLink(t *testing.T) {
 		t.Fatalf("unexpected error: %v", res[0].Error)
 	}
 }
+
+// TestMastersUploaderForwardsProgressCallback: the archive uploaders report
+// progress through ProgressFunc, and MastersUploader must forward the callback
+// installed by the recording node's master-upload stage (otherwise the admin
+// Live Upload Matrix had no per-host rows during multi-GB master uploads).
+func TestMastersUploaderForwardsProgressCallback(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "rec.mp4")
+	if err := os.WriteFile(filePath, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := &MastersUploader{
+		available: map[string]uploaderFunc{
+			"Uploadg": func(_ string, progress ProgressFunc) (string, error) {
+				if progress != nil {
+					progress("Uploadg", 5, 10)
+				}
+				return "https://uploadg.example/f/abc", nil
+			},
+		},
+	}
+	m.once.Do(func() {}) // freeze the injected host map
+	var sawHost string
+	var sawCur, sawTotal int64
+	m.SetProgressCallback(func(host string, cur, total int64) {
+		sawHost, sawCur, sawTotal = host, cur, total
+	})
+	res := m.UploadTo(filePath, []string{"Uploadg"})
+	if len(res) != 1 || res[0].Error != nil {
+		t.Fatalf("UploadTo = %+v", res)
+	}
+	if sawHost != "Uploadg" || sawCur != 5 || sawTotal != 10 {
+		t.Fatalf("progress callback = (%q,%d,%d), want (Uploadg,5,10)", sawHost, sawCur, sawTotal)
+	}
+}

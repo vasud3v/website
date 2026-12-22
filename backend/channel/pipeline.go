@@ -1251,6 +1251,11 @@ func (pq *PipelineQueue) processPipeline(p *Pipeline) {
 
 		stageStr := p.CurrentStage.String()
 		if p.CurrentStage == StageDone || p.Failed {
+			// Clear the live upload entry on every terminal path: early returns
+			// inside stage failures skipped the clear at the bottom of this
+			// function, leaving a ghost "uploading..." row in Active Uploads
+			// and a stale card in the Live Upload Matrix forever.
+			ch.SetUploadProgress("", "", 0, 0, 0, 0, 0, "", nil)
 			switch {
 			case p.CurrentStage == StageDone:
 				if delErr := server.DeletePipelineState(p.FileHash); delErr != nil {

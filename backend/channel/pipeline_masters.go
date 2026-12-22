@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/teacat/chaturbate-dvr/database"
+	"github.com/teacat/chaturbate-dvr/entity"
 	"github.com/teacat/chaturbate-dvr/server"
 	"github.com/teacat/chaturbate-dvr/uploader"
 )
@@ -91,6 +92,98 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 
 	var results []uploader.UploadResult
 	var mu2 sync.Mutex
+
+	// Live per-host progress for the admin page's Active Uploads / Live Upload
+	// Matrix. Recording nodes now spend their upload time in this master-archive
+	// stage, so without this the UI only showed a static 5% "uploading to
+	// master archive hosts" row with no hosts/bytes/speed (and an empty matrix).
+	type masterHostProg struct {
+		bytes int64
+		total int64
+		last  time.Time
+	}
+	var progMu sync.Mutex
+	prog := make(map[string]*masterHostProg, len(hostsToUpload))
+	for _, h := range hostsToUpload {
+		prog[h] = &masterHostProg{total: fileSize}
+	}
+	mu.SetProgressCallback(func(host string, current, total int64) {
+		progMu.Lock()
+		hp := prog[host]
+		if hp == nil {
+			hp = &masterHostProg{total: fileSize}
+			prog[host] = hp
+		}
+		if total > 0 {
+			hp.total = total
+		}
+		now := time.Now()
+		var speed float64
+		if !hp.last.IsZero() && current > hp.bytes {
+			if dt := now.Sub(hp.last).Seconds(); dt > 0 {
+				speed = float64(current-hp.bytes) / dt
+			}
+		}
+		hp.bytes = current
+		hp.last = now
+
+		mu2.Lock()
+		doneList := make(map[string]bool, len(done))
+		for h := range done {
+			doneList[h] = true
+		}
+		mu2.Unlock()
+
+		hosts := make([]entity.HostEntry, 0, len(hostsToUpload))
+		var totalCur, totalBytes int64
+		doneCount := 0
+		for _, h := range hostsToUpload {
+			st := prog[h]
+			e := entity.HostEntry{Host: h, BytesCurrent: st.bytes, BytesTotal: st.total}
+			switch {
+			case doneList[h]:
+				e.Status = "done"
+				e.Progress = 100
+				if e.BytesTotal == 0 {
+					e.BytesTotal = fileSize
+				}
+				e.BytesCurrent = e.BytesTotal
+				doneCount++
+			case st.bytes > 0:
+				e.Status = "uploading"
+				if st.total > 0 {
+					e.Progress = float64(st.bytes) / float64(st.total) * 100
+				}
+				if h == host && speed > 0 {
+					e.Speed = formatSpeed(speed)
+				}
+			default:
+				e.Status = "pending"
+				if e.BytesTotal == 0 {
+					e.BytesTotal = fileSize
+				}
+			}
+			totalCur += e.BytesCurrent
+			totalBytes += e.BytesTotal
+			hosts = append(hosts, e)
+		}
+		pct := 0.0
+		if hp.total > 0 {
+			pct = float64(hp.bytes) / float64(hp.total) * 100
+		}
+		progMu.Unlock()
+
+		status := fmt.Sprintf("archiving to %s (%.0f%%) — %d/%d hosts done", host, pct, doneCount, len(hostsToUpload))
+		ch.SetUploadProgress(filename, status, pct, doneCount, len(hostsToUpload), totalCur, totalBytes, formatSpeed(speed), hosts)
+	})
+	// Seed the UI before the first byte callback arrives (slot wait + tus
+	// CREATE can take a while) so the matrix shows the pending host cards now.
+	seedHosts := make([]entity.HostEntry, 0, len(hostsToUpload))
+	for _, h := range hostsToUpload {
+		seedHosts = append(seedHosts, entity.HostEntry{Host: h, Status: "pending", BytesTotal: fileSize})
+	}
+	ch.SetUploadProgress(filename, fmt.Sprintf("uploading to master archive hosts — 0/%d hosts done", len(hostsToUpload)),
+		0, 0, len(hostsToUpload), 0, fileSize*int64(len(hostsToUpload)), "", seedHosts)
 
 	// One copy only: waves are tried in fixed priority and the first wave that
 	// archives the file ends the stage: Uploadg (multi-account token rotation)

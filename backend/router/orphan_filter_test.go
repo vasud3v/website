@@ -1,6 +1,13 @@
 package router
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/teacat/chaturbate-dvr/entity"
+	"github.com/teacat/chaturbate-dvr/server"
+)
 
 // TestOrphanNeedsUpload pins the rule that decides whether an on-disk file is
 // listed as an orphan.  The regression it guards: a recordings row is written at
@@ -59,5 +66,40 @@ func TestOrphanNeedsUploadFallsBackToRowExistence(t *testing.T) {
 	}
 	if !orphanNeedsUpload("no-row.mp4", rows, safe) {
 		t.Error("with the index unavailable a file with no row is still an orphan")
+	}
+}
+
+// TestScanOrphanFilesExcludesActiveRecordings: a file a channel is writing to
+// right now has no recordings row/upload link yet by definition, but it is NOT
+// an orphan. Counting it made the admin reconciliation scream
+// "N orphan files exceed the active upload queue (0)" during every live session.
+func TestScanOrphanFilesExcludesActiveRecordings(t *testing.T) {
+	oldMgr := server.Manager
+	oldCfg := server.Config
+	t.Cleanup(func() { server.Manager = oldMgr; server.Config = oldCfg })
+
+	dir := t.TempDir()
+	videos := filepath.Join(dir, "videos")
+	if err := os.MkdirAll(videos, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	activePath := filepath.Join(videos, "live_2026-12-22_10-00-00.mp4")
+	stalePath := filepath.Join(videos, "stale_2026-12-22_09-00-00.mp4")
+	for _, p := range []string{activePath, stalePath} {
+		if err := os.WriteFile(p, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldwd, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldwd) }) // LIFO: runs before TempDir removal
+	server.Config = &entity.Config{}
+	server.Manager = &stubManager{activeFiles: []string{activePath}}
+
+	orphans := scanOrphanFiles()
+	if len(orphans) != 1 || orphans[0].Filename != "stale_2026-12-22_09-00-00.mp4" {
+		t.Fatalf("scanOrphanFiles = %+v, want only the stale non-recording file", orphans)
 	}
 }

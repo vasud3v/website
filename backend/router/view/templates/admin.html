@@ -487,14 +487,14 @@
                 <label for="auto-refresh" style="cursor:pointer">Auto</label>
             </span>
             <a href="javascript:void(0)" onclick="location.reload()">Refresh</a>
-            <a href="javascript:void(0)" onclick="stopAllChannels()"
+            <a href="javascript:void(0)" onclick="stopAllChannels(this)"
                style="background:rgba(239,68,68,0.12);color:#ef4444;border-color:rgba(239,68,68,0.2)">⏹ Stop All</a>
             <a href="javascript:void(0)" onclick="toggleTheme()" id="theme-btn" style="font-size:14px">🌙</a>
         </div>
     </div>
 
     <!-- ════════ METRICS ════════ -->
-    <div class="metrics">
+    <div class="metrics" id="metrics-cards">
         <div class="metric-card">
             <div class="label">Channels</div>
             <div class="value">{{ len .Channels }}</div>
@@ -565,7 +565,7 @@
 
     <!-- ════════ CHANNELS ════════ -->
     <details class="section" open>
-        <summary><span class="arrow">▶</span> Channels <span class="count">{{ len .Channels }}</span></summary>
+        <summary><span class="arrow">▶</span> Channels <span class="count" id="channels-count">{{ len .Channels }}</span></summary>
         <div class="section-body">
             <table class="admin-table">
                 <thead>
@@ -581,7 +581,7 @@
                         <th>Actions</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="channels-body">
                     {{ if .Channels }}
                     {{ range $ch := .Channels }}
                     {{ $pc := index $.PipelineMap $ch.Username }}
@@ -781,12 +781,12 @@
     <details class="section" open>
         <summary>
             <span class="arrow">▶</span>
-            Nodes <span class="count">{{ len .Nodes }}</span>
+            Nodes <span class="count" id="nodes-count">{{ len .Nodes }}</span>
             {{ if gt .OnlineNodes 0 }}
-            <span class="badge online">{{ .OnlineNodes }} online</span>
+            <span class="badge online" id="nodes-online-badge">{{ .OnlineNodes }} online</span>
             {{ end }}
             {{ if gt .DrainingNodes 0 }}
-            <span class="badge draining">{{ .DrainingNodes }} draining</span>
+            <span class="badge draining" id="nodes-draining-badge">{{ .DrainingNodes }} draining</span>
             {{ end }}
             <a href="/nodes" class="edit-link">View All</a>
         </summary>
@@ -804,7 +804,7 @@
                         <th>Web UI</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="nodes-body">
                     {{ if .Nodes }}
                     {{ range .Nodes }}
                     <tr>
@@ -829,7 +829,7 @@
 						</td>
 						<td class="mono">{{ .SoftwareVersion }}</td>
                         <td>{{ .InstanceLabel }}</td>
-                        <td class="mono" style="font-size:10px">{{ .LastHeartbeat }}</td>
+                        <td class="mono" style="font-size:10px" title="{{ .LastHeartbeat }}">{{ hbago .LastHeartbeat }}</td>
                         <td>
                             {{ if .WebURL }}
                             <a href="{{ .WebURL }}" target="_blank" rel="noopener" class="btn-action" title="Open {{ .NodeID }} web UI">🔗 Visit</a>
@@ -907,6 +907,7 @@
     </details>
 
     <!-- ════════ UPLOAD HOST BACKOFFS ════════ -->
+    <div id="host-backoffs-wrap">
     {{ if .HostBackoffs }}
     <details class="section" open>
         <summary>
@@ -949,6 +950,7 @@
         </div>
     </details>
     {{ end }}
+    </div>
 
     <!-- ════════ POOL ASSIGNMENTS ════════ -->
     <details class="section">
@@ -973,121 +975,50 @@
                 </thead>
                 <tbody>
                     {{ if .Assignments }}
-                    {{ range .Assignments }}
+                    {{ range $i, $a := .Assignments }}
+                    {{ if lt $i 50 }}
                     <tr>
-                        <td><strong>{{ .Username }}</strong></td>
-                        <td>{{ .Site }}</td>
+                        <td><strong>{{ $a.Username }}</strong></td>
+                        <td>{{ $a.Site }}</td>
                         <td class="mono">
-                            {{ if .AssignedNode }}
-                            <span title="Node: {{ .AssignedNode }}">{{ .AssignedNode }}</span>
+                            {{ if $a.AssignedNode }}
+                            <span title="Node: {{ $a.AssignedNode }}">{{ $a.AssignedNode }}</span>
                             {{ else }}
                             <span style="color:var(--text-muted)">—</span>
                             {{ end }}
                         </td>
                         <td>
-                            {{ if eq .Status "claimed" }}
+                            {{ if eq $a.Status "claimed" }}
                                 <span class="status-badge active">Claimed</span>
-                            {{ else if eq .Status "unassigned" }}
+                            {{ else if eq $a.Status "unassigned" }}
                                 <span class="status-badge pending">Unassigned</span>
                             {{ else }}
-                                <span class="status-badge">{{ .Status }}</span>
+                                <span class="status-badge">{{ $a.Status }}</span>
                             {{ end }}
                         </td>
                         <td>
-                            {{ if .IsLive }}
+                            {{ if $a.IsLive }}
                                 <span class="status-badge active" style="background:rgba(16,185,129,0.12);color:#10b981">Live</span>
                             {{ else }}
                                 <span class="status-badge" style="background:rgba(113,113,122,0.12);color:#71717a">Offline</span>
                             {{ end }}
                         </td>
-                        <td class="mono">{{ .Resolution }}p / {{ .Framerate }}fps</td>
-                        <td class="mono">{{ if gt .MaxDuration 0 }}{{ .MaxDuration }}m{{ else }}<span style="color:var(--text-muted)">∞</span>{{ end }}</td>
-                        <td class="mono" style="font-size:10px">{{ .AssignedAt }}</td>
+                        <td class="mono">{{ $a.Resolution }}p / {{ $a.Framerate }}fps</td>
+                        <td class="mono">{{ if gt $a.MaxDuration 0 }}{{ $a.MaxDuration }}m{{ else }}<span style="color:var(--text-muted)">∞</span>{{ end }}</td>
+                        <td class="mono" style="font-size:10px">{{ $a.AssignedAt }}</td>
                     </tr>
                     {{ end }}
+                    {{ end }}
+                    {{ if gt (len .Assignments) 50 }}
+                    <tr><td colspan="8" class="empty-state">Showing first 50 of {{ len .Assignments }} channels — <a href="/pool" style="color:var(--accent)">open the Pool page for the full list →</a></td></tr>
+                    {{ end }}
                     {{ else }}
-                    <tr><td colspan="7" class="empty-state">No channels in pool</td></tr>
+                    <tr><td colspan="8" class="empty-state">No channels in pool</td></tr>
                     {{ end }}
                 </tbody>
             </table>
         </div>
     </details>
-
-    <!-- ════════ PROXY STATUS ════════ -->
-    {{ if .ProxyStatus }}
-    <details class="section" id="proxy-section-details">
-        <summary>
-            <span class="arrow">▶</span>
-            Proxy Pool <span class="count" id="proxy-pool-count" onclick="discoverProxies()" style="cursor:pointer;transition:background 0.15s" onmouseover="this.style.background='rgba(212,160,83,0.15)'" onmouseout="this.style.background=''" title="Click to re-discover proxies">{{ .ProxyStatus.PoolSize }}</span>
-            <span id="proxy-summary-badges">
-            {{ if .ProxyStatus.CookiesOK }}
-            <span class="badge online" style="background:rgba(16,185,129,0.12);color:#10b981;font-size:10px">Cookies OK</span>
-            {{ else }}
-            <span class="badge" style="background:rgba(239,68,68,0.12);color:#ef4444;font-size:10px">No Cookies</span>
-            {{ end }}
-            {{ if .ProxyStatus.Refreshing }}
-            <span class="badge pending" style="font-size:10px">Refreshing</span>
-            {{ end }}
-            {{ if .ProxyStatus.Prewarming }}
-            <span class="badge uploading" style="font-size:10px">Pre-warming</span>
-            {{ end }}
-            {{ if gt .ProxyStatus.DeadCount 0 }}
-            <span class="badge" style="background:rgba(239,68,68,0.12);color:#ef4444;font-size:10px">{{ .ProxyStatus.DeadCount }} dead</span>
-            {{ end }}
-            </span>
-            <a href="javascript:void(0)" onclick="discoverProxies()" id="discover-proxies-btn"
-               style="margin-left:auto;font-size:10px;font-weight:600;padding:3px 10px;border-radius:5px;background:var(--bg-input);border:1px solid var(--border-subtle);color:var(--text-secondary);cursor:pointer;transition:all 0.15s;text-decoration:none;white-space:nowrap"
-               onmouseover="this.style.background='var(--bg-card)';this.style.color='var(--text-primary)'"
-               onmouseout="this.style.background='var(--bg-input)';this.style.color='var(--text-secondary)'">⟳ Discover</a>
-        </summary>
-        <div class="section-body">
-            {{ if gt .ProxyStatus.PoolSize 0 }}
-            <div id="proxy-cards-container" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
-                {{ range .ProxyStatus.Proxies }}
-                <div style="
-                    background:var(--bg-card);
-                    border:1px solid {{ if .Current }}var(--accent){{ else }}var(--border-color){{ end }};
-                    border-radius:10px;
-                    padding:12px 14px;
-                    min-width:200px;
-                    flex:1;
-                    max-width:280px;
-                    {{ if .Current }}box-shadow:0 0 0 1px var(--accent-glow){{ end }}
-                ">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-                        <span class="proxy-url" style="font-family:ui-monospace,monospace;font-size:11px;font-weight:600;color:var(--text-primary)" title="{{ .Proxy }}">{{ .Proxy }}</span>
-                        <span class="proxy-role" data-current="{{ .Current }}">
-                        {{ if .Current }}
-                        <span style="font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;padding:2px 8px;border-radius:4px;background:rgba(212,160,83,0.12);color:var(--accent)">Active</span>
-                        {{ else }}
-                        <span style="font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;padding:2px 8px;border-radius:4px;background:var(--bg-input);color:var(--text-muted)">Standby</span>
-                        {{ end }}
-                        </span>
-                    </div>
-                    <div class="proxy-status-tags" style="display:flex;flex-wrap:wrap;gap:4px">
-                        {{ if .Cookies }}
-                        <span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(16,185,129,0.12);color:#10b981" title="Cached cookies, age: {{ .CookiesAge }}">🍪 {{ .CookiesAge }}</span>
-                        {{ else }}
-                        <span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(239,68,68,0.12);color:#ef4444">🍪 None</span>
-                        {{ end }}
-                        {{ if .Dead }}
-                        <span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(239,68,68,0.12);color:#ef4444" title="Cooldown until {{ .DeadUntil }}">✕ Dead</span>
-                        {{ else }}
-                        <span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(16,185,129,0.12);color:#10b981">✓ Alive</span>
-                        {{ end }}
-                        {{ if .PreWarmed }}
-                        <span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(59,130,246,0.12);color:#3b82f6">⟳ Pre-warmed</span>
-                        {{ end }}
-                    </div>
-                </div>
-                {{ end }}
-            </div>
-            {{ else }}
-            <div class="empty-state" id="proxy-cards-container">No proxies configured or discovered</div>
-            {{ end }}
-        </div>
-    </details>
-    {{ end }}
 
     <!-- ════════ PIPELINE QUEUE ════════ -->
     <details class="section" open>
@@ -1183,7 +1114,7 @@
     <!-- ════════ RECORDING RECONCILIATION ════════ -->
     <details class="section" open>
         <summary><span class="arrow">▶</span> Recording Reconciliation</summary>
-        <div class="section-body">
+        <div class="section-body" id="recon-body">
             {{ if .Recon }}
             <div class="recon-verdict recon-{{ .Recon.Verdict }}">
                 <span class="recon-dot"></span>
@@ -1205,7 +1136,7 @@
                 </div>
                 <div class="detail-item">
                     <div class="label">No host at all (global)</div>
-                    <div class="val {{ if gt .Recon.NoHosts 0 }}recon-critical-text{{ end }}">{{ if .Recon.HasNoHosts }}{{ .Recon.NoHosts }} rows{{ else }}unavailable{{ end }}</div>
+                    <div class="val {{ if gt .Recon.NoHosts 0 }}recon-critical-text{{ end }}"{{ if .Recon.NoHostsCapped }} title="Capped at 1000 by recordings_without_upload_links() — the real count may be higher"{{ end }}>{{ if .Recon.HasNoHosts }}{{ .Recon.NoHosts }}{{ if .Recon.NoHostsCapped }}+{{ end }} rows{{ else }}unavailable{{ end }}</div>
                 </div>
                 <div class="detail-item">
                     <div class="label">Link writes (this node)</div>
@@ -1338,7 +1269,7 @@
     <!-- ════════ DISK ════════ -->
     <details class="section">
         <summary><span class="arrow">▶</span> Disk Usage</summary>
-        <div class="section-body">
+        <div class="section-body" id="disk-body">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;margin-top:4px;">
                 <span style="font-size:13px;font-weight:600">{{ .Disk.Used }} / {{ .Disk.Total }}</span>
                 <span style="font-size:11px;color:var(--text-muted)">{{ .Disk.Free }} free</span>
@@ -1363,6 +1294,10 @@
         startLivePoll();
         scheduleRefresh();
     }
+    // Populate the JS-rendered live sections (Active Uploads / Live Upload
+    // Matrix / Pipeline) immediately, even when Auto is off — otherwise they
+    // stayed at their static placeholders until the next poll tick.
+    pollUploads();
 
     // Theme toggle button
     var themeBtn = document.getElementById('theme-btn');
@@ -1400,11 +1335,8 @@ function toggleAutoRefresh() {
 
 function startLivePoll() {
     stopLivePoll();
-    // Poll uploads every 2s, proxies every 5s for live updates
-    livePollTimer = setInterval(function() {
-        pollUploads();
-        pollProxies();
-    }, 2000);
+    // Poll uploads/pipeline/matrix every 2s for live updates.
+    livePollTimer = setInterval(pollUploads, 2000);
 }
 
 function stopLivePoll() {
@@ -1413,34 +1345,24 @@ function stopLivePoll() {
 
 // ── Upload Polling ──
 
+var _lastUploadsSig = '';
+
 function pollUploads() {
     fetch('/api/uploads')
-        .then(function(r) { return r.json(); })
+        .then(function(r) { return r.ok ? r.json() : null; })
         .then(function(data) {
             if (!data) return;
+            // Only touch the DOM when something actually changed: re-rendering
+            // the tables every 2s wiped text selection and collapsed expanded
+            // pipeline error rows.
+            var sig = JSON.stringify(data);
+            if (sig === _lastUploadsSig) return;
+            _lastUploadsSig = sig;
             updateUploadsSection(data);
             updateMetricsUploads(data);
             updateUploadMatrix(data);
             updatePipelineQueue(data);
             updatePipelineHistory(data);
-        })
-        .catch(function() {/* silent */});
-}
-
-// ── Proxy Polling ──
-
-var _lastProxyPoll = 0;
-var _proxyPollInterval = 5000; // poll proxy status every 5s (less churn than uploads)
-
-function pollProxies() {
-    var now = Date.now();
-    if (now - _lastProxyPoll < _proxyPollInterval) return;
-    _lastProxyPoll = now;
-    fetch('/api/proxies')
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-            if (!data) return;
-            updateProxySection(data);
         })
         .catch(function() {/* silent */});
 }
@@ -1460,11 +1382,14 @@ function updateMetricsUploads(data) {
         if (sub) sub.textContent = pending + ' pending';
     }
     if (cards.length >= 6) {
-        var histCard = cards[5];
-        var val = histCard.querySelector('.value');
-        var sub = histCard.querySelector('.sub');
+        var qCard = cards[5];
+        var val = qCard.querySelector('.value');
+        var sub = qCard.querySelector('.sub');
         if (val) val.textContent = active + pending;
-        if (sub) sub.textContent = (data.pending || []).length + ' queued';
+        var qBytes = 0;
+        (data.pending || []).forEach(function(p) { qBytes += (p.size || 0); });
+        (data.active || []).forEach(function(a) { qBytes += (a.bytes_total || 0); });
+        if (sub) sub.textContent = fmtBytes(qBytes) + ' upcoming';
     }
     // Pipeline History metric card (index 7)
     if (cards.length >= 8) {
@@ -1542,6 +1467,22 @@ function updateUploadMatrix(data) {
     for (var i = 0; i < active.length; i++) {
         var c = active[i];
         var hosts = c.hosts || [];
+        if (hosts.length === 0) {
+            // Active upload without per-host progress rows (e.g. an older
+            // node/status-only entry): still render it so the matrix does not
+            // say "No active uploads" while the Active Uploads table has rows.
+            if (!groups['upload']) { groups['upload'] = []; order.push('upload'); }
+            groups['upload'].push({
+                status: c.status || 'uploading',
+                progress: c.progress || 0,
+                speed: c.speed || '',
+                bytes_current: c.bytes_current || 0,
+                bytes_total: c.bytes_total || 0,
+                channel: c.channel || '',
+                filename: c.filename || ''
+            });
+            continue;
+        }
         for (var j = 0; j < hosts.length; j++) {
             var h = hosts[j];
             var name = (h.host || '?');
@@ -1617,8 +1558,35 @@ function togglePipelineDetail(btn) {
     if (!detailRow || !detailRow.classList.contains('pipeline-detail-row')) return;
     var open = detailRow.style.display !== 'none';
     detailRow.style.display = open ? 'none' : '';
+    detailRow.classList.toggle('open', !open);
     btn.textContent = open ? '▸' : '▾';
     btn.classList.toggle('open', !open);
+}
+
+function pipelineOpenFiles(tbody) {
+    var m = {};
+    if (!tbody) return m;
+    tbody.querySelectorAll('tr.pipeline-detail-row.open').forEach(function(r) {
+        var k = r.getAttribute('data-detail-for');
+        if (k) m[k] = true;
+    });
+    return m;
+}
+
+function applyPipelineOpen(tbody, openMap) {
+    if (!tbody) return;
+    tbody.querySelectorAll('tr.pipeline-detail-row').forEach(function(r) {
+        var k = r.getAttribute('data-detail-for');
+        if (k && openMap && openMap[k]) {
+            r.style.display = '';
+            r.classList.add('open');
+            var prev = r.previousElementSibling;
+            if (prev) {
+                var btn = prev.querySelector('.pipeline-expand-btn');
+                if (btn) { btn.textContent = '▾'; btn.classList.add('open'); }
+            }
+        }
+    });
 }
 
 function updatePipelineQueue(data) {
@@ -1631,11 +1599,17 @@ function updatePipelineQueue(data) {
     var newKeys = {};
     for (var i = 0; i < pending.length; i++) newKeys[pending[i].filename] = true;
 
+    // Snapshot which error rows the operator has expanded so re-rendering
+    // keeps them open.
+    var openMap = pipelineOpenFiles(tbody);
+
     // Detect removed entries (flash them out before clearing)
     var existing = tbody.querySelectorAll('tr.pipeline-row');
+    var oldKeys = {};
     var hasRemovals = false;
     for (var j = 0; j < existing.length; j++) {
         var fn = existing[j].getAttribute('data-filename');
+        if (fn) oldKeys[fn] = true;
         if (fn && !newKeys[fn]) {
             existing[j].classList.add('removed-entry');
             hasRemovals = true;
@@ -1650,7 +1624,8 @@ function updatePipelineQueue(data) {
             for (var i = 0; i < pending.length; i++) {
                 var p = pending[i];
                 var sizeStr = p.size > 0 ? (p.size / 1048576).toFixed(1) + ' MB' : '—';
-                html += '<tr class="pipeline-row new-entry" data-filename="' + escAttr(p.filename || '') + '">'
+                var cls = 'pipeline-row' + (oldKeys[p.filename] ? '' : ' new-entry');
+                html += '<tr class="' + cls + '" data-filename="' + escAttr(p.filename || '') + '">'
                     + '<td><button class="pipeline-expand-btn" onclick="togglePipelineDetail(this)" title="Toggle details">▸</button></td>'
                     + '<td><strong>' + escHtml(p.channel || '') + '</strong></td>'
                     + '<td class="mono truncate" title="' + escAttr(p.filename || '') + '">' + escHtml(p.filename || '') + '</td>'
@@ -1659,7 +1634,7 @@ function updatePipelineQueue(data) {
                     + '<td>' + (p.failed ? '<span class="status-badge failed">Yes</span>' : '<span class="status-badge done">No</span>') + '</td>'
                     + '</tr>';
                 if (p.error) {
-                    html += '<tr class="pipeline-detail-row" style="display:none">'
+                    html += '<tr class="pipeline-detail-row" data-detail-for="' + escAttr(p.filename || '') + '" style="display:none">'
                         + '<td colspan="6" class="pipeline-detail-cell">'
                         + '<div class="pipeline-detail-content">'
                         + '<span class="pipeline-detail-label">Error:</span>'
@@ -1668,6 +1643,7 @@ function updatePipelineQueue(data) {
                 }
             }
             tbody.innerHTML = html;
+            applyPipelineOpen(tbody, openMap);
         }
         if (countEl) countEl.textContent = pending.length;
     }
@@ -1685,13 +1661,14 @@ function updatePipelineHistory(data) {
     var countEl = document.getElementById('pipeline-history-count');
     if (!tbody) return;
 
-    // Detect new entries by comparing filenames
+    // Detect new entries by comparing filenames; keep expanded error rows open
     var oldKeys = {};
     var existing = tbody.querySelectorAll('tr.pipeline-row');
     for (var j = 0; j < existing.length; j++) {
         var fn = existing[j].getAttribute('data-filename');
         if (fn) oldKeys[fn] = true;
     }
+    var openMap = pipelineOpenFiles(tbody);
 
     if (history.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No pipeline history</td></tr>';
@@ -1710,7 +1687,7 @@ function updatePipelineHistory(data) {
                 + '<td>' + (p.failed ? '<span class="status-badge failed">Failed</span>' : '<span class="status-badge done">OK</span>') + '</td>'
                 + '</tr>';
             if (p.error) {
-                html += '<tr class="pipeline-detail-row" style="display:none">'
+                html += '<tr class="pipeline-detail-row" data-detail-for="' + escAttr(p.filename || '') + '" style="display:none">'
                     + '<td colspan="6" class="pipeline-detail-cell">'
                     + '<div class="pipeline-detail-content">'
                     + '<span class="pipeline-detail-label">Error:</span>'
@@ -1719,6 +1696,7 @@ function updatePipelineHistory(data) {
             }
         }
         tbody.innerHTML = html;
+        applyPipelineOpen(tbody, openMap);
     }
     if (countEl) countEl.textContent = history.length;
 }
@@ -1740,11 +1718,59 @@ function escAttr(s) {
     return s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
+// ── Soft refresh (no full page reload) ──
+// The old implementation did location.reload() every 12s: it reset the scroll
+// position and wiped anything the operator was typing (Upload Keys add/edit
+// forms) mid-entry. Now we fetch the admin HTML in the background and swap only
+// the server-rendered regions not covered by the 2s /api/uploads poll, skipped
+// whenever an input is focused/non-empty or an inline edit is active.
+var _refreshing = false;
+
+function isUserEditing() {
+    var a = document.activeElement;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable)) return true;
+    if (typeof _ukEditing !== 'undefined' && _ukEditing) return true;
+    var ins = document.querySelectorAll('.uk-add input, .uk-input');
+    for (var i = 0; i < ins.length; i++) if (ins[i].value) return true;
+    return false;
+}
+
+function softRefresh() {
+    if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+    var ar = document.getElementById('auto-refresh');
+    if (ar && !ar.checked) return;
+    if (_refreshing || isUserEditing()) { scheduleRefresh(); return; }
+    _refreshing = true;
+    fetch('/admin', { cache: 'no-store' })
+        .then(function(r) { return r.ok ? r.text() : null; })
+        .then(function(html) {
+            if (!html) return;
+            var doc = new DOMParser().parseFromString(html, 'text/html');
+            var ids = ['metrics-cards', 'channels-body', 'nodes-body', 'recon-body', 'disk-body', 'host-backoffs-wrap'];
+            for (var i = 0; i < ids.length; i++) {
+                var cur = document.getElementById(ids[i]);
+                var nxt = doc.getElementById(ids[i]);
+                if (cur && nxt) cur.innerHTML = nxt.innerHTML;
+            }
+            ['channels-count', 'nodes-count', 'nodes-online-badge', 'nodes-draining-badge'].forEach(function(id) {
+                var cur = document.getElementById(id), nxt = doc.getElementById(id);
+                if (!cur || !nxt) return;
+                cur.textContent = nxt.textContent;
+                if (id === 'nodes-online-badge' || id === 'nodes-draining-badge') {
+                    var empty = !nxt.textContent.trim();
+                    cur.style.display = empty ? 'none' : '';
+                }
+            });
+        })
+        .catch(function() {})
+        .finally(function() { _refreshing = false; scheduleRefresh(); });
+}
+
 function scheduleRefresh() {
     if (refreshTimer) clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(function() {
-        location.reload();
-    }, 12000);
+    var ar = document.getElementById('auto-refresh');
+    if (!ar || !ar.checked) return;
+    refreshTimer = setTimeout(softRefresh, 12000);
 }
 
 function toggleTheme() {
@@ -1756,9 +1782,9 @@ function toggleTheme() {
     if (btn) btn.textContent = isDark ? '☀️' : '🌙';
 }
 
-function stopAllChannels() {
+function stopAllChannels(btn) {
     if (!confirm('Stop all channels and begin processing uploads?')) return;
-    var btn = event.target;
+    if (!btn) btn = document.querySelector('[onclick*="stopAllChannels"]') || document.body;
     btn.textContent = '⏳ Stopping...';
     btn.style.opacity = '0.5';
     btn.style.pointerEvents = 'none';
@@ -1768,179 +1794,6 @@ function stopAllChannels() {
     }).catch(function() {
         btn.textContent = '❌ Failed';
         setTimeout(function() { location.reload(); }, 2000);
-    });
-}
-
-function updateProxySection(data) {
-    // Update pool count
-    var countEl = document.getElementById('proxy-pool-count');
-    if (countEl) countEl.textContent = data.pool_size || 0;
-
-    // Update summary badges
-    var badgesEl = document.getElementById('proxy-summary-badges');
-    if (badgesEl) {
-        var badges = '';
-        if (data.cookies_ok) {
-            badges += '<span class="badge online" style="background:rgba(16,185,129,0.12);color:#10b981;font-size:10px">Cookies OK</span>';
-        } else {
-            badges += '<span class="badge" style="background:rgba(239,68,68,0.12);color:#ef4444;font-size:10px">No Cookies</span>';
-        }
-        if (data.refreshing && data.refresh_proxy) {
-            badges += '<span class="badge pending" style="font-size:10px;animation:pulse 1.2s ease-in-out infinite">\u27F3 ' + escHtml(data.refresh_proxy) + '</span>';
-        } else if (data.refreshing) {
-            badges += '<span class="badge pending" style="font-size:10px;animation:pulse 1.2s ease-in-out infinite">Refreshing</span>';
-        }
-        if (data.prewarming) {
-            badges += '<span class="badge uploading" style="font-size:10px">Pre-warming</span>';
-        }
-        if (data.dead_count > 0) {
-            badges += '<span class="badge" style="background:rgba(239,68,68,0.12);color:#ef4444;font-size:10px">' + data.dead_count + ' dead</span>';
-        }
-        badgesEl.innerHTML = badges;
-    }
-
-    // Update proxy cards container
-    var cardsEl = document.getElementById('proxy-cards-container');
-    if (!cardsEl) return;
-
-    var proxies = data.proxies || [];
-    if (proxies.length === 0) {
-        cardsEl.innerHTML = '<div class="empty-state">No proxies configured or discovered</div>';
-        cardsEl.className = 'empty-state';
-        cardsEl.style.cssText = '';
-        return;
-    }
-
-    // Restore flex container style
-    cardsEl.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin-top:10px';
-    cardsEl.className = '';
-
-    var isRefreshing = data.refreshing && data.refresh_proxy ? true : false;
-    var refreshProxyUrl = data.refresh_proxy || '';
-    var html = '';
-    for (var i = 0; i < proxies.length; i++) {
-        var p = proxies[i];
-        var thisIsRefreshing = isRefreshing && p.proxy === refreshProxyUrl;
-        var borderColor = thisIsRefreshing ? '#3b82f6' : (p.current ? 'var(--accent)' : 'var(--border-color)');
-        var shadow = thisIsRefreshing ? 'animation:refresh-glow 1.5s ease-in-out infinite' : (p.current ? 'box-shadow:0 0 0 1px var(--accent-glow)' : '');
-        var roleHtml = p.current
-            ? '<span style="font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;padding:2px 8px;border-radius:4px;background:rgba(212,160,83,0.12);color:var(--accent)">Active</span>'
-            : '<span style="font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;padding:2px 8px;border-radius:4px;background:var(--bg-input);color:var(--text-muted)">Standby</span>';
-
-        // Status tags
-        var tags = '';
-        if (p.cookies) {
-            tags += '<span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(16,185,129,0.12);color:#10b981" title="Cached cookies, age: ' + escAttr(p.cookies_age) + '">\uD83C\uDF6A ' + escHtml(p.cookies_age || '') + '</span>';
-        } else {
-            tags += '<span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(239,68,68,0.12);color:#ef4444">\uD83C\uDF6A None</span>';
-        }
-        if (p.dead) {
-            tags += '<span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(239,68,68,0.12);color:#ef4444" title="Cooldown until ' + escAttr(p.dead_until || '') + '">\u2715 Dead</span>';
-        } else {
-            tags += '<span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(16,185,129,0.12);color:#10b981">\u2713 Alive</span>';
-        }
-        if (thisIsRefreshing) {
-            tags += '<span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(59,130,246,0.15);color:#3b82f6;animation:pulse 1.2s ease-in-out infinite">\u27F3 Scrapling...</span>';
-        } else if (p.prewarmed) {
-            tags += '<span style="font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(59,130,246,0.12);color:#3b82f6">\u27F3 Pre-warmed</span>';
-        }
-
-        html += '<div style="cursor:pointer;background:var(--bg-card);border:1px solid ' + borderColor + ';border-radius:10px;padding:12px 14px;min-width:200px;flex:1;max-width:280px;transition:opacity 0.2s,border-color 0.2s;' + shadow + '" onclick="refreshProxy(' + p.index + ', this)" title="Click to refresh cookies through this proxy">'
-            + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">'
-            + '<span class="proxy-url" style="font-family:ui-monospace,monospace;font-size:11px;font-weight:600;color:var(--text-primary)" title="' + escAttr(p.proxy) + '">' + escHtml(p.proxy) + '</span>'
-            + roleHtml
-            + '</div>'
-            + '<div class="proxy-status-tags" style="display:flex;flex-wrap:wrap;gap:4px">'
-            + tags
-            + '</div>'
-            + '</div>';
-    }
-    cardsEl.innerHTML = html;
-}
-
-function discoverProxies() {
-    var btn = document.getElementById('discover-proxies-btn');
-    if (!btn) return;
-    var originalText = btn.textContent;
-    btn.textContent = '⟳ Discovering...';
-    btn.style.opacity = '0.6';
-    btn.style.pointerEvents = 'none';
-    btn.style.background = 'rgba(212,160,83,0.12)';
-    btn.style.color = 'var(--accent)';
-
-    fetch('/api/proxies/discover', { method: 'POST' })
-        .then(function(r) { return r.json(); })
-        .then(function(d) {
-            btn.textContent = '✓ ' + (d.count || 0) + ' proxies';
-            btn.style.background = 'rgba(16,185,129,0.12)';
-            btn.style.color = '#10b981';
-            // Refresh the proxy section to show new pool
-            _lastProxyPoll = 0; // force immediate refresh
-            pollProxies();
-        })
-        .catch(function() {
-            btn.textContent = '✕ Failed';
-            btn.style.background = 'rgba(239,68,68,0.12)';
-            btn.style.color = '#ef4444';
-        })
-        .finally(function() {
-            setTimeout(function() {
-                btn.textContent = originalText;
-                btn.style.opacity = '';
-                btn.style.pointerEvents = '';
-                btn.style.background = 'var(--bg-input)';
-                btn.style.color = 'var(--text-secondary)';
-            }, 4000);
-        });
-}
-
-function refreshProxy(index, el) {
-    // Visual feedback: disable and show spinner
-    el.style.opacity = '0.5';
-    el.style.pointerEvents = 'none';
-    var originalBorder = el.style.borderColor;
-    el.style.borderColor = 'var(--accent)';
-
-    // Add a temporary "Refreshing..." tag
-    var tagsEl = el.querySelector('.proxy-status-tags');
-    var spinner = document.createElement('span');
-    spinner.style.cssText = 'font-size:9px;font-weight:600;padding:2px 6px;border-radius:3px;background:rgba(212,160,83,0.15);color:var(--accent);animation:pulse 1.2s ease-in-out infinite';
-    spinner.textContent = '⟳ Refreshing...';
-    if (tagsEl) tagsEl.appendChild(spinner);
-
-    fetch('/api/proxies/refresh', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({index: index})
-    })
-    .then(function(r) {
-        if (r.status === 202) {
-            spinner.textContent = '✓ Started';
-            spinner.style.background = 'rgba(16,185,129,0.12)';
-            spinner.style.color = '#10b981';
-        } else {
-            return r.json().then(function(d) {
-                spinner.textContent = '✕ ' + (d.error || 'Failed');
-                spinner.style.background = 'rgba(239,68,68,0.12)';
-                spinner.style.color = '#ef4444';
-            });
-        }
-    })
-    .catch(function() {
-        spinner.textContent = '✕ Error';
-        spinner.style.background = 'rgba(239,68,68,0.12)';
-        spinner.style.color = '#ef4444';
-    })
-    .finally(function() {
-        // Re-enable after a moment
-        setTimeout(function() {
-            el.style.opacity = '';
-            el.style.pointerEvents = '';
-            el.style.borderColor = originalBorder || '';
-            if (spinner && spinner.parentNode) {
-                spinner.parentNode.removeChild(spinner);
-            }
-        }, 3000);
     });
 }
 

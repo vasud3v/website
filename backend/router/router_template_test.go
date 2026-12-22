@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"fmt"
 	"html/template"
 	"strconv"
 	"strings"
@@ -378,5 +379,53 @@ func TestNormalizeNodesForDisplay(t *testing.T) {
 	}
 	if got[2].NodeID != "node-3" || got[2].Status != "offline" {
 		t.Fatalf("node-3 status = %q, want offline", got[2].Status)
+	}
+}
+
+// TestAdminTemplatePoolPreviewCapAndLiveIDs pins the admin-page fixes:
+// the 933-row pool table is capped to 50 rows (the page was 1.2 MB, ~970 KB of
+// it the pool table), the server-rendered regions soft refresh swaps have
+// stable ids, heartbeats render as relative ages, and the dead /api/proxies
+// polling is gone.
+func TestAdminTemplatePoolPreviewCapAndLiveIDs(t *testing.T) {
+	assignments := make([]database.ChannelAssignment, 0, 60)
+	for i := 0; i < 60; i++ {
+		assignments = append(assignments, database.ChannelAssignment{
+			Username: fmt.Sprintf("chan-%02d", i), Site: "chaturbate",
+			AssignedNode: "node-test", Status: "claimed", Resolution: 1080, Framerate: 30,
+		})
+	}
+	out := renderTemplate(t, "admin.html", &AdminData{
+		Config:      &entity.Config{},
+		Disk:        &entity.DiskInfo{},
+		Uploads:     &entity.UploadsResponse{},
+		Assignments: assignments,
+		Nodes: []database.Node{
+			{NodeID: "node-test", Status: "online", LastHeartbeat: time.Now().UTC().Format(time.RFC3339Nano)},
+		},
+		OnlineNodes: 1,
+	})
+	for _, want := range []string{
+		`id="metrics-cards"`,
+		`id="channels-body"`,
+		`id="nodes-body"`,
+		`id="recon-body"`,
+		`id="disk-body"`,
+		`id="host-backoffs-wrap"`,
+		"Showing first 50 of 60 channels",
+		"chan-49",
+		" ago</td>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("admin page missing %q", want)
+		}
+	}
+	if strings.Contains(out, "chan-50") || strings.Contains(out, "chan-59") {
+		t.Error("pool preview must cap at 50 rows")
+	}
+	for _, dead := range []string{"/api/proxies", "pollProxies", "discoverProxies"} {
+		if strings.Contains(out, dead) {
+			t.Errorf("dead proxy polling %q still present in admin page", dead)
+		}
 	}
 }
