@@ -690,6 +690,21 @@ def handle_report(req: Dict[str, Any]) -> Dict[str, Any]:
 
 def main() -> int:
     real_stdout = sys.stdout
+    json_out = real_stdout
+    # Keep fd 1 free of stray output from C extensions / child processes:
+    # duplicate the real stdout pipe, then point fd 1 at stderr so anything
+    # printed outside Python's redirect_stdout lands in diagnostics instead
+    # of corrupting the one-line JSON response Go reads from stdout.
+    try:
+        real_fd = os.dup(real_stdout.fileno())
+        try:
+            os.dup2(sys.stderr.fileno(), real_stdout.fileno())
+            json_out = os.fdopen(real_fd, "w", encoding="utf-8", buffering=1)
+        except Exception:
+            os.close(real_fd)
+            json_out = real_stdout
+    except Exception:
+        json_out = real_stdout
     try:
         raw = sys.stdin.read() or "{}"
         req = json.loads(raw)
@@ -707,10 +722,9 @@ def main() -> int:
                 out = handle_request(req)
     except Exception as exc:
         out = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "status": 0}
-    real_stdout.write(json.dumps(out) + "\n")
-    real_stdout.flush()
+    json_out.write(json.dumps(out) + chr(10))
+    json_out.flush()
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

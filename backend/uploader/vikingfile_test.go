@@ -218,3 +218,35 @@ func TestVikingFileCompleteSizeAsString(t *testing.T) {
 		t.Fatal("expected an error for a non-numeric size")
 	}
 }
+
+func TestVikingFileGetUploadURLRetriesAndBacksOffOn500(t *testing.T) {
+	ClearHostBackoff("VikingFile")
+	t.Cleanup(func() { ClearHostBackoff("VikingFile") })
+	var calls int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><title>Error 1027</title></html>"))
+	}))
+	defer ts.Close()
+	oldAPI := vikingFileAPIBase
+	vikingFileAPIBase = ts.URL
+	defer func() { vikingFileAPIBase = oldAPI }()
+
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	if err := os.WriteFile(path, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u := NewVikingFileUploader()
+	u.client = ts.Client()
+	if _, err := u.Upload(path); err == nil {
+		t.Fatal("expected upload error on persistent 500")
+	}
+	if calls != 3 {
+		t.Fatalf("get-upload-url calls = %d, want 3 retry attempts", calls)
+	}
+	if !isHostTimedOut("VikingFile") {
+		t.Fatal("VikingFile must be backed off fleet-wide after persistent 5xx")
+	}
+}

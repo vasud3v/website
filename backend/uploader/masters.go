@@ -65,7 +65,7 @@ import (
 // master back (no download quota, Range/resume). Its links are master-only for
 // exactly the same reason Uploadg's are: /files/<name> is a download page, not
 // a player.
-var MasterHosts = []string{"Uploadg", "GoFileMaster", "MewPocket"}
+var MasterHosts = []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket", "Yukisbox"}
 
 // LegacyMasterHosts are retired archive-tier hosts. Never uploaded to
 // anymore, but their existing journal links remain master-only.
@@ -73,7 +73,7 @@ var LegacyMasterHosts = []string{"Origrid", "Hxfile", "FreeDL"}
 
 // masterJournalHosts are the fan-out hosts whose journal links must never
 // leak into playback upload_links.
-var masterJournalHosts = []string{"Uploadg", "MewPocket", "GoFileMaster"}
+var masterJournalHosts = []string{"Uploadg", "MewPocket", "GoFileMaster", "AnonDrop", "Yukisbox"}
 
 var masterHostSet = func() map[string]bool {
 	m := map[string]bool{}
@@ -96,7 +96,8 @@ func IsMasterHost(host string) bool { return masterHostSet[host] }
 // larger than the cap are SKIPPED for that host (per-file skip, not a
 // failure — the other masters still receive the copy).
 var masterFileSizeCaps = map[string]int64{
-	"FreeDL": freedlMaxFileSize,
+	"FreeDL":   freedlMaxFileSize,
+	"Yukisbox": yukisboxMaxFileSize,
 }
 
 // masterHostsForSize returns the archive hosts worth trying for a file of the
@@ -122,6 +123,10 @@ func masterHostsForSize(m *MastersUploader, size int64) []string {
 	return out
 }
 
+// MasterHostCap returns the free per-file ceiling for a master host in bytes,
+// or 0 when the host has no configured cap. Used by the admin page status view.
+func MasterHostCap(host string) int64 { return masterFileSizeCaps[host] }
+
 // MasterHostsForSize exposes the archive-host ceiling logic to callers that
 // only need to know whether a second master copy is possible at all.
 func (m *MastersUploader) HostsForSize(size int64) []string {
@@ -138,6 +143,8 @@ type MastersUploader struct {
 	freedl    *FreedlUploader
 	mewPocket *MewPocketUploader
 	goFile    *GoFileMasterUploader
+	anonDrop  *AnonDropUploader
+	yukisbox  *YukisboxUploader
 	available map[string]uploaderFunc
 	once      sync.Once
 	progress  ProgressFunc
@@ -156,6 +163,8 @@ func NewMastersUploader() *MastersUploader {
 		freedl:    NewFreedlUploader(),
 		mewPocket: NewMewPocketUploader(),
 		goFile:    NewGoFileMasterUploader(),
+		anonDrop:  NewAnonDropUploader(),
+		yukisbox:  NewYukisboxUploader(),
 	}
 }
 
@@ -174,6 +183,12 @@ func (m *MastersUploader) AvailableMasters() []string {
 		}
 		if m.goFile.Configured() {
 			m.available["GoFileMaster"] = m.goFile.UploadWithProgress
+		}
+		if m.anonDrop.Configured() {
+			m.available["AnonDrop"] = m.anonDrop.UploadWithProgress
+		}
+		if m.yukisbox.Configured() {
+			m.available["Yukisbox"] = m.yukisbox.UploadWithProgress
 		}
 	})
 	out := make([]string, 0, len(m.available))
@@ -266,12 +281,13 @@ func (m *MastersUploader) ArchiveWaves(size int64, uploadgBlocked bool) [][]stri
 		return false
 	}
 
-	// Fixed operator priority (2026-12-20): Uploadg first (permanent archive,
-	// multi-account token rotation), then GoFileMaster, then MewPocket as the
-	// third and last fallback. The Uploadg download-quota state no longer swaps
-	// the archive order; keeping the permanent archive first is the rule.
+	// Fixed operator priority: Uploadg first (permanent archive, multi-account
+	// token rotation), then GoFileMaster, then the free unlimited AnonDrop
+	// transfer fallback, then MewPocket as the last resort. The Uploadg
+	// download-quota state does not swap the archive order; keeping the
+	// permanent archive first is the rule.
 	_ = uploadgBlocked
-	order := []string{"Uploadg", "GoFileMaster", "MewPocket"}
+	order := []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket", "Yukisbox"}
 	var waves [][]string
 	for _, h := range order {
 		if has(h) {

@@ -515,9 +515,9 @@ func TestArchiveWavesKeepExactlyOneCopy(t *testing.T) {
 
 	m := NewMastersUploader()
 
-	// Fixed priority: Uploadg first, then GoFileMaster, then MewPocket last.
+	// Fixed priority: Uploadg first, then GoFileMaster, then AnonDrop, then MewPocket last.
 	waves := m.ArchiveWaves(1<<30, false)
-	want := []string{"Uploadg", "GoFileMaster", "MewPocket"}
+	want := []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket", "Yukisbox"}
 	if len(waves) != len(want) {
 		t.Fatalf("normal waves = %v, want one wave per host %v", waves, want)
 	}
@@ -528,9 +528,9 @@ func TestArchiveWavesKeepExactlyOneCopy(t *testing.T) {
 	}
 
 	// Uploadg download-quota outage no longer swaps the priority: Uploadg ->
-	// GoFileMaster -> MewPocket stays fixed.
+	// GoFileMaster -> AnonDrop -> MewPocket stays fixed.
 	waves = m.ArchiveWaves(1<<30, true)
-	outage := []string{"Uploadg", "GoFileMaster", "MewPocket"}
+	outage := []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket", "Yukisbox"}
 	if len(waves) != len(outage) {
 		t.Fatalf("outage waves = %v, want %v", waves, outage)
 	}
@@ -546,8 +546,8 @@ func TestArchiveWavesKeepExactlyOneCopy(t *testing.T) {
 	t.Setenv("MEWPOCKET_MAX_FILE", "1gb")
 	m2 := NewMastersUploader()
 	waves = m2.ArchiveWaves(4<<30, false)
-	if len(waves) != 2 || waves[0][0] != "Uploadg" || waves[1][0] != "GoFileMaster" {
-		t.Fatalf("4 GiB waves = %v, want [[Uploadg] [GoFileMaster]]", waves)
+	if len(waves) != 3 || waves[0][0] != "Uploadg" || waves[1][0] != "GoFileMaster" || waves[2][0] != "AnonDrop" {
+		t.Fatalf("4 GiB waves = %v, want [[Uploadg] [GoFileMaster] [AnonDrop]]", waves)
 	}
 }
 

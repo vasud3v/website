@@ -31,6 +31,8 @@ const (
 	// MewPocket hub so 5 recorders + node-6 cannot overwhelm it simultaneously.
 	defaultMewPocketConcurrency    = 6
 	defaultGoFileMasterConcurrency = 4
+	defaultAnonDropConcurrency     = 4
+	defaultYukisboxConcurrency     = 2
 )
 
 // scaledCap divides a fleet-wide master-host cap across PROCESSOR_SHARD_COUNT
@@ -75,6 +77,8 @@ var (
 		// Master-archive tier (see defaultUploadgConcurrency above; scaled by PROCESSOR_SHARD_COUNT).
 		"Uploadg":      make(chan struct{}, scaledCap(defaultUploadgConcurrency)),
 		"GoFileMaster": make(chan struct{}, scaledCap(defaultGoFileMasterConcurrency)),
+		"AnonDrop":     make(chan struct{}, scaledCap(defaultAnonDropConcurrency)),
+		"Yukisbox":     make(chan struct{}, scaledCap(defaultYukisboxConcurrency)),
 		"MewPocket":    make(chan struct{}, scaledCap(defaultMewPocketConcurrency)),
 		// Image upload hosts (thumbnails, sprites, previews)
 		"Catbox":         make(chan struct{}, scaledCap(defaultHostConcurrency)),

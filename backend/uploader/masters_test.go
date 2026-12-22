@@ -228,6 +228,12 @@ func TestMasterFileSizeCaps(t *testing.T) {
 	if freedlMaxFileSize != 10*1024*1024*1024 {
 		t.Fatalf("freedlMaxFileSize = %d, want 10 GiB", freedlMaxFileSize)
 	}
+	if yukisboxMaxFileSize != 2*1024*1024*1024 {
+		t.Fatalf("yukisboxMaxFileSize = %d, want 2 GiB", yukisboxMaxFileSize)
+	}
+	if masterFileSizeCaps["Yukisbox"] != yukisboxMaxFileSize {
+		t.Fatalf("masterFileSizeCaps[Yukisbox] = %d, want %d", masterFileSizeCaps["Yukisbox"], yukisboxMaxFileSize)
+	}
 	for host := range masterFileSizeCaps {
 		if !IsMasterHost(host) {
 			t.Fatalf("masterFileSizeCaps has non-master host %q", host)
@@ -319,7 +325,7 @@ func TestHxfileFreeDLRetiredFromActiveMasters(t *testing.T) {
 	// 2026-12-19: GoFileMaster joins as the quota-free transfer tier (verified
 	// machine-downloadable from a fleet runner: 206 + Content-Range on the
 	// resolved direct link).
-	want := []string{"Uploadg", "GoFileMaster", "MewPocket"}
+	want := []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket", "Yukisbox"}
 	if len(MasterHosts) != len(want) {
 		t.Fatalf("active master hosts = %v, want %v", MasterHosts, want)
 	}

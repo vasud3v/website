@@ -31,6 +31,13 @@ var (
 	// 429ing alongside it). Matched by isUploadgQuotaError.
 	errUploadgQuotaExhausted = errors.New("uploadg daily API download quota exhausted")
 
+	// errUploadgOwnerQuotaDeferred means the file is owned by an Uploadg
+	// account whose download quota is cooling while OTHER Uploadg accounts are
+	// still usable for other recordings. The worker must defer only this job
+	// instead of arming the global Uploadg outage breaker (old masters in the
+	// legacy account used to trip a fleet-wide pause every 30 minutes).
+	errUploadgOwnerQuotaDeferred = errors.New("uploadg master owner account is in daily download-quota cooldown")
+
 	uploadgQuotaUntil atomic.Value // time.Time — outage holds until
 	lastQuotaAlert    atomic.Value // time.Time — last operator alert
 )

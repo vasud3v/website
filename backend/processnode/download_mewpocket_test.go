@@ -167,6 +167,9 @@ func TestDownloadMasterOrderPutsTheHealthyTierFirst(t *testing.T) {
 	if order[1] != "GoFileMaster" {
 		t.Fatalf("while the quota breaker is armed GoFileMaster must follow MewPocket as fallback, got %v", order)
 	}
+	if order[2] != "AnonDrop" {
+		t.Fatalf("while the quota breaker is armed AnonDrop must follow GoFileMaster as fallback, got %v", order)
+	}
 	// A quota error on Uploadg must not abort while another host still has a copy.
 	if !hasAnyHostLink(links, order[1:]) {
 		t.Fatal("a remaining host link must keep the loop alive")

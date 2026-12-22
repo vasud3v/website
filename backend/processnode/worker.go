@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -211,6 +212,41 @@ func Run(ctx context.Context, cfg Config) error {
 	return nil
 }
 
+// Readable-master candidate cache: during an Uploadg download-quota outage
+// every worker polls for queue rows whose master lives on a readable host.
+// Building that list scans pending queue pages + master journal batches, so
+// share one cached result across the node's workers instead of repeating the
+// scan on every 20-second poll.
+const (
+	readableCandidatesTTL      = 45 * time.Second
+	readableCandidatesEmptyTTL = 10 * time.Second
+)
+
+var readableCandidatesCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	names []string
+}
+
+func cachedReadableMasterFilenames(client *database.Client) ([]string, error) {
+	readableCandidatesCache.mu.Lock()
+	defer readableCandidatesCache.mu.Unlock()
+	ttl := readableCandidatesTTL
+	if len(readableCandidatesCache.names) == 0 {
+		ttl = readableCandidatesEmptyTTL
+	}
+	if !readableCandidatesCache.at.IsZero() && time.Since(readableCandidatesCache.at) < ttl {
+		return append([]string(nil), readableCandidatesCache.names...), nil
+	}
+	names, err := client.ReadableMasterFilenames(50)
+	if err != nil {
+		return nil, err
+	}
+	readableCandidatesCache.at = time.Now()
+	readableCandidatesCache.names = append([]string(nil), names...)
+	return append([]string(nil), names...), nil
+}
+
 // workerLoop claims and processes jobs until the session context ends.
 func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx int) {
 	// quotaLoggedUntil dedupes the outage warning: it was emitted every poll
@@ -260,7 +296,7 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 		// observed live on node-6b during the 13:44–14:14Z outage).
 		var job *database.ProcessingJob
 		if quotaOutage {
-			if names, nErr := client.ReadableMasterFilenames(50); nErr == nil && len(names) > 0 {
+			if names, nErr := cachedReadableMasterFilenames(client); nErr == nil && len(names) > 0 {
 				// Offset start position across workers/nodes so sibling shards
 				// do not all race on row 0 in lockstep.
 				start := (idx*7 + int(time.Now().UnixNano()&0xff)) % len(names)
@@ -366,6 +402,13 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 					cfg.Logger.Warn("[%s/w%d] release job %s: %v", cfg.NodeID, idx, job.Filename, rerr)
 				}
 				return
+			}
+			if errors.Is(jobErr, errUploadgOwnerQuotaDeferred) {
+				cfg.Logger.Warn("[%s/w%d] %s: %s — deferring this job (owner Uploadg account quota cooling; other accounts stay usable)", cfg.NodeID, idx, job.Filename, jobErr)
+				if ferr := client.DeferProcessingJob(job.ID, jobErr.Error(), cfg.MaxAttempts); ferr != nil {
+					cfg.Logger.Warn("[%s/w%d] could not defer %s: %v", cfg.NodeID, idx, job.Filename, ferr)
+				}
+				continue
 			}
 			if isUploadgQuotaError(jobErr) {
 				// Daily quota outage — release WITHOUT counting the attempt so
@@ -523,6 +566,8 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 		}
 		cleanupMewPocketMaster(job, cached, logf, warnf)
 		cleanupGoFileMaster(job, cached, logf, warnf)
+		cleanupAnonDropMaster(job, cached, logf, warnf)
+		cleanupYukisboxMaster(job, cached, logf, warnf)
 		return nil
 	}
 
@@ -670,6 +715,8 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 	// master preserves the untouched original recording in Uploadg.
 	cleanupMewPocketMaster(job, rawPath, logf, warnf)
 	cleanupGoFileMaster(job, rawPath, logf, warnf)
+	cleanupAnonDropMaster(job, rawPath, logf, warnf)
+	cleanupYukisboxMaster(job, rawPath, logf, warnf)
 	pruneCache(cfg)
 	return nil
 }
@@ -1204,7 +1251,7 @@ func mewPocketCleanupPlan(entries []database.UploadJournal) (name string, soleMa
 			if mpLink == "" {
 				mpLink = e.Link
 			}
-		case "Uploadg", "Origrid", "GoFileMaster":
+		case "Uploadg", "Origrid", "GoFileMaster", "AnonDrop", uploader.YukisboxHost:
 			otherMaster = true
 		}
 	}
@@ -1259,7 +1306,7 @@ func cleanupMewPocketMaster(job *database.ProcessingJob, localPath string, logf,
 			logf("processing: %s kept on MewPocket (MEWPOCKET_KEEP_SOLE_MASTER=1 — it is the only master copy)", job.Filename)
 			return
 		}
-		if !promoteSoleMasterToUploadg(job, localPath, logf, warnf) {
+		if !promoteSoleMasterToArchive(job, localPath, "MewPocket", logf, warnf) {
 			return
 		}
 	}
@@ -1274,17 +1321,20 @@ func cleanupMewPocketMaster(job *database.ProcessingJob, localPath string, logf,
 	logf("processing: %s deleted from MewPocket (fan-out complete, master freed)", job.Filename)
 }
 
-// promoteSoleMasterToUploadg moves a MewPocket-only master into the permanent
-// archive. It reports whether the recording now has a master elsewhere, i.e.
-// whether the transfer copy may be deleted.
-func promoteSoleMasterToUploadg(job *database.ProcessingJob, localPath string, logf, warnf func(string, ...any)) bool {
+// promoteSoleMasterToArchive moves a fallback-tier-only master into the
+// permanent Uploadg archive. It reports whether the recording now has a master
+// elsewhere, i.e. whether the transfer copy may be deleted.
+func promoteSoleMasterToArchive(job *database.ProcessingJob, localPath, host string, logf, warnf func(string, ...any)) bool {
+	if host == "" {
+		host = "fallback host"
+	}
 	if !uploader.UploadgTokenConfigured() {
-		logf("processing: %s kept on MewPocket (no UPLOADG_TOKEN here, so it cannot be moved to the permanent archive)", job.Filename)
+		logf("processing: %s kept on %s (no UPLOADG_TOKEN here, so it cannot be moved to the permanent archive)", job.Filename, host)
 		return false
 	}
 	path := localPath
 	if st, err := os.Stat(path); path == "" || err != nil || st.Size() == 0 {
-		logf("processing: %s kept on MewPocket (no local master to promote)", job.Filename)
+		logf("processing: %s kept on %s (no local master to promote)", job.Filename, host)
 		return false
 	}
 	up := uploader.NewUploadgUploader(strings.Join(uploader.UploadgTokens(), ","))
@@ -1294,14 +1344,20 @@ func promoteSoleMasterToUploadg(job *database.ProcessingJob, localPath string, l
 	// MewPocket and filled its 5 GiB quota on 2026-12-19.
 	link, err := up.UploadForArchive(path, nil)
 	if err != nil || strings.TrimSpace(link) == "" {
-		warnf("processing: %s kept on MewPocket (could not move it to Uploadg: %v)", job.Filename, err)
+		warnf("processing: %s kept on %s (could not move it to Uploadg: %v)", job.Filename, host, err)
 		return false
 	}
-	if jerr := server.SaveJournalEntry(job.FileHash, job.Filename, "Uploadg", "success", link, 0, "promoted from MewPocket after fan-out"); jerr != nil {
+	if jerr := server.SaveJournalEntry(job.FileHash, job.Filename, "Uploadg", "success", link, 0, "promoted from "+host+" after fan-out"); jerr != nil {
 		warnf("processing: %s is on Uploadg but the journal did not record it: %v", job.Filename, jerr)
 	}
-	logf("processing: %s moved from MewPocket to Uploadg (permanent archive) — transfer copy will be dropped", job.Filename)
+	logf("processing: %s moved from %s to Uploadg (permanent archive) — transfer copy will be dropped", job.Filename, host)
 	return true
+}
+
+// promoteSoleMasterToUploadg is the historical MewPocket call signature kept
+// for tests.
+func promoteSoleMasterToUploadg(job *database.ProcessingJob, localPath string, logf, warnf func(string, ...any)) bool {
+	return promoteSoleMasterToArchive(job, localPath, "MewPocket", logf, warnf)
 }
 
 // goFileContentID pulls the GoFile content id out of a resolved direct link:
@@ -1346,7 +1402,7 @@ func cleanupGoFileMaster(job *database.ProcessingJob, localPath string, logf, wa
 			if gfLink == "" {
 				gfLink = e.Link
 			}
-		case "Uploadg", "Origrid":
+		case "Uploadg", "Origrid", "MewPocket", "AnonDrop", uploader.YukisboxHost:
 			otherMaster = true
 		}
 	}
@@ -1359,7 +1415,7 @@ func cleanupGoFileMaster(job *database.ProcessingJob, localPath string, logf, wa
 			logf("processing: %s kept on GoFile (MEWPOCKET_KEEP_SOLE_MASTER=1 — it is the only master copy)", job.Filename)
 			return
 		}
-		if !promoteSoleMasterToUploadg(job, localPath, logf, warnf) {
+		if !promoteSoleMasterToArchive(job, localPath, "GoFile", logf, warnf) {
 			return
 		}
 	}
@@ -1387,4 +1443,114 @@ func cleanupGoFileMaster(job *database.ProcessingJob, localPath string, logf, wa
 		warnf("processing: could not mark the GoFile copy of %s as deleted: %v", job.Filename, jerr)
 	}
 	logf("processing: %s deleted from GoFile (fan-out complete, transfer copy freed)", job.Filename)
+}
+
+// cleanupAnonDropMaster drops the AnonDrop transfer copy once the recording is
+// safe on the permanent archive. Same rule as the MewPocket/GoFile copies: if
+// AnonDrop holds the ONLY master, promote it to Uploadg first and keep it when
+// that move fails. Deletion needs the fleet AnonDrop key (published in
+// app_settings by the uploader); when no key is available the copy is kept and
+// the reason logged.
+func cleanupAnonDropMaster(job *database.ProcessingJob, localPath string, logf, warnf func(string, ...any)) {
+	if strings.TrimSpace(os.Getenv("ANONDROP_DELETE_AFTER_FANOUT")) == "0" {
+		return
+	}
+	if job == nil || job.FileHash == "" {
+		return
+	}
+	entries, err := server.LoadJournalByHash(job.FileHash)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	var adLink string
+	otherMaster := false
+	for _, e := range entries {
+		if e.Status != "success" || e.Link == "" {
+			continue
+		}
+		switch e.Host {
+		case uploader.AnonDropHost:
+			if adLink == "" {
+				adLink = e.Link
+			}
+		case "Uploadg", "Origrid", "GoFileMaster", "MewPocket", uploader.YukisboxHost:
+			otherMaster = true
+		}
+	}
+	if adLink == "" {
+		return
+	}
+	if !otherMaster {
+		if strings.TrimSpace(os.Getenv("MEWPOCKET_KEEP_SOLE_MASTER")) == "1" {
+			logf("processing: %s kept on AnonDrop (MEWPOCKET_KEEP_SOLE_MASTER=1 — it is the only master copy)", job.Filename)
+			return
+		}
+		if !promoteSoleMasterToArchive(job, localPath, uploader.AnonDropHost, logf, warnf) {
+			return
+		}
+	}
+	up := uploader.NewAnonDropUploader()
+	if derr := up.DeleteLink(adLink); derr != nil {
+		warnf("processing: could not delete %s from AnonDrop: %v", job.Filename, derr)
+		return
+	}
+	if jerr := server.SaveJournalEntry(job.FileHash, job.Filename, uploader.AnonDropHost, "deleted", "", 0, "removed after fan-out"); jerr != nil {
+		warnf("processing: could not mark the AnonDrop copy of %s as deleted: %v", job.Filename, jerr)
+	}
+	logf("processing: %s deleted from AnonDrop (fan-out complete, transfer copy freed)", job.Filename)
+}
+
+// cleanupYukisboxMaster drops the Yukisbox transfer copy once the recording is
+// safe on the permanent archive. Same rule as the other transfer tiers: if
+// Yukisbox holds the ONLY master, promote it to Uploadg first and keep it when
+// that move fails. Deletion requires YUKISBOX_USERHASH (the account that owns
+// the upload); anonymous copies cannot be deleted, so they are kept with a
+// warning instead of being reported deleted.
+func cleanupYukisboxMaster(job *database.ProcessingJob, localPath string, logf, warnf func(string, ...any)) {
+	if strings.TrimSpace(os.Getenv("YUKISBOX_DELETE_AFTER_FANOUT")) == "0" {
+		return
+	}
+	if job == nil || job.FileHash == "" {
+		return
+	}
+	entries, err := server.LoadJournalByHash(job.FileHash)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	var ybLink string
+	otherMaster := false
+	for _, e := range entries {
+		if e.Status != "success" || e.Link == "" {
+			continue
+		}
+		switch e.Host {
+		case uploader.YukisboxHost:
+			if ybLink == "" {
+				ybLink = e.Link
+			}
+		case "Uploadg", "Origrid", "GoFileMaster", "MewPocket", uploader.AnonDropHost:
+			otherMaster = true
+		}
+	}
+	if ybLink == "" {
+		return
+	}
+	if !otherMaster {
+		if strings.TrimSpace(os.Getenv("MEWPOCKET_KEEP_SOLE_MASTER")) == "1" {
+			logf("processing: %s kept on Yukisbox (MEWPOCKET_KEEP_SOLE_MASTER=1 — it is the only master copy)", job.Filename)
+			return
+		}
+		if !promoteSoleMasterToArchive(job, localPath, uploader.YukisboxHost, logf, warnf) {
+			return
+		}
+	}
+	up := uploader.NewYukisboxUploader()
+	if derr := up.DeleteLink(ybLink); derr != nil {
+		warnf("processing: could not delete %s from Yukisbox: %v (copy kept)", job.Filename, derr)
+		return
+	}
+	if jerr := server.SaveJournalEntry(job.FileHash, job.Filename, uploader.YukisboxHost, "deleted", "", 0, "removed after fan-out"); jerr != nil {
+		warnf("processing: could not mark the Yukisbox copy of %s as deleted: %v", job.Filename, jerr)
+	}
+	logf("processing: %s deleted from Yukisbox (fan-out complete, transfer copy freed)", job.Filename)
 }

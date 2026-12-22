@@ -102,13 +102,9 @@ func runUploadgCF(ctx context.Context, payload map[string]any) (*uploadgCFResult
 		}
 		return nil, fmt.Errorf("uploadg CF helper: %w", err)
 	}
-	var out uploadgCFResult
-	line := strings.TrimSpace(stdout.String())
-	if i := strings.LastIndexByte(line, '\n'); i >= 0 {
-		line = strings.TrimSpace(line[i+1:])
-	}
-	if err := json.Unmarshal([]byte(line), &out); err != nil {
-		return nil, fmt.Errorf("decode uploadg CF helper output: %w (stderr: %s)", err, snippet(stderr.Bytes()))
+	out, parseErr := parseUploadgCFResult(stdout.Bytes())
+	if parseErr != nil {
+		return nil, fmt.Errorf("decode uploadg CF helper output: %w (stderr: %s)", parseErr, snippet(stderr.Bytes()))
 	}
 	if !out.OK {
 		msg := out.Error
@@ -121,9 +117,45 @@ func runUploadgCF(ctx context.Context, payload map[string]any) (*uploadgCFResult
 			}
 			msg = msg + " (" + st + ")"
 		}
-		return &out, fmt.Errorf("%s", msg)
+		return out, fmt.Errorf("%s", msg)
 	}
-	return &out, nil
+	return out, nil
+}
+
+// parseUploadgCFResult extracts the helper's JSON object from stdout. The
+// Python helper prints diagnostics to stderr, but third-party modules (proxy
+// pool / Scrapling / curl_cffi child processes) can still emit noise on stdout.
+// Scanning lines from the end for the last valid JSON object with an "ok" field
+// keeps the request working even when a stray noise line follows the JSON.
+func parseUploadgCFResult(stdout []byte) (*uploadgCFResult, error) {
+	text := strings.ReplaceAll(string(stdout), "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	lines := strings.Split(text, "\n")
+	var lastErr error
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || line[0] != '{' {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			lastErr = err
+			continue
+		}
+		if _, ok := fields["ok"]; !ok {
+			continue
+		}
+		var out uploadgCFResult
+		if err := json.Unmarshal([]byte(line), &out); err != nil {
+			lastErr = err
+			continue
+		}
+		return &out, nil
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("no valid helper JSON in stdout: %w", lastErr)
+	}
+	return nil, fmt.Errorf("no helper JSON object found in stdout: %s", snippet(stdout))
 }
 
 func uploadgIsCFChallenge(status int, header http.Header, body []byte) bool {

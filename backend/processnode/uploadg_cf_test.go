@@ -71,3 +71,27 @@ func TestUploadgCFHelperScriptIsPresent(t *testing.T) {
 		t.Fatalf("script %s: %v", script, err)
 	}
 }
+
+func TestParseUploadgCFResultToleratesStdoutNoise(t *testing.T) {
+	cases := []string{
+		"{\"ok\":true,\"status\":200,\"via\":\"curl_cffi\"}\n",
+		"proxy startup noise\n{\"ok\":true,\"status\":200,\"via\":\"proxy\"}\n[proxy] trailing line\n",
+		"\r\n{\"ok\":false,\"error\":\"blocked\",\"status\":0}\r\n",
+	}
+	for i, raw := range cases {
+		out, err := parseUploadgCFResult([]byte(raw))
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		if out == nil {
+			t.Fatalf("case %d: nil result", i)
+		}
+	}
+	out, err := parseUploadgCFResult([]byte("{\"ok\":true,\"status\":200}\n{\"ok\":true,\"status\":204,\"via\":\"last\"}\nnoise\n"))
+	if err != nil || out.Status != 204 {
+		t.Fatalf("expected last valid JSON, got %+v err=%v", out, err)
+	}
+	if _, err := parseUploadgCFResult([]byte("not json at all\n")); err == nil {
+		t.Fatal("expected error for non-JSON stdout")
+	}
+}

@@ -906,6 +906,48 @@
         </div>
     </details>
 
+    <!-- ════════ MASTER FALLBACK TIER ════════ -->
+    {{ if .MasterFallbacks }}
+    <details class="section">
+        <summary>
+            <span class="arrow">▶</span>
+            Master Fallback Tier <span class="count">{{ len .MasterFallbacks }}</span>
+            <span class="badge">archive waterfall</span>
+        </summary>
+        <div class="section-body">
+            <table class="admin-table">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Host</th>
+                        <th>Role</th>
+                        <th>File cap</th>
+                        <th>Status</th>
+                        <th>Reason</th>
+                        <th>Resumes</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{ range .MasterFallbacks }}
+                    <tr>
+                        <td class="mono">{{ .Order }}</td>
+                        <td><strong class="mono">{{ .Host }}</strong></td>
+                        <td style="font-size:11px">{{ .Role }}</td>
+                        <td style="font-size:11px">{{ .FileCap }}</td>
+                        <td style="font-size:11px">{{ .Status }}</td>
+                        <td style="font-size:11px">{{ .Reason }}</td>
+                        <td class="mono">{{ .Resumes }}</td>
+                    </tr>
+                    {{ end }}
+                </tbody>
+            </table>
+            <div style="margin-top:8px;font-size:11px;color:var(--text-muted)">
+                Master archive waterfall order. Free fallback hosts run under probation: 3 consecutive upload or post-upload verification failures arm a 30-minute fleet backoff (shown in Upload Host Backoffs above). Yukisbox is only attempted for recordings up to 2 GB.
+            </div>
+        </div>
+    </details>
+    {{ end }}
+
     <!-- ════════ UPLOAD HOST BACKOFFS ════════ -->
     <div id="host-backoffs-wrap">
     {{ if .HostBackoffs }}

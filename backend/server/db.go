@@ -1960,7 +1960,7 @@ func mergeNewestFirst(recent, older []string) []string {
 // playback-classified.
 func isMasterArchiveHost(host string) bool {
 	switch host {
-	case "Uploadg", "MewPocket", "GoFileMaster", "Origrid", "Hxfile", "FreeDL":
+	case "Uploadg", "MewPocket", "GoFileMaster", "AnonDrop", "Yukisbox", "Origrid", "Hxfile", "FreeDL":
 		return true
 	}
 	return false
@@ -2308,6 +2308,50 @@ func LoadGoFileAccount() string {
 		Token string `json:"token"`
 	}
 	if err := client.GetSetting(goFileAccountKey, &st); err != nil {
+		return ""
+	}
+	return st.Token
+}
+
+// ─── AnonDrop master host key ────────────────────────────────────────────────
+//
+// AnonDrop needs no account to upload, but deleting a finished transfer copy
+// requires the user key that uploaded it. The first node to need the key
+// registers one and publishes it fleet-wide (first-wins), so the processor
+// can delete the copy after fan-out with the same key that owns it.
+
+const anonDropKeyKey = "archive:anondrop_key"
+
+// PublishAnonDropKey stores the AnonDrop user key fleet-wide using first-wins
+// semantics and returns the effective shared key.
+func PublishAnonDropKey(token string) (string, error) {
+	client := GetDBClient()
+	if client == nil {
+		return "", fmt.Errorf("Supabase not configured")
+	}
+	inserted, err := client.InsertSettingIfAbsent(anonDropKeyKey, map[string]string{"token": token})
+	if err != nil {
+		return "", err
+	}
+	if inserted {
+		return token, nil
+	}
+	if existing := LoadAnonDropKey(); existing != "" {
+		return existing, nil
+	}
+	return token, nil
+}
+
+// LoadAnonDropKey returns the published AnonDrop user key, or "".
+func LoadAnonDropKey() string {
+	client := GetDBClient()
+	if client == nil {
+		return ""
+	}
+	var st struct {
+		Token string `json:"token"`
+	}
+	if err := client.GetSetting(anonDropKeyKey, &st); err != nil {
 		return ""
 	}
 	return st.Token

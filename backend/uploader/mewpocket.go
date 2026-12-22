@@ -296,16 +296,18 @@ func (u *MewPocketUploader) uploadOnce(filePath string) (string, error) {
 	case resp.StatusCode == http.StatusUnauthorized:
 		// The userhash/token was rejected: stop trying on every recording.
 		disableHostFor("MewPocket", 60*time.Minute, "HTTP 401 invalid userhash/token")
-		return "", fmt.Errorf("mewpocket: status 401: %s", text)
+		return "", fmt.Errorf("mewpocket: status 401: %s", snippetText(raw))
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
 		// Above the host's per-file ceiling. Not a transport failure — other
 		// masters still get the copy.
-		return "", fmt.Errorf("mewpocket: status 413 (above the host's file ceiling): %s", text)
+		return "", fmt.Errorf("mewpocket: status 413 (above the host's file ceiling): %s", snippetText(raw))
+	case mewPocketCFPlanLimit(resp.StatusCode, raw):
+		return "", mewPocketPlanLimitError("mewpocket", raw)
 	case resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == 507:
 		disableHostFor("MewPocket", 30*time.Minute, fmt.Sprintf("HTTP %d (storage unavailable/full)", resp.StatusCode))
-		return "", fmt.Errorf("mewpocket: status %d: %s", resp.StatusCode, text)
+		return "", fmt.Errorf("mewpocket: status %d: %s", resp.StatusCode, snippetText(raw))
 	case resp.StatusCode != http.StatusOK:
-		return "", fmt.Errorf("mewpocket: status %d: %s", resp.StatusCode, text)
+		return "", fmt.Errorf("mewpocket: status %d: %s", resp.StatusCode, snippetText(raw))
 	}
 	if text == "" {
 		return "", fmt.Errorf("mewpocket: empty response")
@@ -356,6 +358,9 @@ func (u *MewPocketUploader) hubLimits() (small, maxObj int64) {
 }
 
 func (u *MewPocketUploader) getJSON(ctx context.Context, path string, dst any) error {
+	if isHostTimedOut("MewPocket") || isFleetHostBackedOff("MewPocket") {
+		return fmt.Errorf("mewpocket: skipped — host backed off until %s", hostTimedOutUntil("MewPocket").Format(time.RFC3339))
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.base+path, nil)
 	if err != nil {
 		return err
@@ -368,6 +373,9 @@ func (u *MewPocketUploader) getJSON(ctx context.Context, path string, dst any) e
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		if mewPocketCFPlanLimit(resp.StatusCode, body) {
+			return mewPocketPlanLimitError("mewpocket "+path, body)
+		}
 		return fmt.Errorf("mewpocket %s HTTP %d: %s", path, resp.StatusCode, snippetText(body))
 	}
 	return json.Unmarshal(body, dst)
@@ -656,6 +664,9 @@ func (u *MewPocketUploader) putPart(ctx context.Context, presigned string, paylo
 }
 
 func (u *MewPocketUploader) postJSON(ctx context.Context, path string, body any, dst any) error {
+	if isHostTimedOut("MewPocket") || isFleetHostBackedOff("MewPocket") {
+		return fmt.Errorf("mewpocket: skipped — host backed off until %s", hostTimedOutUntil("MewPocket").Format(time.RFC3339))
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -682,6 +693,8 @@ func (u *MewPocketUploader) postJSON(ctx context.Context, path string, body any,
 		return fmt.Errorf("mewpocket %s: status 401: %s", path, snippetText(respBody))
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
 		return fmt.Errorf("mewpocket %s: status 413 (above the host's file ceiling): %s", path, snippetText(respBody))
+	case mewPocketCFPlanLimit(resp.StatusCode, respBody):
+		return mewPocketPlanLimitError("mewpocket "+path, respBody)
 	case resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == 507:
 		disableHostFor("MewPocket", 30*time.Minute, fmt.Sprintf("HTTP %d (storage unavailable/full)", resp.StatusCode))
 		return fmt.Errorf("mewpocket %s: status %d: %s", path, resp.StatusCode, snippetText(respBody))
@@ -961,6 +974,40 @@ func snippetText(b []byte) string {
 		s = s[:200] + "…"
 	}
 	return s
+}
+
+// mewPocketCFPlanLimit reports whether a response is Cloudflare Workers Error
+// 1027 ("owner reached plan limits / temporarily rate limited"). The Workers
+// Free plan allows 100,000 requests per UTC day and resets at 00:00 UTC;
+// retrying until then just burns requests and fills logs with the HTML page.
+func mewPocketCFPlanLimit(status int, body []byte) bool {
+	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
+		return false
+	}
+	l := strings.ToLower(string(body))
+	return strings.Contains(l, "error 1027") ||
+		strings.Contains(l, "workers/about/limits") ||
+		strings.Contains(l, "has been temporarily rate limited")
+}
+
+// mewPocketPlanLimitCooldown parks MewPocket until just after the next UTC
+// midnight (Workers Free daily reset), with a minimum backoff window.
+func mewPocketPlanLimitCooldown() time.Duration {
+	now := time.Now().UTC()
+	next := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 5, 0, 0, time.UTC)
+	d := time.Until(next)
+	if d < 30*time.Minute {
+		d = 30 * time.Minute
+	}
+	return d
+}
+
+func mewPocketPlanLimitError(prefix string, body []byte) error {
+	disableHostFor("MewPocket", mewPocketPlanLimitCooldown(), "Cloudflare Workers daily request limit (error 1027)")
+	// Deliberately omit the response body: the Cloudflare 1027 page is a full
+	// HTML document, and pasting it into every job's error bloated the Actions
+	// logs by megabytes.
+	return fmt.Errorf("%s: status 429 (Cloudflare Workers daily request limit / error 1027)", prefix)
 }
 
 // MewPocketNameFromURL exposes the archive file name (name WITH extension) of a

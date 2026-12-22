@@ -321,6 +321,27 @@ func (c *Client) FailProcessingJob(id, errMsg string) error {
 	return c.patch(fmt.Sprintf("/processing_queue?id=eq.%s", url.QueryEscape(id)), body)
 }
 
+// DeferProcessingJob parks a job until the maintenance loop re-opens it. It is
+// used when a recording's master is owned by one Uploadg account whose daily
+// download quota is cooling while other Uploadg accounts are still usable:
+// burning retry attempts or arming the global outage breaker for every other
+// recording would stall the whole processing node. Setting attempts to the
+// retry ceiling keeps the normal 10-minute retry sweep from re-claiming it
+// immediately; RequeueExhaustedProcessingJobs re-opens it after RecoverAfter
+// with a fresh retry budget (its error text is intentionally non-permanent).
+func (c *Client) DeferProcessingJob(id, errMsg string, maxAttempts int) error {
+	if maxAttempts <= 0 {
+		maxAttempts = 5
+	}
+	return c.patch(fmt.Sprintf("/processing_queue?id=eq.%s", url.QueryEscape(id)), map[string]interface{}{
+		"status":     "failed",
+		"attempts":   maxAttempts,
+		"error":      errMsg,
+		"claimed_by": "",
+		"updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
 // patchSilently runs a best-effort PATCH whose failure must not break the
 // caller (housekeeping updates).
 func (c *Client) patchSilently(path string, body interface{}) {
@@ -357,7 +378,7 @@ func (c *Client) GetMasterJournalLinks(filename string) (map[string]string, erro
 		// Hxfile/FreeDL/Origrid: retired 2026-12-16; kept for historical rows.
 		// PeeStream/StreamOrigin (cold copies, 2026-12-17) were demoted the same
 		// day (machine-downloadable policy) and stay playback-classified.
-		case "Uploadg", "GoFileMaster", "MewPocket", "Origrid", "Hxfile", "FreeDL":
+		case "Uploadg", "GoFileMaster", "MewPocket", "AnonDrop", "Yukisbox", "Origrid", "Hxfile", "FreeDL":
 			if _, exists := out[r.Host]; !exists {
 				out[r.Host] = r.Link
 			}
@@ -392,7 +413,7 @@ func (c *Client) GetMasterJournalLinksByHash(fileHash string) (map[string]string
 			continue
 		}
 		switch r.Host {
-		case "Uploadg", "GoFileMaster", "MewPocket", "Origrid", "Hxfile", "FreeDL":
+		case "Uploadg", "GoFileMaster", "MewPocket", "AnonDrop", "Yukisbox", "Origrid", "Hxfile", "FreeDL":
 			if _, exists := out[r.Host]; !exists {
 				out[r.Host] = r.Link
 			}
@@ -401,61 +422,79 @@ func (c *Client) GetMasterJournalLinksByHash(fileHash string) (map[string]string
 	return out, nil
 }
 
-// ReadableMasterFilenames returns recording filenames whose master archive sits
-// on a host OTHER than the one currently quota-blocked (MewPocket or
-// GoFileMaster), newest first, filtered to jobs that are actually pending in
-// processing_queue so completed/failed rows never crowd out readable work.
+// ReadableMasterFilenames returns pending recording filenames whose master
+// archive sits on a quota-free/readable host (MewPocket, GoFileMaster,
+// AnonDrop or Yukisbox), newest first. It scans the pending queue itself and
+// then batch-checks the master journal, so old pending readable jobs are never
+// hidden by newer already-processed journal rows.
 func (c *Client) ReadableMasterFilenames(limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 200
 	}
+	const pageSize = 200
+	const journalBatch = 50
 	type row struct {
 		Filename string `json:"filename"`
 	}
-	var rows []row
-	path := fmt.Sprintf("/upload_journal?select=filename&host=in.(MewPocket,GoFileMaster)&status=eq.success&order=created_at.desc&limit=%d", limit*4)
-	if err := c.get(path, &rows); err != nil {
-		return nil, fmt.Errorf("readable master filenames: %w", err)
-	}
-	seen := make(map[string]bool, len(rows))
-	candidates := make([]string, 0, len(rows))
-	for _, r := range rows {
-		if r.Filename == "" || seen[r.Filename] {
-			continue
-		}
-		seen[r.Filename] = true
-		candidates = append(candidates, r.Filename)
-	}
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-	// Cross-filter against pending queue rows so done/failed/processing
-	// recordings do not starve older pending readable masters.
-	pending := make(map[string]bool, len(candidates))
-	const batch = 50
-	for start := 0; start < len(candidates); start += batch {
-		end := start + batch
-		if end > len(candidates) {
-			end = len(candidates)
-		}
+	seen := make(map[string]bool, limit)
+	seenPending := make(map[string]bool)
+	out := make([]string, 0, limit)
+	// Scan pending queue rows newest-first and cross-check their master links.
+	// The previous implementation read the newest 200 journal rows globally and
+	// filtered them against pending rows: newer already-processed masters
+	// filled that window and hid older pending jobs with readable masters
+	// (observed live: 500 pending GoFileMaster/MewPocket jobs invisible while
+	// processors idled during an Uploadg download-quota outage).
+	for offset := 0; len(out) < limit; offset += pageSize {
 		var jobs []row
-		qpath := "/processing_queue?select=filename&status=eq.pending&filename=in.(" + joinEscaped(candidates[start:end]) + ")"
+		qpath := fmt.Sprintf("/processing_queue?select=filename&status=eq.pending&order=created_at.desc&limit=%d&offset=%d", pageSize, offset)
 		if err := c.get(qpath, &jobs); err != nil {
-			return nil, fmt.Errorf("readable pending filter: %w", err)
+			return nil, fmt.Errorf("readable pending scan: %w", err)
+		}
+		if len(jobs) == 0 {
+			break
+		}
+		names := make([]string, 0, len(jobs))
+		pageNames := make(map[string]bool, len(jobs))
+		for _, j := range jobs {
+			name := strings.TrimSpace(j.Filename)
+			if name == "" || seenPending[name] || pageNames[name] {
+				continue
+			}
+			seenPending[name] = true
+			pageNames[name] = true
+			names = append(names, name)
+		}
+		readable := make(map[string]bool)
+		for start := 0; start < len(names); start += journalBatch {
+			end := start + journalBatch
+			if end > len(names) {
+				end = len(names)
+			}
+			var rows []row
+			jpath := "/upload_journal?select=filename&host=in.(MewPocket,GoFileMaster,AnonDrop,Yukisbox)&status=eq.success&filename=in.(" + joinEscaped(names[start:end]) + ")"
+			if err := c.get(jpath, &rows); err != nil {
+				return nil, fmt.Errorf("readable journal filter: %w", err)
+			}
+			for _, r := range rows {
+				if n := strings.TrimSpace(r.Filename); n != "" {
+					readable[n] = true
+				}
+			}
 		}
 		for _, j := range jobs {
-			if j.Filename != "" {
-				pending[j.Filename] = true
+			name := strings.TrimSpace(j.Filename)
+			if name == "" || seen[name] || !readable[name] {
+				continue
 			}
-		}
-	}
-	out := make([]string, 0, len(pending))
-	for _, name := range candidates {
-		if pending[name] {
+			seen[name] = true
 			out = append(out, name)
 			if len(out) >= limit {
-				break
+				return out, nil
 			}
+		}
+		if len(jobs) < pageSize {
+			break
 		}
 	}
 	return out, nil

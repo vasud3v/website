@@ -2076,7 +2076,7 @@ func (c *Client) GetJournalMasterSuccessesFor(filenames []string) ([]UploadJourn
 	// Hxfile, FreeDL) so old journal rows keep counting as master-only.
 	// Mirrored as literals — importing uploader here would drag its
 	// key-dependent init paths into every database test.
-	hostIn := joinEscaped([]string{"Uploadg", "MewPocket", "GoFileMaster", "Origrid", "Hxfile", "FreeDL"})
+	hostIn := joinEscaped([]string{"Uploadg", "MewPocket", "GoFileMaster", "AnonDrop", "Yukisbox", "Origrid", "Hxfile", "FreeDL"})
 	for start := 0; start < len(filenames); start += releaseBatchSize {
 		end := start + releaseBatchSize
 		if end > len(filenames) {

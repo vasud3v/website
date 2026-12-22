@@ -154,6 +154,11 @@ type AdminData struct {
 	// host is backed off.
 	HostBackoffs []HostBackoffView
 
+	// MasterFallbacks shows the master-archive waterfall order, per-host file
+	// caps and probation/backoff state - including healthy hosts - so the free
+	// fallback tiers (AnonDrop, Yukisbox) are visible before something fails.
+	MasterFallbacks []MasterFallbackView
+
 	// UploadKeys is the central upload-credential store (per host: the
 	// configured keys with live health) rendered by the Upload Keys panel.
 	UploadKeys []uploadkeys.HostView
@@ -177,6 +182,19 @@ type HostBackoffView struct {
 	// full-storage or banned-account disable, the fix is a new key from that
 	// site, so the admin panel links straight to it.
 	Website string
+}
+
+// MasterFallbackView is one row of the master-archive waterfall shown on the
+// admin page: order, per-host cap and live probation/backoff status.
+type MasterFallbackView struct {
+	Order     int
+	Host      string
+	Role      string
+	FileCap   string
+	Status    string
+	Reason    string
+	Resumes   string
+	Clearable bool
 }
 
 // formatBackoffRemaining renders a backoff's remaining time compactly
@@ -236,6 +254,49 @@ func loadHostBackoffs() []HostBackoffView {
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].Host < views[j].Host })
 	return views
+}
+
+// loadMasterFallbacks builds the master-archive waterfall status rows. It is
+// best-effort and only reads in-memory state + the backoff rows already loaded
+// for the Host Backoffs panel, so it never adds a database round-trip.
+func loadMasterFallbacks(backoffs []HostBackoffView) []MasterFallbackView {
+	byHost := make(map[string]HostBackoffView, len(backoffs))
+	for _, b := range backoffs {
+		byHost[b.Host] = b
+	}
+	out := make([]MasterFallbackView, 0, len(uploader.MasterHosts))
+	for i, host := range uploader.MasterHosts {
+		v := MasterFallbackView{Order: i + 1, Host: host}
+		switch {
+		case host == "Uploadg":
+			v.Role = "permanent archive"
+		case uploader.IsProbationMasterHost(host):
+			v.Role = "probation fallback"
+		default:
+			v.Role = "transfer buffer"
+		}
+		if cap := uploader.MasterHostCap(host); cap > 0 {
+			v.FileCap = fmt.Sprintf("%.0f GB", float64(cap)/(1<<30))
+		} else {
+			v.FileCap = "no file cap"
+		}
+		if b, ok := byHost[host]; ok {
+			v.Status = "backed off"
+			v.Reason = b.Reason
+			v.Resumes = b.Remaining
+			v.Clearable = true
+		} else if uploader.IsProbationMasterHost(host) {
+			if streak := uploader.ProbationFailureStreak(host); streak > 0 {
+				v.Status = fmt.Sprintf("probation %d/%d", streak, uploader.ProbationFailureThreshold())
+			} else {
+				v.Status = "ready"
+			}
+		} else {
+			v.Status = "ready"
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // RecordingReconciliation compares recordings physically present on THIS node's
@@ -530,6 +591,7 @@ func AdminPage(c *gin.Context) {
 	nodes, onlineNodes, drainingNodes, totalNodeLoad := normalizeNodesForDisplay(nodes, time.Now())
 
 	uploadKeys := uploadkeys.Snapshot()
+	hostBackoffViews := loadHostBackoffs()
 
 	c.HTML(200, "admin.html", &AdminData{
 		Config:   server.Config,
@@ -564,7 +626,8 @@ func AdminPage(c *gin.Context) {
 		PoolMode:      server.ChannelPoolMode(),
 		MyNodeID:      server.NodeID(),
 
-		HostBackoffs: loadHostBackoffs(),
+		HostBackoffs:    hostBackoffViews,
+		MasterFallbacks: loadMasterFallbacks(hostBackoffViews),
 
 		UploadKeys:     uploadKeys,
 		UploadKeyTotal: uploadKeyTotal(uploadKeys),
@@ -668,21 +731,21 @@ func Updates(c *gin.Context) {
 
 // UpdateConfigRequest represents the request body for updating configuration.
 type UpdateConfigRequest struct {
-	Cookies         string `json:"cookies" form:"cookies"`
-	SessionID       string `json:"sessionid" form:"sessionid"`
-	Csrftoken       string `json:"csrftoken" form:"csrftoken"`
-	CfClearance     string `json:"cf_clearance" form:"cf_clearance"`
-	UserAgent       string `json:"user_agent" form:"user_agent"`
-	VoeSXAPIKey     string `json:"voesx_api_key" form:"voesx_api_key"`
-	StreamtapeLogin string `json:"streamtape_login" form:"streamtape_login"`
-	StreamtapeKey   string `json:"streamtape_key" form:"streamtape_key"`
-	MixdropEmail    string `json:"mixdrop_email" form:"mixdrop_email"`
-	MixdropToken    string `json:"mixdrop_token" form:"mixdrop_token"`
-	LuluStreamKey   string `json:"lulustream_key" form:"lulustream_key"`
-	DoodStreamKey   string `json:"doodstream_key" form:"doodstream_key"`
-	Upload18Key     string `json:"upload18_key" form:"upload18_key"`
-	DroploadKey     string `json:"dropload_key" form:"dropload_key"`
-	FileHostKey     string `json:"filehost_key" form:"filehost_key"`
+	Cookies           string `json:"cookies" form:"cookies"`
+	SessionID         string `json:"sessionid" form:"sessionid"`
+	Csrftoken         string `json:"csrftoken" form:"csrftoken"`
+	CfClearance       string `json:"cf_clearance" form:"cf_clearance"`
+	UserAgent         string `json:"user_agent" form:"user_agent"`
+	VoeSXAPIKey       string `json:"voesx_api_key" form:"voesx_api_key"`
+	StreamtapeLogin   string `json:"streamtape_login" form:"streamtape_login"`
+	StreamtapeKey     string `json:"streamtape_key" form:"streamtape_key"`
+	MixdropEmail      string `json:"mixdrop_email" form:"mixdrop_email"`
+	MixdropToken      string `json:"mixdrop_token" form:"mixdrop_token"`
+	LuluStreamKey     string `json:"lulustream_key" form:"lulustream_key"`
+	DoodStreamKey     string `json:"doodstream_key" form:"doodstream_key"`
+	Upload18Key       string `json:"upload18_key" form:"upload18_key"`
+	DroploadKey       string `json:"dropload_key" form:"dropload_key"`
+	FileHostKey       string `json:"filehost_key" form:"filehost_key"`
 	StripchatPDKey    string `json:"stripchat_pdkey" form:"stripchat_pdkey"`
 	AffiliateWM       string `json:"affiliate_wm" form:"affiliate_wm"`
 	DiscordWebhookURL string `json:"discord_webhook_url" form:"discord_webhook_url"`

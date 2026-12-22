@@ -348,6 +348,11 @@ func ClearHostBackoff(name string) {
 	timedDisabledRWM.Lock()
 	delete(timedDisabled, name)
 	timedDisabledRWM.Unlock()
+	if isProbationHost(name) {
+		probationMu.Lock()
+		delete(probationFailures, name)
+		probationMu.Unlock()
+	}
 	switch name {
 	case "Catbox":
 		clearCatboxRejected()

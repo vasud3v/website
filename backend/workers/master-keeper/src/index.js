@@ -11,6 +11,7 @@
  *   Origrid 90 days inactivity -> touch every 10 days  (window/3 = 30d, this
  *                                                       touches much sooner)
  *   FreeDL  180 days (0 downloads, retired) -> same schedule
+ *   AnonDrop free links stay while used -> touch every 10 days (page GET only)
  *   Uploadg never expires      -> not touched
  *
  * State: upload_journal.updated_at is used as the "last touched" stamp (the
@@ -24,6 +25,7 @@
 const MASTER_HOST_POLICY = {
   Origrid: { windowDays: 90 },
   FreeDL: { windowDays: 180 },
+  AnonDrop: { windowDays: 30 },
 };
 const MAX_TOUCHES = 30;
 const FETCH_TIMEOUT_MS = 9000;

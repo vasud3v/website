@@ -117,6 +117,9 @@ func (u *VikingFileUploader) Upload(filePath string) (string, error) {
 // UploadWithProgress uploads a file anonymously to VikingFile via presigned multipart
 // PUTs and reports progress through fn.
 func (u *VikingFileUploader) UploadWithProgress(filePath string, progress ProgressFunc) (string, error) {
+	if isHostTimedOut("VikingFile") || isFleetHostBackedOff("VikingFile") {
+		return "", fmt.Errorf("vikingfile: skipped — host backed off until %s", hostTimedOutUntil("VikingFile").Format(time.RFC3339))
+	}
 	release, ok := acquireHostSem("VikingFile")
 	if !ok {
 		return "", fmt.Errorf("vikingfile: upload slot busy — host saturated, skipped this attempt (deadline exceeded)")
@@ -141,8 +144,9 @@ func (u *VikingFileUploader) UploadWithProgress(filePath string, progress Progre
 		startResp, err := u.getUploadURL(fi.Size())
 		if err != nil {
 			lastErr = fmt.Errorf("get upload url: %w", err)
-			// Rate-limit: keep lastErr so exhaustion reports the real cause;
-			// the top-of-loop backoff already waits (rate-limit aware).
+			if isHostTimedOut("VikingFile") || isFleetHostBackedOff("VikingFile") {
+				return "", lastErr
+			}
 			continue
 		}
 
@@ -157,8 +161,9 @@ func (u *VikingFileUploader) UploadWithProgress(filePath string, progress Progre
 		link, err := u.completeUpload(startResp.Key, startResp.UploadID, filepath.Base(filePath), etags)
 		if err != nil {
 			lastErr = fmt.Errorf("complete upload: %w", err)
-			// Rate-limit: keep lastErr so exhaustion reports the real cause;
-			// the top-of-loop backoff already waits (rate-limit aware).
+			if isHostTimedOut("VikingFile") || isFleetHostBackedOff("VikingFile") {
+				return "", lastErr
+			}
 			continue
 		}
 
@@ -177,40 +182,66 @@ func (u *VikingFileUploader) UploadWithProgress(filePath string, progress Progre
 func (u *VikingFileUploader) getUploadURL(size int64) (*vikingFileUploadURLResponse, error) {
 	form := url.Values{}
 	form.Set("size", strconv.FormatInt(size, 10))
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), vikingFileAPITimeout)
+		req, err := http.NewRequestWithContext(ctx, "POST", vikingFileAPIBase+"/get-upload-url", strings.NewReader(form.Encode()))
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", defaultUserAgent)
 
-	ctx, cancel := context.WithTimeout(context.Background(), vikingFileAPITimeout)
-	defer cancel()
+		resp, err := u.client.Do(req)
+		if err != nil {
+			cancel()
+			lastErr = fmt.Errorf("request upload url: %w", err)
+			if attempt < 3 {
+				time.Sleep(fileHostRetryWait(attempt, ""))
+				continue
+			}
+			disableHostFor("VikingFile", 30*time.Minute, "get-upload-url unreachable: "+firstLine(lastErr.Error()))
+			return nil, lastErr
+		}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", vikingFileAPIBase+"/get-upload-url", strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", defaultUserAgent)
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		resp.Body.Close()
+		cancel()
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("get-upload-url failed with status %d: %s", resp.StatusCode, snippet(bodyBytes))
+			if attempt < 3 {
+				time.Sleep(fileHostRetryWait(attempt, resp.Header.Get("Retry-After")))
+				continue
+			}
+			// Repeated 5xx from the API (observed live as Cloudflare HTML error
+			// pages on every job) means the host is unhealthy for the fleet, not
+			// just for this file. Park it fleet-wide so each processor job does
+			// not repeat the same failure and burn upload time.
+			disableHostFor("VikingFile", 30*time.Minute, fmt.Sprintf("get-upload-url HTTP %d after 3 attempts", resp.StatusCode))
+			return nil, lastErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("get-upload-url failed with status %d: %s", resp.StatusCode, snippet(bodyBytes))
+		}
 
-	resp, err := u.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("request upload url: %w", err)
+		var out vikingFileUploadURLResponse
+		if err := json.Unmarshal(bodyBytes, &out); err != nil {
+			return nil, fmt.Errorf("decode get-upload-url response: %w", err)
+		}
+		if out.Error != "" {
+			return nil, fmt.Errorf("get-upload-url rejected: %s", out.Error)
+		}
+		if out.UploadID == "" || out.Key == "" || out.PartSize <= 0 || len(out.URLs) == 0 {
+			return nil, fmt.Errorf("incomplete get-upload-url response: %s", snippet(bodyBytes))
+		}
+		return &out, nil
 	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("get-upload-url failed with status %d: %s", resp.StatusCode, snippet(bodyBytes))
+	if lastErr == nil {
+		lastErr = fmt.Errorf("get-upload-url failed")
 	}
-
-	var out vikingFileUploadURLResponse
-	if err := json.Unmarshal(bodyBytes, &out); err != nil {
-		return nil, fmt.Errorf("decode get-upload-url response: %w", err)
-	}
-	if out.Error != "" {
-		return nil, fmt.Errorf("get-upload-url rejected: %s", out.Error)
-	}
-	if out.UploadID == "" || out.Key == "" || out.PartSize <= 0 || len(out.URLs) == 0 {
-		return nil, fmt.Errorf("incomplete get-upload-url response: %s", snippet(bodyBytes))
-	}
-	return &out, nil
+	return nil, lastErr
 }
 
 func (u *VikingFileUploader) uploadParts(filePath string, total int64, startResp *vikingFileUploadURLResponse, progress ProgressFunc) ([]string, error) {
@@ -419,6 +450,7 @@ func (u *VikingFileUploader) completeUpload(key, uploadID, filename string, etag
 				time.Sleep(fileHostRetryWait(attempt, resp.Header.Get("Retry-After")))
 				continue
 			}
+			disableHostFor("VikingFile", 30*time.Minute, fmt.Sprintf("complete-upload HTTP %d after 3 attempts", resp.StatusCode))
 			return "", lastErr
 		}
 		if resp.StatusCode >= 400 {

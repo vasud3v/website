@@ -45,7 +45,7 @@ const browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 // (/dl/<token>). Hxfile and FreeDL were dropped 2026-12-16: their free
 // downloads are captcha-gated, so attempts only burn time; their copies remain
 // for manual browser recovery via the journal.
-var downloadMasterURLs = []string{"MewPocket", "Origrid", "Uploadg"}
+var downloadMasterURLs = []string{"MewPocket", "GoFileMaster", "AnonDrop", "Yukisbox", "Origrid", "Uploadg"}
 
 // downloadMasterOrder picks the host order for this job. Uploadg stays first
 // while its api is healthy — it is the permanent archive and by far the fastest
@@ -56,9 +56,9 @@ func downloadMasterOrder(links map[string]string) []string {
 	// While the Uploadg download-quota breaker is armed, try MewPocket first
 	// and fall back to GoFileMaster if both masters cannot serve it.
 	if _, armed := uploadgQuotaOutageActive(); armed {
-		return []string{"MewPocket", "GoFileMaster", "Origrid", "Uploadg"}
+		return []string{"MewPocket", "GoFileMaster", "AnonDrop", "Yukisbox", "Origrid", "Uploadg"}
 	}
-	return []string{"Uploadg", "MewPocket", "GoFileMaster", "Origrid"}
+	return []string{"Uploadg", "MewPocket", "GoFileMaster", "AnonDrop", "Yukisbox", "Origrid"}
 }
 
 // hasAnyHostLink reports whether any of the given hosts still has a master link.
@@ -98,6 +98,10 @@ func DownloadMaster(ctx context.Context, links map[string]string, dest, filename
 			err = downloadMewPocket(ctx, link, part, logf)
 		case "GoFileMaster":
 			err = downloadGoFileMaster(ctx, link, part, logf)
+		case "AnonDrop":
+			err = downloadAnonDrop(ctx, link, part, logf)
+		case "Yukisbox":
+			err = downloadYukisbox(ctx, link, part, logf)
 		case "Origrid":
 			err = downloadOrigrid(ctx, link, part, logf)
 		case "Uploadg":
@@ -724,9 +728,10 @@ func downloadUploadg(ctx context.Context, shareURL, filename, dest string, logf 
 	var lastErr error
 	quotaSeen := false
 	ownedSeen := false
+	coolingSkipped := 0
 	for i, tok := range order {
 		if uploadgTokenCooling(tok) {
-			quotaSeen = true
+			coolingSkipped++
 			continue
 		}
 		err := downloadUploadgWithToken(ctx, shareURL, filename, dest, tok, logf)
@@ -763,6 +768,18 @@ func downloadUploadg(ctx context.Context, shareURL, filename, dest string, logf 
 		}
 		return err
 	}
+	return uploadgDownloadOutcome(ownedSeen, quotaSeen, coolingSkipped, lastErr, filename)
+}
+
+// uploadgDownloadOutcome classifies the aggregate result of trying every
+// configured Uploadg token for one file.
+//
+// The distinction matters: if some tokens plainly said "not mine" while a
+// cooled token might own the file, only THIS job waits for that account's
+// quota — other Uploadg accounts remain usable for other recordings. The
+// global outage breaker is armed only when no token could serve the download
+// and none ruled itself out by ownership.
+func uploadgDownloadOutcome(ownedSeen, quotaSeen bool, coolingSkipped int, lastErr error, filename string) error {
 	if quotaSeen && !ownedSeen {
 		// Every account we could use is out of quota for today.
 		return errUploadgQuotaExhausted
@@ -770,8 +787,8 @@ func downloadUploadg(ctx context.Context, shareURL, filename, dest string, logf 
 	if lastErr != nil {
 		return lastErr
 	}
-	if quotaSeen {
-		return errUploadgQuotaExhausted
+	if ownedSeen && (quotaSeen || coolingSkipped > 0) {
+		return errUploadgOwnerQuotaDeferred
 	}
 	if ownedSeen {
 		return fmt.Errorf("uploadg file entry not found in any configured account for %q", filename)

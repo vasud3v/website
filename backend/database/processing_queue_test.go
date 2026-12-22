@@ -1,6 +1,7 @@
 package database
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -164,5 +165,69 @@ func TestInsertSettingIfAbsentUsesIgnoreDuplicates(t *testing.T) {
 	ok, err = c.InsertSettingIfAbsent("archive:gofile_account", map[string]string{"token": "t2"})
 	if err != nil || ok {
 		t.Fatalf("duplicate insert = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+// TestReadableMasterFilenamesFindsOlderPendingJobs pins the outage-mode fix:
+// pending rows with readable masters must be found even when newer journal rows
+// (already processed) fill the old global journal window.
+func TestReadableMasterFilenamesFindsOlderPendingJobs(t *testing.T) {
+	var journalPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/processing_queue"):
+			_, _ = w.Write([]byte(`[
+				{"filename":"newest-uploadg-only.mp4"},
+				{"filename":"old-readable.mp4"},
+				{"filename":"no-master.mp4"}
+			]`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/upload_journal"):
+			journalPath = r.URL.RequestURI()
+			_, _ = w.Write([]byte(`[{"filename":"old-readable.mp4"}]`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "test-key")
+	got, err := c.ReadableMasterFilenames(10)
+	if err != nil {
+		t.Fatalf("ReadableMasterFilenames: %v", err)
+	}
+	if len(got) != 1 || got[0] != "old-readable.mp4" {
+		t.Fatalf("ReadableMasterFilenames = %v, want [old-readable.mp4]", got)
+	}
+	for _, host := range []string{"MewPocket", "GoFileMaster", "AnonDrop", "Yukisbox"} {
+		if !strings.Contains(journalPath, host) {
+			t.Fatalf("readable journal query %q does not include %s", journalPath, host)
+		}
+	}
+}
+
+func TestDeferProcessingJobParksUntilMaintenance(t *testing.T) {
+	var method, path, body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		path = r.URL.RequestURI()
+		if r.Body != nil {
+			b, _ := io.ReadAll(r.Body)
+			body = string(b)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "test-key")
+	if err := c.DeferProcessingJob("job-1", "deferred: owner account quota cooling", 5); err != nil {
+		t.Fatalf("DeferProcessingJob: %v", err)
+	}
+	if method != http.MethodPatch || !strings.Contains(path, "id=eq.job-1") {
+		t.Fatalf("patch = %s %s, want PATCH id=eq.job-1", method, path)
+	}
+	for _, want := range []string{`"status":"failed"`, `"attempts":5`, `"claimed_by":""`, `owner account quota cooling`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("body %s missing %s", body, want)
+		}
 	}
 }
