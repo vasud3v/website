@@ -178,7 +178,7 @@ jobs:
         env:
           GOCACHE: ${{ github.workspace }}/backend/.gocache
         working-directory: backend
-        run: backend/.github/scripts/processor/build.ps1
+        run: ./.github/scripts/processor/build.ps1
 
       - name: 'Cache · save Go modules'
         if: steps.cache-gomod.outputs.cache-hit != 'true' && matrix.node == needs.prepare.outputs.leader
@@ -284,7 +284,7 @@ jobs:
           PROCESSOR_LOUDNORM: 'false'
           PROCESSOR_TRANSCODE_CONCURRENCY: '1'
         working-directory: backend
-        run: backend/.github/scripts/processor/run.ps1
+        run: ./.github/scripts/processor/run.ps1
 
       # ── summary ──────────────────────────────────────────────────────────
       - name: 'Summary · session report'
@@ -294,4 +294,4 @@ jobs:
           NODE_ID: ${{ matrix.node }}
           TRIGGERED_BY: ${{ inputs.triggered_by || 'manual' }}
         working-directory: backend
-        run: backend/.github/scripts/processor/summary.ps1
+        run: ./.github/scripts/processor/summary.ps1
