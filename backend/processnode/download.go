@@ -9,6 +9,7 @@
 package processnode
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -418,19 +419,41 @@ var (
 )
 
 type uploadgClient struct {
-	base   string
-	hash   string
-	token  string
-	csrf   string
-	client *http.Client
+	base      string
+	hash      string
+	token     string
+	csrf      string
+	ua        string
+	useHelper bool
+	ctx       context.Context
+	client    *http.Client
 }
 
 func (c *uploadgClient) do(method, rawPath string, body io.Reader, headers map[string]string) (*http.Response, []byte, error) {
-	req, err := http.NewRequest(method, rawPath, body)
+	var data []byte
+	if body != nil {
+		data, _ = io.ReadAll(body)
+	}
+	if c.useHelper {
+		resp, b, _, err := c.doViaCF(method, rawPath, data, headers)
+		if err != nil {
+			return nil, nil, err
+		}
+		return resp, b, nil
+	}
+	var bodyReader io.Reader
+	if body != nil {
+		bodyReader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, rawPath, bodyReader)
 	if err != nil {
 		return nil, nil, err
 	}
-	req.Header.Set("User-Agent", browserUA)
+	ua := c.ua
+	if ua == "" {
+		ua = browserUA
+	}
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Origin", "https://uploadg.com")
 	req.Header.Set("Referer", "https://uploadg.com/drive/s/"+c.hash)
 	if c.csrf != "" {
@@ -445,6 +468,16 @@ func (c *uploadgClient) do(method, rawPath string, body io.Reader, headers map[s
 	}
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
+	if uploadgIsCFChallenge(resp.StatusCode, resp.Header, b) {
+		hresp, hb, via, herr := c.doViaCF(method, rawPath, data, headers)
+		if herr != nil {
+			return nil, nil, fmt.Errorf("uploadg cloudflare fallback: %w", herr)
+		}
+		if via == "proxy" || via == "stealthy-proxy" {
+			c.useHelper = true
+		}
+		return hresp, hb, nil
+	}
 	return resp, b, nil
 }
 
@@ -664,6 +697,8 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 		base:  "https://uploadg.com/api/v1",
 		hash:  m[1],
 		token: token,
+		ua:    browserUA,
+		ctx:   ctx,
 		client: &http.Client{
 			Jar:     jar,
 			Timeout: 60 * time.Second,
@@ -824,6 +859,8 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 	total := int64(-1)
 	dlURLBase := fmt.Sprintf("%s/file-entries/download/%s?download_ticket=%s",
 		c.base, url.PathEscape(entryHash), url.QueryEscape(ticket.Ticket))
+	proxyURL := ""
+	proxyTried := false
 
 	for attempt := 0; attempt < 500; attempt++ {
 		if ctx.Err() != nil {
@@ -835,12 +872,17 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 		if err != nil {
 			return err
 		}
-		req.Header.Set("User-Agent", browserUA)
+		ua := c.ua
+		if ua == "" {
+			ua = browserUA
+		}
+		req.Header.Set("User-Agent", ua)
 		req.Header.Set("Authorization", "Bearer "+c.token)
 		req.Header.Set("Referer", "https://uploadg.com/drive/s/"+c.hash)
 		if written > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", written))
 		}
+		reqStart := time.Now()
 		resp2, err := dlClient.Do(req)
 		if err != nil {
 			return fmt.Errorf("uploadg download: %w", err)
@@ -849,7 +891,8 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 			resp2.Body.Close()
 			break
 		}
-		if resp2.StatusCode != 200 && resp2.StatusCode != 206 {
+		ctHTML := strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp2.Header.Get("Content-Type"))), "text/html")
+		if resp2.StatusCode != 200 && resp2.StatusCode != 206 || ctHTML {
 			b, _ := io.ReadAll(io.LimitReader(resp2.Body, 4096))
 			resp2.Body.Close()
 			// Daily download quota: fail fast with the quota sentinel so the
@@ -857,7 +900,31 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 			if resp2.StatusCode == http.StatusTooManyRequests && uploadgQuotaBody(b) {
 				return errUploadgQuotaExhausted
 			}
+			blocked := uploadgIsCFChallenge(resp2.StatusCode, resp2.Header, b) ||
+				resp2.StatusCode == http.StatusForbidden || resp2.StatusCode == http.StatusTooManyRequests ||
+				resp2.StatusCode == http.StatusServiceUnavailable || ctHTML
+			if blocked && !proxyTried {
+				proxy, perr := uploadgGetProxy(ctx, "https://uploadg.com/")
+				if perr == nil && proxy != "" {
+					if pu, uerr := url.Parse(proxy); uerr == nil {
+						dlClient.Transport = &http.Transport{
+							Proxy:       http.ProxyURL(pu),
+							DialContext: uploader.DohDialContext,
+						}
+						proxyURL, proxyTried = proxy, true
+						logf("processing: uploadg download blocked (HTTP %d) — retrying through a harvested proxy", resp2.StatusCode)
+						continue
+					}
+				}
+				logf("processing: uploadg download blocked (HTTP %d) and no proxy route is available", resp2.StatusCode)
+			}
+			if proxyURL != "" {
+				uploadgReportProxy(ctx, proxyURL, "https://uploadg.com/", false, 0)
+			}
 			return fmt.Errorf("uploadg download HTTP %d: %s", resp2.StatusCode, snippet(b))
+		}
+		if proxyURL != "" {
+			uploadgReportProxy(ctx, proxyURL, "https://uploadg.com/", true, int(time.Since(reqStart).Milliseconds()))
 		}
 		// Resolve the expected total from Content-Range (206) or Content-Length (200).
 		if resp2.StatusCode == 206 {

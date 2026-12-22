@@ -55,3 +55,4 @@ backend/logs/*.txt
 backend/_*
 frontend/build-spa.log
 frontend/tsc-*.txt
+**/.cache/

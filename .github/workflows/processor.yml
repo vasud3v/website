@@ -172,6 +172,18 @@ jobs:
           path: C:/ffmpeg-bin
           key: ffmpeg-win64-real-v2
 
+      # ── Uploadg Cloudflare / free-proxy fallback deps ────────────────────
+      - name: 'Cache · pip (Uploadg CF fallback)'
+        id: cache-pip
+        uses: actions/cache@v6
+        with:
+          path: C:/Users/runneradmin/AppData/Local/pip/cache
+          key: pip-${{ runner.os }}-${{ hashFiles('backend/requirements-uploadg.txt') }}
+
+      - name: 'Toolchain · Python (Uploadg CF fallback)'
+        shell: pwsh
+        run: backend/.github/scripts/processor/install-python.ps1
+
       # ── build ────────────────────────────────────────────────────────────
       - name: 'Build · processor binary'
         shell: pwsh
