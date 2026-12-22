@@ -274,6 +274,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
+          cache-dependency-path: backend/go.sum
 
       # RDP + Tailscale + FFmpeg + Go build + cloudflared all run concurrently
       # inside parallel-setup.ps1 (Start-Job per task), so wall-clock setup is
@@ -393,7 +394,7 @@ jobs:
       - name: Alert on Failure
         if: failure() && !cancelled()
         continue-on-error: true
-        shell: powershell
+        shell: pwsh
         run: |
           $hook = if ($env:DISCORD_WEBHOOK_URL) { $env:DISCORD_WEBHOOK_URL } else { $env:DISCORD_WEBHOOK }
           if ($hook) {
@@ -405,5 +406,5 @@ jobs:
               timestamp = [DateTime]::UtcNow.ToString("o")
             }
             $body = @{ embeds = @($embed) } | ConvertTo-Json -Depth 4
-            Invoke-RestMethod -Uri $hook -Method Post -ContentType 'application/json' -Body $body -ErrorAction SilentlyContinue
+            Invoke-RestMethod -Uri $hook -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ErrorAction SilentlyContinue
           }

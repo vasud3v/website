@@ -1,4 +1,4 @@
-$repoDir = "$env:REPO_DIR"
+﻿$repoDir = "$env:REPO_DIR"
 $rdpPassFile = "$env:TEMP\_rdppass"
 $tailscaleOk = "$env:TEMP\_ts_ok"
 $tailscaleIpFile = "$env:TEMP\_ts_ip"
@@ -94,7 +94,8 @@ $buildJob = Start-Job -Name build -ScriptBlock {
   # REPO_DIR even when the DVR binary is restored from the cache - the binary
   # cache restore only populates chaturbate-dvr.exe, and later steps (cookie
   # deps install, cookie grab) need the full repo present.
-  Copy-Item -Path "$env:GITHUB_WORKSPACE\*" -Destination $d -Recurse -Force -ErrorAction SilentlyContinue
+  $srcRoot = if (Test-Path "$env:GITHUB_WORKSPACE\backend\go.mod") { "$env:GITHUB_WORKSPACE\backend" } else { "$env:GITHUB_WORKSPACE" }
+  Copy-Item -Path "$srcRoot\*" -Destination $d -Recurse -Force -ErrorAction SilentlyContinue
   # ALWAYS build fresh from current source. Caching the DVR binary (workflow
   # actions/cache) let the fleet run stale builds, so assignment/recording fixes
   # never reached the nodes. We never trust a prebuilt or restored exe — rebuild
