@@ -213,6 +213,11 @@ jobs:
       # (images). Files are grouped automatically after every upload.
       MEWPOCKET_ALBUM_VIDEO: ${{ secrets.MEWPOCKET_ALBUM_VIDEO || 'wtle11' }}
       MEWPOCKET_ALBUM_IMAGE: ${{ secrets.MEWPOCKET_ALBUM_IMAGE || 'hn57i2' }}
+      # GoFile transfer-tier accounts: comma-separated existing GoFile API
+      # tokens. Uploads rotate across them; the processor tries each because a
+      # direct GoFile CDN link is only readable by the account that owns it.
+      GOFILE_ACCOUNT_TOKENS: ${{ secrets.GOFILE_ACCOUNT_TOKENS }}
+      GOFILE_ACCOUNT_TOKEN: ${{ secrets.GOFILE_ACCOUNT_TOKEN }}
 
     steps:
       - uses: actions/checkout@v5

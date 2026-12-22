@@ -88,11 +88,20 @@ func (u *GoFileMasterUploader) Configured() bool {
 	return strings.TrimSpace(os.Getenv("GOFILE_MASTER_DISABLED")) != "1"
 }
 
-// AccountToken returns the guest account token used for uploads, creating one
-// on first use. GOFILE_ACCOUNT_TOKEN pins an existing account instead.
+// AccountToken returns the GoFile account token used for an upload. When
+// GOFILE_ACCOUNT_TOKENS/GOFILE_ACCOUNT_TOKEN are configured, uploads rotate
+// across those existing accounts; otherwise it falls back to the shared guest
+// account (creating one on first use).
 func (u *GoFileMasterUploader) AccountToken() (string, error) {
-	if t := strings.TrimSpace(os.Getenv("GOFILE_ACCOUNT_TOKEN")); t != "" {
-		return t, nil
+	if toks := GoFileTokens(); len(toks) > 0 {
+		chosen := nextGoFileToken()
+		if chosen == "" {
+			chosen = toks[0]
+		}
+		u.mu.Lock()
+		u.token = chosen
+		u.mu.Unlock()
+		return chosen, nil
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()

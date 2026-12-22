@@ -1350,13 +1350,23 @@ func cleanupGoFileMaster(job *database.ProcessingJob, localPath string, logf, wa
 		}
 	}
 	id := goFileContentID(gfLink)
-	acct := server.LoadGoFileAccount()
-	if id == "" || acct == "" {
-		warnf("processing: %s — GoFile copy not deleted (id=%q, account=%v)", job.Filename, id, acct != "")
+	accts := uploader.GoFileDownloadTokens()
+	if id == "" || len(accts) == 0 {
+		warnf("processing: %s — GoFile copy not deleted (id=%q, accounts=%d)", job.Filename, id, len(accts))
 		return
 	}
-	if derr := uploader.NewGoFileMasterUploader().DeleteContent(id, acct); derr != nil {
-		warnf("processing: could not delete %s from GoFile: %v", job.Filename, derr)
+	up := uploader.NewGoFileMasterUploader()
+	var delErr error
+	for _, acct := range accts {
+		if derr := up.DeleteContent(id, acct); derr == nil {
+			delErr = nil
+			break
+		} else {
+			delErr = derr
+		}
+	}
+	if delErr != nil {
+		warnf("processing: could not delete %s from GoFile (tried %d account(s)): %v", job.Filename, len(accts), delErr)
 		return
 	}
 	if jerr := server.SaveJournalEntry(job.FileHash, job.Filename, uploader.GoFileMasterHost, "deleted", "", 0, "removed after fan-out"); jerr != nil {

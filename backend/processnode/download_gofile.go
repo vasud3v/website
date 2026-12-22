@@ -7,10 +7,15 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/teacat/chaturbate-dvr/server"
 	"github.com/teacat/chaturbate-dvr/uploader"
+)
+
+var (
+	goFileLastGoodMu  sync.Mutex
+	goFileLastGoodTok string
 )
 
 // downloadGoFileMaster pulls a master from the GoFile transfer tier.
@@ -38,9 +43,10 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 
 	// The CDN link is account-scoped: GoFile answers the HTML landing page
 	// unless the request carries the token of the account that uploaded the
-	// file. Resolve it once from the fleet-wide setting and reuse it on every
-	// retry (re-reading the DB inside the loop was both slower and racy).
-	acct := goFileAccountForDownload()
+	// file. Try all configured accounts (env tokens first, then the legacy
+	// shared guest token) until one owns the file.
+	tokens := orderedGoFileDownloadTokens()
+	tokenIdx := 0
 	contentID := goFileContentID(shareURL)
 	currentURL := shareURL
 	refreshed := false
@@ -62,18 +68,37 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 		},
 	}
 
-	const maxAttempts = 5
+	maxAttempts := 5 + len(tokens)
 	var lastErr error
+	rotated := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if attempt > 0 {
+		if attempt > 0 && !rotated {
+			backoff := attempt
+			if backoff > 4 {
+				backoff = 4
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(time.Duration(1<<uint(attempt)) * time.Second):
+			case <-time.After(time.Duration(1<<uint(backoff-1)) * time.Second):
 			}
+		}
+		rotated = false
+		acct := tokens[tokenIdx]
+
+		rotateAccount := func(reason string) bool {
+			if tokenIdx+1 >= len(tokens) {
+				return false
+			}
+			tokenIdx++
+			rotated = true
+			if logf != nil {
+				logf("processing: gofile account #%d cannot read the link (%s) — trying account #%d of %d", tokenIdx, reason, tokenIdx+1, len(tokens))
+			}
+			return true
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, currentURL, nil)
@@ -100,6 +125,7 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 			if cr := resp.Header.Get("Content-Range"); cr != "" {
 				if _, total, ok := parseContentRangeTotal(cr); ok && total == written {
 					resp.Body.Close()
+					markGoFileLastGood(acct)
 					return nil
 				}
 			}
@@ -128,6 +154,18 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 				}
 				return fmt.Errorf("gofile download HTTP %d (link dead): %s", resp.StatusCode, msg)
 			}
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				if fresh, ok := refreshGoFileLink(currentURL, contentID, acct, refreshed, logf); ok {
+					currentURL, refreshed = fresh, true
+					lastErr = fmt.Errorf("gofile download HTTP %d (refreshed link): %s", resp.StatusCode, msg)
+					continue
+				}
+				if rotateAccount(fmt.Sprintf("HTTP %d", resp.StatusCode)) {
+					lastErr = fmt.Errorf("gofile download HTTP %d: %s", resp.StatusCode, msg)
+					continue
+				}
+				return fmt.Errorf("gofile download HTTP %d: %s", resp.StatusCode, msg)
+			}
 			if resp.StatusCode == http.StatusTooManyRequests {
 				lastErr = fmt.Errorf("gofile download HTTP 429: %s", msg)
 				continue
@@ -148,6 +186,10 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 				}
 				written = 0
 				lastErr = fmt.Errorf("gofile returned the HTML landing page — retrying with the freshly resolved link")
+				continue
+			}
+			if rotateAccount("HTML landing page") {
+				lastErr = fmt.Errorf("gofile returned the HTML landing page with account #%d", tokenIdx)
 				continue
 			}
 			if acct == "" {
@@ -198,6 +240,7 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 			lastErr = fmt.Errorf("gofile download truncated: %d of %d bytes", written, total)
 			continue
 		}
+		markGoFileLastGood(acct)
 		return nil
 	}
 	if lastErr == nil {
@@ -229,8 +272,43 @@ func refreshGoFileLink(currentURL, contentID, acct string, alreadyRefreshed bool
 	return fresh, true
 }
 
-// goFileAccountForDownload returns the fleet-wide GoFile guest account token
-// (published by the recording node when it creates the account) or "".
-func goFileAccountForDownload() string {
-	return server.LoadGoFileAccount()
+// orderedGoFileDownloadTokens returns the configured GoFile accounts with the
+// last account that successfully served a master first (sticky order, like the
+// Uploadg downloader). If nothing is configured it returns one empty token so
+// the request still runs and surfaces the missing-token error.
+func orderedGoFileDownloadTokens() []string {
+	toks := uploader.GoFileDownloadTokens()
+	if len(toks) == 0 {
+		return []string{""}
+	}
+	goFileLastGoodMu.Lock()
+	last := goFileLastGoodTok
+	goFileLastGoodMu.Unlock()
+	if last == "" {
+		return toks
+	}
+	out := make([]string, 0, len(toks))
+	for _, t := range toks {
+		if t == last {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return toks
+	}
+	for _, t := range toks {
+		if t != last {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func markGoFileLastGood(token string) {
+	if strings.TrimSpace(token) == "" {
+		return
+	}
+	goFileLastGoodMu.Lock()
+	goFileLastGoodTok = token
+	goFileLastGoodMu.Unlock()
 }
