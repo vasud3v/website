@@ -33,6 +33,10 @@ var (
 const (
 	imgboxBreakerThreshold = 3
 	imgboxBreakerCooldown  = 15 * time.Minute
+	// A dead host (token endpoint HTTP 500 — Imgbox has been down for weeks)
+	// trips the breaker on the first failure and holds it far longer, so every
+	// node stops re-probing a known-down service every 15 minutes.
+	imgboxDeadCooldown = 2 * time.Hour
 )
 
 // imgboxBreakerOpen reports whether uploads should be skipped right now.
@@ -56,6 +60,16 @@ func imgboxRecordResult(ok bool) {
 		imgboxOpenUntil = time.Now().Add(imgboxBreakerCooldown)
 		imgboxFailures = 0
 	}
+}
+
+// imgboxRecordDead trips the breaker immediately for a confirmed-dead host
+// (HTTP 500 / connection-refused class) and keeps it open for the longer
+// dead-host cooldown. One probe per node per 2h instead of three per 15m.
+func imgboxRecordDead() {
+	imgboxMu.Lock()
+	defer imgboxMu.Unlock()
+	imgboxFailures = 0
+	imgboxOpenUntil = time.Now().Add(imgboxDeadCooldown)
 }
 
 // ImgboxUploader handles uploading images to imgbox.com.
@@ -142,7 +156,11 @@ func (u *ImgboxUploader) Upload(filePath string) (string, error) {
 		// (Imgbox's token endpoint has returned 500 for weeks) just burns the
 		// retry budget before the fallback chain moves on.
 		if isFailFastError(err) || isHostDead(err) {
-			imgboxRecordResult(false)
+			if isHostDead(err) {
+				imgboxRecordDead()
+			} else {
+				imgboxRecordResult(false)
+			}
 			return "", err
 		}
 	}

@@ -29,6 +29,16 @@ const (
 	StatusOffline = "offline"
 )
 
+// oneLineErr collapses a multi-line retry error into a single log line so one
+// failed segment download doesn't spam several "#1/#2/#3" lines into the log
+// ring buffer (which only holds the last 5000 lines).
+func oneLineErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(err.Error()), " ")
+}
+
 // edgeRegionRegexp extracts edge region from URL like "edge14-sin.live.mmcdn.com"
 var edgeRegionRegexp = regexp.MustCompile(`edge\d+-([a-z]+)`)
 
@@ -1237,6 +1247,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 						retry.Attempts(3),
 						retry.Delay(600*time.Millisecond),
 						retry.DelayType(retry.FixedDelay),
+						retry.RetryIf(func(err error) bool { return !errors.Is(err, internal.ErrNotFound) }),
 					)
 					if err == nil {
 						if !videoBaseSet {
@@ -1248,6 +1259,8 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 						segBytes = shiftSegmentTfdt(segBytes, 1, videoTimeBase)
 						chunk = append(chunk, segBytes...)
 						chunkDuration = vseg.duration
+					} else if !errors.Is(err, internal.ErrNotFound) {
+						fmt.Printf("[WARN] video seg download failed: %s\n", oneLineErr(err))
 					}
 				}
 				if i < len(newAudioSegs) {
@@ -1259,9 +1272,15 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 						retry.Attempts(3),
 						retry.Delay(600*time.Millisecond),
 						retry.DelayType(retry.FixedDelay),
+						retry.RetryIf(func(err error) bool { return !errors.Is(err, internal.ErrNotFound) }),
 					)
 					if err != nil {
-						fmt.Printf("[WARN] audio seg download failed: %v\n", err)
+						// 404 = segment already evicted from the CDN window; retrying
+						// is pointless and the video chunk is still written (same
+						// policy as the video-only loop's silent 404 skip).
+						if !errors.Is(err, internal.ErrNotFound) {
+							fmt.Printf("[WARN] audio seg download failed: %s\n", oneLineErr(err))
+						}
 					} else {
 						if !audioBaseSet {
 							if t, ok := extractMoofFirstTfdt(segBytes); ok {
@@ -1305,9 +1324,12 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 				retry.Attempts(3),
 				retry.Delay(600*time.Millisecond),
 				retry.DelayType(retry.FixedDelay),
+				retry.RetryIf(func(err error) bool { return !errors.Is(err, internal.ErrNotFound) }),
 			)
 			if err != nil {
-				fmt.Printf("[WARN] video seg download failed: %v\n", err)
+				if !errors.Is(err, internal.ErrNotFound) {
+					fmt.Printf("[WARN] video seg download failed: %s\n", oneLineErr(err))
+				}
 				continue
 			}
 
@@ -1338,9 +1360,12 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 				retry.Attempts(3),
 				retry.Delay(600*time.Millisecond),
 				retry.DelayType(retry.FixedDelay),
+				retry.RetryIf(func(err error) bool { return !errors.Is(err, internal.ErrNotFound) }),
 			)
 			if err != nil {
-				fmt.Printf("[WARN] audio seg download failed: %v\n", err)
+				if !errors.Is(err, internal.ErrNotFound) {
+					fmt.Printf("[WARN] audio seg download failed: %s\n", oneLineErr(err))
+				}
 				continue
 			}
 

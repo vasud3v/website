@@ -160,14 +160,17 @@ func (c *Coordinator) runControllerCycle() {
 	deadlineMigrateSet := map[string]bool{} // nodes whose session deadline is near/past
 	var active, heldNodes, reclaim, deadlineMigrate []database.Node
 	var processorIDs []string
+	var processorNodes []database.Node
 	offlineCount := 0
 	for _, n := range nodes {
 		// The dedicated processing node (role='processor', e.g. node-6) never
 		// records: it must not count as a recorder for assignment, cold-start
-		// or reclamation — skip it entirely, but track its ID so housekeeping
-		// can free any channels ever stranded on it.
+		// or reclamation — skip it entirely, but track it so housekeeping
+		// can free any channels ever stranded on it and retire dead processor
+		// rows (old processor sessions otherwise stay status=draining forever).
 		if n.Role == "processor" || strings.EqualFold(n.SoftwareVersion, "processor") {
 			processorIDs = append(processorIDs, n.NodeID)
+			processorNodes = append(processorNodes, n)
 			continue
 		}
 		// A recording remains pinned while its owner is online or draining and
@@ -340,6 +343,34 @@ func (c *Coordinator) runControllerCycle() {
 						all[i].Status = "claimed"
 					}
 				}
+			}
+		}
+	}
+
+	// Processor rows skip the recorder reaper above, so an old processor
+	// session (crashed or rotated) stays status=draining with a frozen
+	// heartbeat forever instead of aging out like a recorder row. Apply the
+	// same offline/prune policy to them once their heartbeat is stale.
+	for _, pn := range processorNodes {
+		hb, perr := time.Parse(time.RFC3339Nano, pn.LastHeartbeat)
+		if perr != nil {
+			continue
+		}
+		off := now.Sub(hb)
+		if off < nodeReclaimGrace {
+			continue
+		}
+		if off >= nodePruneAge {
+			if err := c.Client.DeleteNode(pn.NodeID); err != nil {
+				log.Printf("[controller] prune retired processor %s error: %v", pn.NodeID, err)
+			} else {
+				log.Printf("[controller] pruned retired processor %s (no heartbeat for %s)", pn.NodeID, off.Round(time.Minute))
+			}
+			continue
+		}
+		if pn.Status != "offline" || pn.CurrentLoad != 0 || pn.WebURL != "" {
+			if err := c.Client.MarkNodeOffline(pn.NodeID); err != nil {
+				log.Printf("[controller] mark processor %s offline error: %v", pn.NodeID, err)
 			}
 		}
 	}

@@ -239,6 +239,15 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 		return nil, fmt.Errorf("unauthorized: %w", ErrPrivateStream)
 	}
 
+	// Cloudflare's edge returns HTTP 424 "w3: cache_closed" when a media edge
+	// drops its cached session — effectively the same event as an expired
+	// HLS session token. Classify it as ErrMediaForbidden so the watch loop
+	// refreshes the URL and keeps recording in the same file instead of
+	// failing the playlist poll loop and dropping the session.
+	if resp.StatusCode == http.StatusFailedDependency && h.isMedia {
+		return nil, fmt.Errorf("http 424: %w", ErrMediaForbidden)
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		snippet := string(b)
 		if len(snippet) > 200 {
@@ -349,6 +358,12 @@ func (h *Req) GetBytesWithTimeout(ctx context.Context, url string, timeout time.
 			return nil, ErrRoomPasswordRequired
 		}
 		return nil, fmt.Errorf("unauthorized: %w", ErrPrivateStream)
+	}
+
+	// See GetBytes: Cloudflare 424 cache_closed on media endpoints behaves
+	// like an expired HLS session, so let callers refresh the URL.
+	if resp.StatusCode == http.StatusFailedDependency && h.isMedia {
+		return nil, fmt.Errorf("http 424: %w", ErrMediaForbidden)
 	}
 
 	if resp.StatusCode != http.StatusOK {

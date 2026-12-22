@@ -217,3 +217,39 @@ func TestControllerCycleMarksDeadNodeOfflineAndPrunesRetired(t *testing.T) {
 		t.Fatalf("expected retired node (> 24h) to be pruned via DELETE /nodes; reqs=%+v", fake.reqs)
 	}
 }
+
+// TestControllerCycleRetiresStaleProcessorNodes: processor rows skip the
+// recorder reaper, so old processor sessions stayed status=draining forever.
+// A fresh draining processor must be left alone; a stale one is marked
+// offline after the grace window; one past nodePruneAge is deleted.
+func TestControllerCycleRetiresStaleProcessorNodes(t *testing.T) {
+	now := time.Now().UTC()
+	freshHB := now.Add(-20 * time.Second).Format(time.RFC3339Nano)
+	staleHB := now.Add(-6 * time.Hour).Format(time.RFC3339Nano)
+	retiredHB := now.Add(-48 * time.Hour).Format(time.RFC3339Nano)
+
+	fake := &fakeCtrlDB{
+		nodes: []database.Node{
+			{NodeID: "node-1", Status: "online", LastHeartbeat: freshHB},
+			{NodeID: "node-6a", Status: "draining", Role: "processor", SoftwareVersion: "processor", LastHeartbeat: freshHB},
+			{NodeID: "node-6c", Status: "draining", Role: "processor", SoftwareVersion: "processor", LastHeartbeat: staleHB},
+			{NodeID: "node-6d", Status: "draining", Role: "processor", SoftwareVersion: "processor", LastHeartbeat: retiredHB},
+		},
+	}
+	client := newFakeCtrlClient(t, fake)
+	coord := &Coordinator{NodeID: "node-1", Client: client}
+	coord.runControllerCycle()
+
+	if fake.saw("PATCH", "/nodes?node_id=eq.node-6a") || fake.saw("DELETE", "/nodes?node_id=eq.node-6a") {
+		t.Fatalf("fresh draining processor must be left alone; reqs=%+v", fake.reqs)
+	}
+	if !fake.saw("PATCH", "/nodes?node_id=eq.node-6c") {
+		t.Fatalf("stale draining processor must be marked offline; reqs=%+v", fake.reqs)
+	}
+	if fake.saw("DELETE", "/nodes?node_id=eq.node-6c") {
+		t.Fatalf("stale processor (< 24h) must not be pruned yet; reqs=%+v", fake.reqs)
+	}
+	if !fake.saw("DELETE", "/nodes?node_id=eq.node-6d") {
+		t.Fatalf("retired processor (> 24h) must be pruned; reqs=%+v", fake.reqs)
+	}
+}

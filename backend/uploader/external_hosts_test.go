@@ -85,3 +85,21 @@ func TestImgPileThrottleSpacing(t *testing.T) {
 		t.Fatalf("markImgPileRateLimited must arm the cooldown window")
 	}
 }
+
+// TestImgboxDeadHostBreaker: a confirmed-dead host (HTTP 500) opens the breaker
+// on the FIRST failure and holds it for the long dead-host cooldown, instead of
+// re-probing the down service every 15 minutes on every node.
+func TestImgboxDeadHostBreaker(t *testing.T) {
+	prevOpenUntil, prevFailures := imgboxOpenUntil, imgboxFailures
+	t.Cleanup(func() { imgboxOpenUntil, imgboxFailures = prevOpenUntil, prevFailures })
+	imgboxOpenUntil, imgboxFailures = time.Time{}, 0
+
+	before := time.Now()
+	imgboxRecordDead()
+	if !imgboxBreakerOpen() {
+		t.Fatalf("breaker must open immediately after a dead-host failure")
+	}
+	if imgboxOpenUntil.Sub(before) < imgboxDeadCooldown-5*time.Second {
+		t.Fatalf("dead-host cooldown too short: open until %v (want ~%v)", imgboxOpenUntil, imgboxDeadCooldown)
+	}
+}

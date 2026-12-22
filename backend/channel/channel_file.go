@@ -638,6 +638,20 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 	}
 	if finalPath == filename {
 		if err := removeWithRetry(filename); err != nil && !os.IsNotExist(err) {
+			// The original is still locked after the full retry window (e.g. an
+			// AV/indexer scan of a large file). Never discard the good finalized
+			// output: promote it to a sibling name with the same parseable
+			// username/timestamp stem and let the caller retry removing the
+			// original (processPendingFile does; a deferred sweeper finishes the
+			// job if the handle outlives that too).
+			stem := strings.TrimSuffix(finalPath, filepath.Ext(finalPath))
+			alt := uniqueDestPath(stem + ".finalized" + filepath.Ext(finalPath))
+			if rerr := os.Rename(tempOutput, alt); rerr == nil {
+				ch.Warn("finalize %s: original still locked (%v) — kept finalized output as %s",
+					filepath.Base(filename), err, filepath.Base(alt))
+				spawnDeferredRemove(filename)
+				return alt, nil
+			}
 			_ = os.Remove(tempOutput)
 			return "", fmt.Errorf("remove original before replace: %w", err)
 		}
@@ -660,11 +674,18 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 // was fine). The retry loop keeps the recording; only a persistent lock
 // (still far beyond any AV scan) fails the finalize.
 func removeWithRetry(path string) error {
-	const attempts = 5
+	const attempts = 6
 	var err error
+	backoff := 2 * time.Second
 	for i := 0; i < attempts; i++ {
 		if i > 0 {
-			time.Sleep(time.Duration(i) * 2 * time.Second) // 2s, 4s, 6s, 8s
+			time.Sleep(backoff) // 2s, 4s, 8s, 16s, 30s → 60s total
+			if backoff < 30*time.Second {
+				backoff *= 2
+				if backoff > 30*time.Second {
+					backoff = 30 * time.Second
+				}
+			}
 		}
 		err = os.Remove(path)
 		if err == nil || os.IsNotExist(err) {
@@ -675,6 +696,22 @@ func removeWithRetry(path string) error {
 		}
 	}
 	return err
+}
+
+// spawnDeferredRemove keeps trying to delete a finalized-away original in the
+// background for ~10 more minutes, so a long AV/indexer scan no longer leaves
+// a duplicate raw file in videos/ (which the orphan list would otherwise offer
+// for upload) once the foreground finalize fallback has moved on.
+func spawnDeferredRemove(path string) {
+	go func() {
+		for i := 0; i < 20; i++ {
+			time.Sleep(30 * time.Second)
+			if err := os.Remove(path); err == nil || os.IsNotExist(err) {
+				return
+			}
+		}
+		log.Printf("[finalize] deferred remove gave up: %s still locked", filepath.Base(path))
+	}()
 }
 
 // isWindowsTransientLock reports whether err is a sharing violation (another

@@ -85,3 +85,35 @@ func TestMedia403CloudflareChallengeStillBlocked(t *testing.T) {
 		t.Errorf("err = %v, want ErrCloudflareBlocked", err)
 	}
 }
+
+// TestMedia424CacheClosedIsSessionExpiry guards the Cloudflare edge's
+// "w3: cache_closed" 424 on media (playlist/segment) requests: it must map to
+// ErrMediaForbidden so the watch loop refreshes the HLS URL and keeps
+// recording in the same file instead of failing the playlist poll loop.
+// The same status on the site API stays a generic error.
+func TestMedia424CacheClosedIsSessionExpiry(t *testing.T) {
+	old := server.Config
+	server.Config = &entity.Config{Domain: "https://www.cb.xxx/"}
+	defer func() { server.Config = old }()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusFailedDependency)
+		w.Write([]byte("w3: cache_closed"))
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+
+	_, err := NewMediaReq().Get(ctx, srv.URL)
+	if err == nil || !errors.Is(err, ErrMediaForbidden) {
+		t.Fatalf("media Get on 424: err = %v, want ErrMediaForbidden", err)
+	}
+	_, err = NewMediaReq().GetBytesWithTimeout(ctx, srv.URL, 30*time.Second)
+	if err == nil || !errors.Is(err, ErrMediaForbidden) {
+		t.Fatalf("media GetBytesWithTimeout on 424: err = %v, want ErrMediaForbidden", err)
+	}
+	_, err = NewReq().Get(ctx, srv.URL)
+	if err == nil || errors.Is(err, ErrMediaForbidden) {
+		t.Fatalf("site API 424 must NOT be classified as media-forbidden, got %v", err)
+	}
+}

@@ -145,6 +145,17 @@ func (ch *Channel) Monitor(runID uint64) {
 			} else if errors.Is(err, internal.ErrCircuitBreakerOpen) {
 				ch.Info("%s: upstream circuit breaker open (cooldown ~%v), will retry once it cools down",
 					ch.Config.Username, internal.CircuitBreakerCooldown())
+			} else if errors.Is(err, internal.ErrMediaForbidden) {
+				// A CDN 403 on the master/media playlist is the normal expired
+				// HLS session (or a stream that just stopped) — not an internal
+				// error. Keep the same fast-retry/backoff accounting as other
+				// transients, but log it as info/warn instead of ERROR.
+				consecutiveTransient++
+				if consecutiveTransient >= maxConsecutiveTransients {
+					ch.Warn("on retry: stream media forbidden (session expired): %d consecutive transient failures — backing off to full interval", consecutiveTransient)
+				} else {
+					ch.Info("on retry: stream media forbidden (session expired) — retrying in 10s")
+				}
 			} else {
 				consecutiveTransient++
 				if consecutiveTransient >= maxConsecutiveTransients {
