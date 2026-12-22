@@ -196,3 +196,27 @@ func TestHostBackoffTableMissingClassifier(t *testing.T) {
 		})
 	}
 }
+
+// TestDeleteHostBackoffRemovesOnlyThatHost pins the request shape used when a
+// credential is rotated (or the operator clicks Clear on the admin page): a
+// DELETE scoped to exactly one host row, never the whole table.
+func TestDeleteHostBackoffRemovesOnlyThatHost(t *testing.T) {
+	fake := &fakeHostBackoffDB{}
+	c := newHostBackoffTestClient(t, fake)
+
+	if err := c.DeleteHostBackoff("Catbox"); err != nil {
+		t.Fatalf("DeleteHostBackoff: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.reqs) != 1 {
+		t.Fatalf("got %d requests, want 1: %+v", len(fake.reqs), fake.reqs)
+	}
+	rec := fake.reqs[0]
+	if rec.method != "DELETE" {
+		t.Errorf("method = %s, want DELETE", rec.method)
+	}
+	if !strings.Contains(rec.path, "/upload_host_backoffs?host=eq.Catbox") {
+		t.Errorf("path = %s, want host=eq.Catbox filter", rec.path)
+	}
+}

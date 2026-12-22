@@ -31,6 +31,13 @@ const (
 	imgPileCooldownInterval = 90 * time.Second
 )
 
+// clearImgPileBackoff resets the ImgPile 429 cooldown (ClearHostBackoff hook).
+func clearImgPileBackoff() {
+	imgPileMu.Lock()
+	imgPileBackoff = time.Time{}
+	imgPileMu.Unlock()
+}
+
 // markImgPileRateLimited extends the cooldown window after a 429.
 func markImgPileRateLimited() {
 	imgPileMu.Lock()

@@ -62,6 +62,15 @@ func imgboxRecordResult(ok bool) {
 	}
 }
 
+// imgboxResetBreaker closes the breaker and clears the failure streak (used by
+// ClearHostBackoff when credentials are rotated).
+func imgboxResetBreaker() {
+	imgboxMu.Lock()
+	defer imgboxMu.Unlock()
+	imgboxFailures = 0
+	imgboxOpenUntil = time.Time{}
+}
+
 // imgboxRecordDead trips the breaker immediately for a confirmed-dead host
 // (HTTP 500 / connection-refused class) and keeps it open for the longer
 // dead-host cooldown. One probe per node per 2h instead of three per 15m.

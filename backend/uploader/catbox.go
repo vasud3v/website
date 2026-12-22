@@ -24,6 +24,12 @@ import (
 // from both residential and proxy egress, with and without a userhash —
 // the service starts rejecting an uploader/IP class globally). Without this
 // every thumbnail asset spent ~10s in retries and logged 3 failures.
+// catboxRejectCooldown is the short skip window after a sustained 412 burst.
+// 412 from Catbox is usually a transient abuse/rate rejection (observed bursts
+// that clear within minutes), so a long fleet-wide bench is wrong: it made a
+// freshly rotated userhash look ignored for up to an hour.
+const catboxRejectCooldown = 5 * time.Minute
+
 var (
 	catboxRejectMu    sync.Mutex
 	catboxRejectUntil time.Time
@@ -37,7 +43,15 @@ func catboxRecentlyRejected() bool {
 
 func catboxMarkRejected() {
 	catboxRejectMu.Lock()
-	catboxRejectUntil = time.Now().Add(60 * time.Minute)
+	catboxRejectUntil = time.Now().Add(catboxRejectCooldown)
+	catboxRejectMu.Unlock()
+}
+
+// clearCatboxRejected lifts the process-wide 412 reject window (called when a
+// new Catbox userhash / proxy URL is saved from the admin page).
+func clearCatboxRejected() {
+	catboxRejectMu.Lock()
+	catboxRejectUntil = time.Time{}
 	catboxRejectMu.Unlock()
 }
 
@@ -96,9 +110,14 @@ func (u *CatboxUploader) Upload(filePath string) (string, error) {
 
 	var lastErr error
 
-	for attempt := 0; attempt < 3; attempt++ {
+	// 4 attempts (2s/4s/8s backoff): Catbox's 412 abuse rejection is often a
+	// per-request/edge roll — observed single requests passing while neighbors
+	// 412 — so a couple of extra retries convert most bursts into a success
+	// instead of a fleet-wide Catbox skip.
+	const catboxAttempts = 4
+	for attempt := 0; attempt < catboxAttempts; attempt++ {
 		if attempt > 0 {
-			backoff := time.Duration(1<<uint(attempt)) * time.Second // 2s, 4s
+			backoff := time.Duration(1<<uint(attempt)) * time.Second // 2s, 4s, 8s
 			time.Sleep(backoff)
 		}
 
@@ -109,13 +128,13 @@ func (u *CatboxUploader) Upload(filePath string) (string, error) {
 
 		lastErr = err
 
-		// If proxy was used and failed (e.g. Cloudflare Worker IP blocked with
-		// HTTP 412 "Invalid uploader" or 5xx), fall back to direct catbox.moe on subsequent attempts.
-		if u.proxyURL != "" && (strings.Contains(err.Error(), "status 412") || strings.Contains(err.Error(), "status 5")) {
+		// Only a proxy-worker 5xx means the WORKER may be broken — try direct
+		// catbox.moe next. On Catbox's own 412 rejection keeping the proxy and
+		// userhash is essential: dropping the proxy sends the retry from the
+		// runner's datacenter IP (exactly what Catbox blocks) and dropping the
+		// userhash turns a valid account upload into a rejected anonymous one.
+		if u.proxyURL != "" && strings.Contains(err.Error(), "status 5") {
 			u.proxyURL = ""
-		} else if u.userHash != "" && strings.Contains(err.Error(), "status 412") {
-			// If direct catbox also rejected with 412, fall back to anonymous upload.
-			u.userHash = ""
 		}
 
 		// Only retry on transient errors: network/IO failures or server errors.
@@ -131,16 +150,13 @@ func (u *CatboxUploader) Upload(filePath string) (string, error) {
 
 	if lastErr != nil && strings.Contains(lastErr.Error(), "Invalid uploader") {
 		catboxMarkRejected()
-		// Publish the rejection to the fleet as well. Catbox's 412 is not
-		// per-node: the service rejects the uploader (userhash / egress IP
-		// class) globally, so without a published backoff all 18 nodes
-		// rediscover it once per session and every thumbnail asset pays the
-		// request before falling through to Pixhost.
+		// Short fleet-wide cooldown only (5 min): the 412 burst clears fast, and
+		// a long bench made a rotated userhash look broken until it expired.
 		if !isFleetHostBackedOff("Catbox") {
-			disableHostFor("Catbox", 60*time.Minute, "HTTP 412 Invalid uploader")
+			disableHostFor("Catbox", catboxRejectCooldown, "HTTP 412 Invalid uploader")
 		}
 	}
-	return "", fmt.Errorf("catbox: all 3 attempts failed, last: %w", lastErr)
+	return "", fmt.Errorf("catbox: all %d attempts failed, last: %w", catboxAttempts, lastErr)
 }
 
 // uploadOnce performs a single upload attempt without retry logic.

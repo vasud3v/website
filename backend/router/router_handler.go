@@ -927,6 +927,29 @@ func ProbeUploadKeys(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "hosts": views, "total": total})
 }
 
+// HostBackoffClearRequest is the body for clearing one host's fleet-wide
+// upload backoff.
+type HostBackoffClearRequest struct {
+	Host string `json:"host" form:"host"`
+}
+
+// ClearHostBackoffAPI lifts a host's fleet-wide upload backoff (operator
+// rotated the key or wants the host retried now) and returns the remaining
+// active backoffs. Other nodes drop the row on their next backoff refresh
+// (≤ 5 min).
+func ClearHostBackoffAPI(c *gin.Context) {
+	var req HostBackoffClearRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("bind: %v", err)})
+		return
+	}
+	if err := uploadkeys.ClearHostBackoff(req.Host); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "backoffs": loadHostBackoffs(), "hosts": uploadkeys.Snapshot()})
+}
+
 // extractCookieValue parses a value for the given cookie name from a cookie string.
 func extractCookieValue(cookieStr, name string) string {
 	for _, pair := range strings.Split(cookieStr, ";") {

@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/teacat/chaturbate-dvr/database"
 	"github.com/teacat/chaturbate-dvr/server"
 	"github.com/teacat/chaturbate-dvr/uploader"
 )
@@ -642,6 +643,15 @@ func commit(s *Set, changes []change) ([]Verdict, error) {
 	}
 	mu.Unlock()
 	applyToConfig(s)
+	// A rotated key must actually be tried: the fleet-wide backoff / local
+	// skip caches were armed by the rejected OLD credential, so keeping them
+	// would make the admin save look ignored for up to 6h. Lift them for every
+	// host whose credentials changed in this commit.
+	for _, ch := range changes {
+		if err := ClearHostBackoff(ch.host.name); err != nil {
+			fmt.Printf("[uploadkeys] clear %s backoff after key change: %v\n", ch.host.name, err)
+		}
+	}
 	if dropped {
 		persistStatusesAsync()
 	}
@@ -815,6 +825,27 @@ func Edit(host, fingerprint string, cred Cred) (Verdict, error) {
 	fmt.Printf("[uploadkeys] %s: edited %s — %d other key(s) preserved fleet-wide\n",
 		h.label, display(secretOf(h, cred)), len(creds)-1)
 	return verdicts[0], nil
+}
+
+// ClearHostBackoff lifts a host's fleet-wide backoff and this node's local
+// skip caches (fleet cache, timed disable, provider reject timers) and deletes
+// the shared upload_host_backoffs row so peer nodes also unblock on their next
+// 5-minute refresh. Exposed to the admin page as a per-row "Clear" action and
+// called automatically whenever a host's credentials are rotated.
+func ClearHostBackoff(host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return fmt.Errorf("host is required")
+	}
+	uploader.ClearHostBackoff(host)
+	client := server.GetDBClient()
+	if client == nil {
+		return nil
+	}
+	if err := client.DeleteHostBackoff(host); err != nil && !database.HostBackoffTableMissing(err) {
+		return fmt.Errorf("delete host backoff row: %w", err)
+	}
+	return nil
 }
 
 // Remove drops the credential with the given fingerprint from a host's

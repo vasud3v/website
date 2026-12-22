@@ -122,6 +122,7 @@ func SetupViews(r *gin.Engine) {
 	r.POST("/api/upload_keys/edit", EditUploadKey)
 	r.POST("/api/upload_keys/remove", RemoveUploadKey)
 	r.POST("/api/upload_keys/probe", ProbeUploadKeys)
+	r.POST("/api/host_backoffs/clear", ClearHostBackoffAPI)
 
 	// ── Distributed shards / nodes UI ─────────────────────────────────────
 	r.GET("/nodes", NodesPage)

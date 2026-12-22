@@ -103,3 +103,35 @@ func TestImgboxDeadHostBreaker(t *testing.T) {
 		t.Fatalf("dead-host cooldown too short: open until %v (want ~%v)", imgboxOpenUntil, imgboxDeadCooldown)
 	}
 }
+
+// TestClearHostBackoff verifies that rotating a credential can actually be
+// tried immediately: ClearHostBackoff lifts the fleet-cache entry, the
+// package-wide timed disable, and Catbox's 412 reject window for the cleared
+// host without touching other hosts' backoffs.
+func TestClearHostBackoff(t *testing.T) {
+	clearTimedDisablesForTest()
+	prevReject := catboxRejectUntil
+	catboxRejectUntil = time.Time{}
+	t.Cleanup(func() {
+		clearTimedDisablesForTest()
+		catboxRejectMu.Lock()
+		catboxRejectUntil = prevReject
+		catboxRejectMu.Unlock()
+	})
+
+	disableHostFor("Catbox", time.Hour, "HTTP 412 Invalid uploader")
+	catboxMarkRejected()
+	setFleetHostBackoff("Pixhost", time.Now().Add(time.Hour))
+	if !HostBackedOff("Catbox") {
+		t.Fatal("Catbox should be backed off before clear")
+	}
+
+	ClearHostBackoff("Catbox")
+
+	if HostBackedOff("Catbox") {
+		t.Fatal("ClearHostBackoff(Catbox) must lift the fleet cache, timed disable and 412 reject window")
+	}
+	if !HostBackedOff("Pixhost") {
+		t.Fatal("clearing Catbox must not touch another host's backoff")
+	}
+}

@@ -975,3 +975,29 @@ func TestEditValidatesAndDedupes(t *testing.T) {
 		t.Fatalf("failed edits mutated the store: %+v", s.VoeSX)
 	}
 }
+
+// TestKeyRotationClearsHostBackoff: saving a new key for a host must lift that
+// host's fleet-wide backoff / local skip caches immediately — otherwise the
+// admin save appears to do nothing until the old key's backoff expires (the
+// Catbox 412 "can't update the userhash" failure).
+func TestKeyRotationClearsHostBackoff(t *testing.T) {
+	stubStore(t)
+	uploader.SetFleetHostBackoffs(map[string]time.Time{
+		"Catbox":  time.Now().Add(time.Hour),
+		"Pixhost": time.Now().Add(time.Hour),
+	})
+	t.Cleanup(func() { uploader.SetFleetHostBackoffs(nil) })
+
+	if !uploader.HostBackedOff("Catbox") {
+		t.Fatal("precondition: Catbox should be backed off")
+	}
+	if _, err := Add("Catbox", Cred{Key: "999e5fd84b722b8c24cf83dc9"}); err != nil {
+		t.Fatalf("Add Catbox: %v", err)
+	}
+	if uploader.HostBackedOff("Catbox") {
+		t.Fatal("rotating Catbox's key must clear its host backoff")
+	}
+	if !uploader.HostBackedOff("Pixhost") {
+		t.Fatal("rotating Catbox's key must not clear another host's backoff")
+	}
+}

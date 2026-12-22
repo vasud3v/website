@@ -24,8 +24,9 @@ const (
 	probeInterval = 2 * time.Hour
 	// refreshInterval is how often each node re-reads the central key set and
 	// statuses, which is also how fast an edit made on one node's admin page
-	// reaches every other node.
-	refreshInterval = 20 * time.Minute
+	// reaches every other node. Kept equal to the host-backoff poll (5 min) so
+	// a key rotation reaches the whole fleet in the same window.
+	refreshInterval = 5 * time.Minute
 	// leaseKey holds the sweep lease so concurrent nodes don't all probe
 	// stale keys at once.
 	leaseKey = "upload_host_keys_probe_lease"

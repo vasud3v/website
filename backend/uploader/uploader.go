@@ -332,6 +332,46 @@ func hostTimedOutUntil(name string) time.Time {
 	return timedDisabled[name]
 }
 
+// ClearHostBackoff lifts every local skip for host — the fleet-wide cache
+// entry, the package-wide timed disable, and provider-internal reject timers
+// (Catbox 412, Imgbox breaker, ImgPile 429, Pixhost 500-streak) — so a freshly
+// rotated credential is tried immediately instead of waiting out a backoff
+// that was armed by the rejected old key.
+func ClearHostBackoff(name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	fleetBackoffMu.Lock()
+	delete(fleetBackoff, name)
+	fleetBackoffMu.Unlock()
+	timedDisabledRWM.Lock()
+	delete(timedDisabled, name)
+	timedDisabledRWM.Unlock()
+	switch name {
+	case "Catbox":
+		clearCatboxRejected()
+	case "Imgbox":
+		imgboxResetBreaker()
+	case "ImgPile":
+		clearImgPileBackoff()
+	case "Pixhost":
+		resetPixhostServerErrors()
+	}
+}
+
+// HostBackedOff reports whether host is currently skipped on this node for any
+// reason ClearHostBackoff can lift (diagnostics/tests).
+func HostBackedOff(name string) bool {
+	if isFleetHostBackedOff(name) || isHostTimedOut(name) {
+		return true
+	}
+	if name == "Catbox" && catboxRecentlyRejected() {
+		return true
+	}
+	return false
+}
+
 // clearTimedDisablesForTest removes all timed disables — and the fleet-wide
 // cache they mirror, since disableHostFor records both (test hook).
 func clearTimedDisablesForTest() {

@@ -1028,6 +1028,18 @@ func (c *Client) SetHostBackoff(host string, until time.Time, reason, nodeID str
 	return c.post("/"+HostBackoffTable, row, &out)
 }
 
+// DeleteHostBackoff removes one host's fleet-wide backoff row. Called when a
+// host's credential is rotated from the admin page (or the operator clears the
+// backoff): the row was armed by the rejected OLD key, so keeping it would
+// keep the whole fleet skipping the host even after a working key is saved.
+func (c *Client) DeleteHostBackoff(host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil
+	}
+	return c.delete(fmt.Sprintf("/%s?host=eq.%s", HostBackoffTable, url.QueryEscape(host)))
+}
+
 // ClaimRecordingThumbAttempt tries to take the exclusive, fleet-wide right to
 // attempt remote-thumbnail recovery for one recording within cooldown.
 //
