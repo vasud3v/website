@@ -669,8 +669,13 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 		},
 	}
 
-	// 1. share page → csrf_token (+ cookies)
-	resp, html, err := c.do(http.MethodGet, "https://uploadg.com/drive/s/"+c.hash, nil, map[string]string{"Accept": "text/html"})
+	// 1. Bootstrap csrf_token + session cookies from the root page first.
+	// Uploadg returns HTTP 403 on /drive/s/<hash> for datacenter IPs while
+	// both "/" and the authenticated /api/v1/* endpoints return HTTP 200.
+	resp, html, err := c.do(http.MethodGet, "https://uploadg.com/", nil, map[string]string{"Accept": "text/html"})
+	if err != nil || resp.StatusCode != 200 {
+		resp, html, err = c.do(http.MethodGet, "https://uploadg.com/drive/s/"+c.hash, nil, map[string]string{"Accept": "text/html"})
+	}
 	if err != nil {
 		return fmt.Errorf("uploadg share page: %w", err)
 	}
