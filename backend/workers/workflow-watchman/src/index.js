@@ -16,7 +16,7 @@
  * slot for future workflow watching.
  */
 
-const OWNER = "apunlegendhai016";
+const OWNER = "vasud3v";
 
 // ===== Per-repo configuration ================================================
 const REPO_CONFIGS = [
