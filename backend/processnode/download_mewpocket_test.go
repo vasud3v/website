@@ -189,6 +189,12 @@ func TestDownloadGoFileMasterRangeAndResume(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		if r.URL.Path == "/html" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<!doctype html><title>Gofile</title>"))
+			return
+		}
 		start := 0
 		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
 			fmt.Sscanf(rng, "bytes=%d-", &start)
@@ -224,5 +230,19 @@ func TestDownloadGoFileMasterRangeAndResume(t *testing.T) {
 	// dead link is fatal (no point retrying)
 	if err := downloadGoFileMaster(context.Background(), srv.URL+"/gone", filepath.Join(dir, "x.mp4"), t.Logf); err == nil {
 		t.Fatal("a 404 must fail")
+	}
+
+	// HTTP 200 HTML landing page (expired/auth-gated direct link) must be
+	// rejected without writing HTML bytes to disk.
+	htmlDest := filepath.Join(dir, "html.mp4")
+	err := downloadGoFileMaster(context.Background(), srv.URL+"/html", htmlDest, t.Logf)
+	if err == nil || !strings.Contains(err.Error(), "HTML instead of video") {
+		t.Fatalf("expected HTML rejection error, got %v", err)
+	}
+	if !isPermanentDownloadError(err) {
+		t.Fatalf("HTML rejection must be classified as permanent, got %v", err)
+	}
+	if _, serr := os.Stat(htmlDest); !os.IsNotExist(serr) {
+		t.Fatalf("HTML response must not be written to disk")
 	}
 }

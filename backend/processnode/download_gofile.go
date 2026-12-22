@@ -116,6 +116,15 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 			return fmt.Errorf("gofile download HTTP %d: %s", resp.StatusCode, msg)
 		}
 
+		// GoFile returns HTTP 200 with its ~3.4 KB SPA HTML page when a direct
+		// link has expired or lacks a valid accountToken cookie. Reject it
+		// before writing anything to disk so callers don't report a misleading
+		// hash mismatch on HTML bytes.
+		if ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))); strings.HasPrefix(ct, "text/html") {
+			resp.Body.Close()
+			return fmt.Errorf("gofile download returned HTML instead of video (link dead or missing/invalid accountToken)")
+		}
+
 		total := int64(-1)
 		if resp.StatusCode == http.StatusPartialContent {
 			if start, tot, ok := parseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
