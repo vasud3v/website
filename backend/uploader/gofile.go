@@ -12,8 +12,11 @@ import (
 	"time"
 )
 
-const (
+var (
 	gofileAPIBase = "https://api.gofile.io"
+	// gofileUploadURLFmt builds the per-server upload endpoint. A var so tests
+	// can route uploads to a local httptest server.
+	gofileUploadURLFmt = "https://%s.gofile.io/contents/uploadfile"
 )
 
 // GoFileUploader handles uploading files to GoFile.io
@@ -93,8 +96,11 @@ func (u *GoFileUploader) UploadWithProgress(filePath string, progress ProgressFu
 			return "", lastErr
 		}
 
-		// Step 2: Upload the file
-		downloadLink, err = u.uploadFile(server, filePath, progress)
+		// Step 2: Upload the file. Playback uploads now rotate across the
+		// configured GoFile accounts (GOFILE_ACCOUNT_TOKENS/GOFILE_ACCOUNT_TOKEN)
+		// so the file is owned by an account instead of an anonymous guest;
+		// with no tokens configured this stays the old anonymous upload.
+		downloadLink, err = u.uploadFile(server, filePath, nextGoFileToken(), progress)
 		if err != nil {
 			lastErr = fmt.Errorf("upload file: %w", err)
 			if isUploadRateLimited(err) {
@@ -153,7 +159,7 @@ func (u *GoFileUploader) getBestServer() (string, error) {
 	return serverResp.Data.Servers[0].Name, nil
 }
 
-func (u *GoFileUploader) uploadFile(server, filePath string, progress ProgressFunc) (string, error) {
+func (u *GoFileUploader) uploadFile(server, filePath, token string, progress ProgressFunc) (string, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return "", fmt.Errorf("open file: %w", err)
@@ -201,7 +207,7 @@ func (u *GoFileUploader) uploadFile(server, filePath string, progress ProgressFu
 		errChan <- nil
 	}()
 
-	uploadURL := fmt.Sprintf("https://%s.gofile.io/contents/uploadfile", server)
+	uploadURL := fmt.Sprintf(gofileUploadURLFmt, server)
 	req, err := http.NewRequest("POST", uploadURL, pipeReader)
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
@@ -209,6 +215,10 @@ func (u *GoFileUploader) uploadFile(server, filePath string, progress ProgressFu
 
 	req.Header.Set("User-Agent", defaultUserAgent)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Cookie", "accountToken="+token)
+	}
 
 	resp, err := u.client.Do(req)
 	if err != nil {
