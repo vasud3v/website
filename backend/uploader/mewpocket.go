@@ -189,7 +189,8 @@ func (u *MewPocketUploader) UploadWithProgress(filePath string, progress Progres
 			if kind := mewPocketAlbumKind(filePath); kind != "" {
 				if album := u.albumFor(filePath); album != "" {
 					if aerr := u.addToAlbum(album, link); aerr != nil {
-						if strings.Contains(aerr.Error(), "limited to 500 files") {
+						switch {
+						case strings.Contains(aerr.Error(), "limited to 500 files"):
 							// The album is full (hub cap: 500 files). Rotate: create a
 							// fresh album seeded with this file and publish it so every
 							// node groups into it from now on.
@@ -198,7 +199,17 @@ func (u *MewPocketUploader) UploadWithProgress(filePath string, progress Progres
 							} else {
 								log.Printf("mewpocket: album %s is full — rotated to %s", album, rotated)
 							}
-						} else {
+						case mewPocketAlbumUnusable(aerr):
+							// Stale fleet pointer: the album belongs to another account
+							// (403 "You do not own that album.") or was deleted. Mint a
+							// fresh album for this kind, publish it fleet-wide so the
+							// next uploads stop retrying the dead short, and log it.
+							if recreated, rerr := u.createAlbumForKind(kind, "", link); rerr != nil {
+								logMewPocketAlbumFailure(fmt.Errorf("%w (album %s unusable; replacement failed: %v)", aerr, album, rerr))
+							} else {
+								log.Printf("mewpocket: album %s unusable (%v) — replacement %s published", album, aerr, recreated)
+							}
+						default:
 							logMewPocketAlbumFailure(aerr)
 						}
 					}
@@ -789,6 +800,18 @@ func mewPocketNameFromURL(link string) string {
 		link = link[:i]
 	}
 	return link[strings.LastIndex(link, "/")+1:]
+}
+
+// mewPocketAlbumUnusable reports whether addToAlbum failed because the album
+// short is dead for this account (stale fleet pointer / deleted album): the
+// hub answers 403 "You do not own that album." or 404. Such a pointer must be
+// replaced instead of retried forever.
+func mewPocketAlbumUnusable(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "status 403") || strings.Contains(msg, "status 404")
 }
 
 func logMewPocketAlbumFailure(err error) {

@@ -2319,10 +2319,17 @@ func LoadGoFileAccount() string {
 // switches to it on the next upload (the env value stays as the default).
 
 func mewPocketAlbumKey(kind string) string {
-	if kind == "video" {
+	switch kind {
+	case "video":
 		return "archive:mewpocket_album_video"
+	case "thumbnail":
+		return "archive:mewpocket_album_thumbnail"
+	case "sprite":
+		return "archive:mewpocket_album_sprite"
+	default:
+		// Legacy single-image album key (pre-split buckets).
+		return "archive:mewpocket_album_image"
 	}
-	return "archive:mewpocket_album_image"
 }
 
 // PublishMewPocketAlbum stores the active album short id for kind ("image"/"video").

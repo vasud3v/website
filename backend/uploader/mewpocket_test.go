@@ -14,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/teacat/chaturbate-dvr/entity"
+	"github.com/teacat/chaturbate-dvr/server"
 )
 
 // newTestMewPocketUploader builds an uploader pointed at a test server.
@@ -586,6 +589,99 @@ func TestDeleteMasterFileRefusesNonVideoAssets(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "refusing to delete non-video file") {
 			t.Fatalf("DeleteMasterFile(%q) = %v, want non-video refusal", protected, err)
 		}
+	}
+}
+
+// TestMewPocketAlbumStalePointerRecovers covers the live 403 failure
+// ("You do not own that album."): when the fleet-published album short points
+// at another account's album, the uploader mints a fresh album for that kind,
+// publishes its short so every node moves on, and the upload still succeeds.
+func TestMewPocketAlbumStalePointerRecovers(t *testing.T) {
+	clearTimedDisablesForTest()
+	var mu sync.Mutex
+	settings := map[string]json.RawMessage{}
+	supa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rest/v1/app_settings" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodPost:
+			var row struct {
+				Key   string          `json:"key"`
+				Value json.RawMessage `json:"value"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&row)
+			settings[row.Key] = row.Value
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			key := strings.TrimPrefix(r.URL.Query().Get("key"), "eq.")
+			if v, ok := settings[key]; ok {
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"key": key, "value": v}})
+			} else {
+				_, _ = w.Write([]byte("[]"))
+			}
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer supa.Close()
+
+	prevCfg := server.Config
+	server.Config = &entity.Config{SupabaseURL: supa.URL, SupabaseAPIKey: "test-key"}
+	server.ResetDBClient()
+	defer func() { server.Config = prevCfg; server.ResetDBClient() }()
+
+	var created []string
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/config":
+			_, _ = w.Write([]byte(`{"maxFileSize":8388608,"maxUploadSize":8589934592}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/user/api.php":
+			_ = r.ParseMultipartForm(8 << 20)
+			switch r.FormValue("reqtype") {
+			case "fileupload":
+				_, _ = w.Write([]byte("https://mew-pocket.example/files/fresh123.mp4"))
+			case "addtoalbum":
+				http.Error(w, "You do not own that album.", http.StatusForbidden)
+			case "createalbum":
+				mu.Lock()
+				created = append(created, r.FormValue("title")+":"+r.FormValue("files"))
+				mu.Unlock()
+				_, _ = w.Write([]byte("https://mew-pocket.example/a/newvid"))
+			default:
+				http.Error(w, "unexpected reqtype", http.StatusBadRequest)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hub.Close()
+
+	t.Setenv("MEWPOCKET_ALBUM_VIDEO", "stalevid")
+	t.Setenv("MEWPOCKET_AUTO_CREATE_ALBUMS", "1")
+	mu.Lock()
+	settings["archive:mewpocket_album_video"] = json.RawMessage(`{"short":"stalevid"}`)
+	mu.Unlock()
+
+	u := newTestMewPocketUploader(t, hub.URL, "uh-owner")
+	if _, err := u.UploadWithProgress(writeTempFile(t, "master.mp4", 1024), nil); err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	mu.Lock()
+	gotCreated := append([]string(nil), created...)
+	raw := append(json.RawMessage(nil), settings["archive:mewpocket_album_video"]...)
+	mu.Unlock()
+	if len(gotCreated) != 1 || !strings.HasPrefix(gotCreated[0], "Chuglii Videos:") || !strings.HasSuffix(gotCreated[0], "fresh123.mp4") {
+		t.Fatalf("createalbum calls = %v", gotCreated)
+	}
+	var st struct {
+		Short string `json:"short"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil || st.Short != "newvid" {
+		t.Fatalf("published video short = %s (%v), want newvid", raw, err)
 	}
 }
 

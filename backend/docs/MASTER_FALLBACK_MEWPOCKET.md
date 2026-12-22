@@ -374,6 +374,17 @@ set as repo secrets on node-1..6; base URL defaults to the live instance).
 Every upload is grouped automatically by extension after it succeeds
 (`reqtype=addtoalbum`, best-effort — a grouping failure never fails an upload).
 
+**3 auto-created album buckets (2026-12-22):** videos, thumbnails and
+sprites/previews each have their own published pointer in `app_settings`
+(`archive:mewpocket_album_video`, `archive:mewpocket_album_thumbnail`,
+`archive:mewpocket_album_sprite`; the old `archive:mewpocket_album_image` key is
+legacy). When no pointer exists and `MEWPOCKET_AUTO_CREATE_ALBUMS=1`, the first
+upload of that kind creates a `Chuglii ...` album seeded with the file and
+publishes it fleet-wide. If the hub answers 403 `You do not own that album.`
+(stale pointer from another account) or 404, the uploader now creates a fresh
+album for that kind and replaces the published pointer instead of logging the
+same 403 on every upload forever.
+
 ### What the live run proved
 
 * **Small path** (≤ `maxFileSize`, 20 MB): Catbox-protocol upload → image album.
