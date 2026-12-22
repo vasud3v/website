@@ -429,6 +429,49 @@ type uploadgClient struct {
 	client    *http.Client
 }
 
+// uploadgGateChallenge is the /share-gate/challenge response. In
+// unified_turnstile mode the server also announces requireTurnstile and the
+// Cloudflare Turnstile sitekey the web client renders before verify.
+type uploadgGateChallenge struct {
+	Algorithm        string `json:"algorithm"`
+	Challenge        string `json:"challenge"`
+	Salt             string `json:"salt"`
+	MaxNumber        int    `json:"maxnumber"`
+	Signature        string `json:"signature"`
+	Expires          int64  `json:"expires"`
+	GateMode         string `json:"gateMode"`
+	RequireTurnstile bool   `json:"requireTurnstile"`
+	TurnstileSiteKey string `json:"turnstileSiteKey"`
+}
+
+// uploadgTurnstileRequired parses a 422 turnstile_required verify response
+// and returns the Turnstile sitekey it advertises.
+func uploadgTurnstileRequired(status int, body []byte) (string, bool) {
+	if status != http.StatusUnprocessableEntity {
+		return "", false
+	}
+	var out struct {
+		Code             string `json:"code"`
+		RequireTurnstile bool   `json:"requireTurnstile"`
+		TurnstileSiteKey string `json:"turnstileSiteKey"`
+		Challenge        struct {
+			RequireTurnstile bool   `json:"requireTurnstile"`
+			TurnstileSiteKey string `json:"turnstileSiteKey"`
+		} `json:"challenge"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", false
+	}
+	if out.Code != "turnstile_required" && !out.RequireTurnstile && !out.Challenge.RequireTurnstile {
+		return "", false
+	}
+	key := strings.TrimSpace(out.TurnstileSiteKey)
+	if key == "" {
+		key = strings.TrimSpace(out.Challenge.TurnstileSiteKey)
+	}
+	return key, true
+}
+
 func (c *uploadgClient) do(method, rawPath string, body io.Reader, headers map[string]string) (*http.Response, []byte, error) {
 	var data []byte
 	if body != nil {
@@ -740,54 +783,84 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 		return err
 	}
 
-	// 2. challenge
-	resp, body, err := c.do(http.MethodGet, c.base+"/share-gate/challenge?hash="+url.QueryEscape(c.hash), nil, auth)
-	if err != nil {
-		return fmt.Errorf("uploadg challenge: %w", err)
-	}
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("uploadg challenge HTTP %d: %s", resp.StatusCode, snippet(body))
-	}
-	var ch struct {
-		Algorithm string `json:"algorithm"`
-		Challenge string `json:"challenge"`
-		Salt      string `json:"salt"`
-		MaxNumber int    `json:"maxnumber"`
-		Signature string `json:"signature"`
-		Expires   int64  `json:"expires"`
-	}
-	if err := json.Unmarshal(body, &ch); err != nil {
-		return fmt.Errorf("decode uploadg challenge: %w", err)
-	}
-
-	// 3. proof of work: sha256(salt + decimal(number)) == challenge
-	target, err := hex.DecodeString(ch.Challenge)
-	if err != nil {
-		return fmt.Errorf("uploadg challenge hex: %w", err)
-	}
-	number := -1
-	sum := make([]byte, 32)
-	for i := 0; i <= ch.MaxNumber; i++ {
-		h := sha256.Sum256([]byte(ch.Salt + strconv.Itoa(i)))
-		if string(h[:]) == string(target) {
-			copy(sum, h[:])
-			number = i
-			break
+	// 2-4. challenge → proof of work → verify. Uploadg's share gate now runs
+	// in unified_turnstile mode: the challenge announces requireTurnstile and
+	// verify rejects a token-less body with HTTP 422 turnstile_required.
+	fetchChallenge := func() (uploadgGateChallenge, error) {
+		resp, body, err := c.do(http.MethodGet, c.base+"/share-gate/challenge?hash="+url.QueryEscape(c.hash), nil, auth)
+		if err != nil {
+			return uploadgGateChallenge{}, fmt.Errorf("uploadg challenge: %w", err)
 		}
+		if resp.StatusCode != 200 {
+			return uploadgGateChallenge{}, fmt.Errorf("uploadg challenge HTTP %d: %s", resp.StatusCode, snippet(body))
+		}
+		var ch uploadgGateChallenge
+		if err := json.Unmarshal(body, &ch); err != nil {
+			return uploadgGateChallenge{}, fmt.Errorf("decode uploadg challenge: %w", err)
+		}
+		return ch, nil
 	}
-	if number < 0 {
-		return fmt.Errorf("uploadg proof-of-work not solved within %d", ch.MaxNumber)
+	solveChallenge := func(ch uploadgGateChallenge) (int, error) {
+		target, err := hex.DecodeString(ch.Challenge)
+		if err != nil {
+			return -1, fmt.Errorf("uploadg challenge hex: %w", err)
+		}
+		for i := 0; i <= ch.MaxNumber; i++ {
+			h := sha256.Sum256([]byte(ch.Salt + strconv.Itoa(i)))
+			if string(h[:]) == string(target) {
+				return i, nil
+			}
+		}
+		return -1, fmt.Errorf("uploadg proof-of-work not solved within %d", ch.MaxNumber)
+	}
+	postVerify := func(ch uploadgGateChallenge, number int, turnstileToken string) (*http.Response, []byte, error) {
+		payload := map[string]any{
+			"salt": ch.Salt, "challenge": ch.Challenge, "number": number,
+			"signature": ch.Signature, "expires": ch.Expires, "hash": c.hash,
+			"botd": map[string]any{"bot": false, "kind": "none"},
+		}
+		if turnstileToken != "" {
+			payload["turnstileToken"] = turnstileToken
+		}
+		verifyBody, _ := json.Marshal(payload)
+		return c.do(http.MethodPost, c.base+"/share-gate/verify", strings.NewReader(string(verifyBody)), auth)
+	}
+	// solveVerify runs challenge + PoW + verify with the given Turnstile token.
+	solveVerify := func(turnstileToken string) (*http.Response, []byte, error) {
+		ch, cerr := fetchChallenge()
+		if cerr != nil {
+			return nil, nil, cerr
+		}
+		number, serr := solveChallenge(ch)
+		if serr != nil {
+			return nil, nil, serr
+		}
+		resp, body, verr := postVerify(ch, number, turnstileToken)
+		if verr != nil {
+			return nil, nil, fmt.Errorf("uploadg verify: %w", verr)
+		}
+		return resp, body, nil
 	}
 
-	// 4. verify
-	verifyBody, _ := json.Marshal(map[string]any{
-		"salt": ch.Salt, "challenge": ch.Challenge, "number": number,
-		"signature": ch.Signature, "expires": ch.Expires, "hash": c.hash,
-		"botd": map[string]any{"bot": false, "kind": "none"},
-	})
-	resp, body, err = c.do(http.MethodPost, c.base+"/share-gate/verify", strings.NewReader(string(verifyBody)), auth)
+	ch, err := fetchChallenge()
 	if err != nil {
-		return fmt.Errorf("uploadg verify: %w", err)
+		return err
+	}
+	turnstileToken := ""
+	if ch.RequireTurnstile || strings.TrimSpace(ch.TurnstileSiteKey) != "" {
+		sitekey := strings.TrimSpace(ch.TurnstileSiteKey)
+		logf("processing: uploadg share gate requires Turnstile — minting a token")
+		token, terr := uploadgGetTurnstileToken(ctx, sitekey)
+		if terr != nil {
+			return fmt.Errorf("uploadg turnstile: %w", terr)
+		}
+		turnstileToken = token
+		// The token is minted after ~40s in the browser; solveVerify fetches a
+		// fresh challenge + PoW so the expiry window starts now.
+	}
+	resp, body, err := solveVerify(turnstileToken)
+	if err != nil {
+		return err
 	}
 	if resp.StatusCode != 200 {
 		// The share-gate verify endpoint 429s with {"message":"Too Many
@@ -797,6 +870,25 @@ func downloadUploadgWithToken(ctx context.Context, shareURL, filename, dest, tok
 		if resp.StatusCode == http.StatusTooManyRequests && strings.Contains(strings.ToLower(snippet(body)), "too many attempts") {
 			return errUploadgQuotaExhausted
 		}
+		// The gate can demand Turnstile even when the challenge did not announce
+		// it; mint a token and retry verify once.
+		if sitekey, required := uploadgTurnstileRequired(resp.StatusCode, body); required && turnstileToken == "" {
+			if sitekey == "" {
+				sitekey = strings.TrimSpace(ch.TurnstileSiteKey)
+			}
+			logf("processing: uploadg verify requires Turnstile (HTTP %d) — minting a token and retrying", resp.StatusCode)
+			token, terr := uploadgGetTurnstileToken(ctx, sitekey)
+			if terr != nil {
+				return fmt.Errorf("uploadg turnstile: %w", terr)
+			}
+			turnstileToken = token
+			resp, body, err = solveVerify(turnstileToken)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if resp.StatusCode != 200 {
 		return fmt.Errorf("uploadg verify HTTP %d: %s", resp.StatusCode, snippet(body))
 	}
 

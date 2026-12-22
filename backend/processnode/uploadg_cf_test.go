@@ -28,6 +28,40 @@ func TestUploadgIsCFChallenge(t *testing.T) {
 	}
 }
 
+func TestUploadgTurnstileRequired(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		wantSite string
+		want     bool
+	}{
+		{
+			"verify 422 turnstile_required",
+			http.StatusUnprocessableEntity,
+			`{"verified":false,"status":"error","code":"turnstile_required","message":"Additional human verification is required.","requireTurnstile":true,"turnstileSiteKey":"0x4AAAAAACnsgYB1vR5jbvjN"}`,
+			"0x4AAAAAACnsgYB1vR5jbvjN",
+			true,
+		},
+		{
+			"nested challenge sitekey",
+			http.StatusUnprocessableEntity,
+			`{"code":"turnstile_required","challenge":{"requireTurnstile":true,"turnstileSiteKey":"0xKEY"}}`,
+			"0xKEY",
+			true,
+		},
+		{"other 422", http.StatusUnprocessableEntity, `{"code":"validation_failed"}`, "", false},
+		{"200 verify ok", http.StatusOK, `{"verified":true}`, "", false},
+		{"non-json 422", http.StatusUnprocessableEntity, `<html>nope</html>`, "", false},
+	}
+	for _, tc := range cases {
+		site, got := uploadgTurnstileRequired(tc.status, []byte(tc.body))
+		if got != tc.want || site != tc.wantSite {
+			t.Errorf("%s: got (%q,%v) want (%q,%v)", tc.name, site, got, tc.wantSite, tc.want)
+		}
+	}
+}
+
 func TestUploadgCFHelperScriptIsPresent(t *testing.T) {
 	script := uploadgFindScript()
 	if script == "" {

@@ -200,6 +200,26 @@ VikingFile, Streamain, AsiaStream.
   `name` equals the recording filename (exact match), erroring if not found. The
   account-scoped ticket race is also mitigated by serializing Uploadg downloads.
 
+### Uploadg share-gate Turnstile requirement (2026-12-22)
+
+- Uploadg switched `/api/v1/share-gate/challenge` to `gateMode: unified_turnstile`
+  (`requireTurnstile: true` + `turnstileSiteKey`) and `POST /share-gate/verify` now
+  rejects a token-less body with `HTTP 422 {"code":"turnstile_required",
+  "requireTurnstile":true,"turnstileSiteKey":"..."}`.
+- The downloader mints a token through `scripts/uploadg_cf.py` (`action: turnstile`):
+  plain Playwright drives a **headed** system Chrome on uploadg.com, renders the
+  widget with the sitekey, and clicks its checkbox if Turnstile asks. Headless
+  Chrome is detected and stays on `Verifying...` forever; patchright's isolated
+  world drops injected script tags so `window.turnstile` never loads there — plain
+  `playwright` (added to `requirements-uploadg.txt`) is used instead (system Chrome,
+  no browser download).
+- The verify body now includes `turnstileToken`, and the challenge + PoW are
+  re-fetched after the ~40 s browser wait so the expiry window stays valid. A 422
+  `turnstile_required` response also triggers a token mint + one retry. Solving is
+  serialized by `uploadgTurnstileMu` (one browser window at a time).
+  Verified locally end-to-end: Turnstile verify → ticket → full 313 MB master
+  download with matching sha256.
+
 ### Image-host cleanup from the same log (run 49755070364)
 
 - **ImgBB / ImgChest / ImgPile** — the keys in `MINI_ENV` and the central Supabase

@@ -466,6 +466,200 @@ def handle_request(req: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+TURNSTILE_API = (
+    "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+)
+TURNSTILE_RENDER_JS = """
+(sitekey) => {
+  if (window.__uploadgTs) return window.__uploadgTs;
+  const el = document.createElement('div');
+  el.id = 'uploadg-ts-mount';
+  el.style.cssText = 'position:fixed;left:20px;top:20px;width:320px;height:90px;z-index:2147483647;background:#fff;';
+  document.body.appendChild(el);
+  const state = { token: '', error: '', rendered: false };
+  window.__uploadgTs = state;
+  window.turnstile.render(el, {
+    sitekey: sitekey,
+    callback: (tok) => { state.token = String(tok || ''); },
+    'error-callback': (code) => { state.error = 'turnstile error ' + String(code); },
+    'expired-callback': () => { state.token = ''; },
+    'timeout-callback': () => { state.error = 'turnstile timeout-callback'; },
+  });
+  state.rendered = true;
+  return state;
+}
+"""
+
+
+def _turnstile_click_checkbox(page: Any, log: Any) -> bool:
+    """Click the interactive Turnstile checkbox inside its challenge iframe."""
+    for fr in page.frames:
+        if "challenges.cloudflare.com" not in (fr.url or ""):
+            continue
+        for sel in ("input[type='checkbox']", "#cf-chl-widget-input", "label"):
+            try:
+                loc = fr.locator(sel).first
+                if loc.count() > 0:
+                    loc.click(timeout=3000)
+                    log(f"clicked turnstile checkbox via {sel}")
+                    return True
+            except Exception as exc:
+                log(f"turnstile selector click failed ({sel}): {exc}")
+        try:
+            box = fr.frame_element().bounding_box()
+            if box and box.get("width") and box.get("height"):
+                x = box["x"] + 30
+                y = box["y"] + box["height"] / 2
+                page.mouse.move(x, y, steps=6)
+                page.mouse.click(x, y)
+                log("clicked turnstile widget checkbox area")
+                return True
+        except Exception as exc:
+            log(f"turnstile area click failed: {exc}")
+    return False
+
+
+def handle_turnstile(req: Dict[str, Any]) -> Dict[str, Any]:
+    """Mint a Cloudflare Turnstile token for Uploadg's share gate.
+
+    Uploadg's share-gate verify now answers 422 turnstile_required without a
+    token. The widget must run in a real Chrome window (plain Playwright):
+    patchright's isolated world silently drops injected script tags, and a
+    headless browser is left spinning on 'Verifying...' forever.
+    """
+    sitekey = str(req.get("sitekey") or "").strip()
+    if not sitekey:
+        return {"ok": False, "error": "missing turnstile sitekey", "status": 0}
+    url = str(req.get("url") or "https://uploadg.com/")
+    timeout = float(req.get("timeout") or 90)
+    proxy = str(req.get("proxy") or "").strip() or None
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:
+        return {"ok": False, "error": f"playwright unavailable: {exc}", "status": 0}
+
+    def log(msg: str) -> None:
+        print(f"[uploadg-turnstile] {msg}", file=sys.stderr)
+
+    token = ""
+    error = ""
+    ua = UA
+    cookies: Dict[str, str] = {}
+    try:
+        with sync_playwright() as pw:
+            browser = None
+            launch_err = ""
+            variants: List[Dict[str, Any]] = [{"channel": "chrome"}, {"channel": "msedge"}]
+            chrome = find_chrome()
+            if chrome:
+                variants.insert(1, {"executable_path": chrome})
+            args = [
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+            ]
+            for variant in variants:
+                try:
+                    # Headed on purpose: headless Chrome is detected by
+                    # Turnstile and the widget never leaves 'Verifying...'.
+                    browser = pw.chromium.launch(headless=False, args=args, **variant)
+                    log(f"launched browser via {next(iter(variant.items()))}")
+                    break
+                except Exception as exc:
+                    launch_err = str(exc)
+            if browser is None:
+                return {
+                    "ok": False,
+                    "error": f"could not launch browser: {launch_err[:200]}",
+                    "status": 0,
+                }
+            try:
+                ctx_kwargs: Dict[str, Any] = {
+                    "viewport": {"width": 1280, "height": 800},
+                    "locale": "en-US",
+                }
+                if proxy:
+                    ctx_kwargs["proxy"] = {"server": proxy}
+                ctx = browser.new_context(**ctx_kwargs)
+                page = ctx.new_page()
+                page.set_default_timeout(int(max(20.0, timeout) * 1000))
+                page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=int(max(20.0, timeout) * 1000),
+                )
+                page.wait_for_timeout(800)
+                try:
+                    page.wait_for_function(
+                        "() => typeof window.turnstile !== 'undefined'", timeout=3000
+                    )
+                except Exception:
+                    page.add_script_tag(url=TURNSTILE_API)
+                    page.wait_for_function(
+                        "() => typeof window.turnstile !== 'undefined'", timeout=15000
+                    )
+                page.evaluate(TURNSTILE_RENDER_JS, sitekey)
+
+                started = time.time()
+                deadline = started + max(30.0, timeout)
+                clicks = 0
+                while time.time() < deadline:
+                    state = page.evaluate("() => window.__uploadgTs || {}")
+                    if state.get("token"):
+                        token = str(state["token"])
+                        break
+                    if state.get("error"):
+                        error = str(state["error"])
+                        break
+                    if clicks < 3 and time.time() - started > 4 + clicks * 7:
+                        if _turnstile_click_checkbox(page, log):
+                            clicks += 1
+                    page.wait_for_timeout(1000)
+                if not token and not error:
+                    error = "turnstile token not issued before deadline"
+                try:
+                    ua = page.evaluate("() => navigator.userAgent") or UA
+                except Exception:
+                    pass
+                try:
+                    cookies = {
+                        str(c["name"]): str(c["value"]) for c in ctx.cookies()
+                    }
+                except Exception:
+                    cookies = {}
+                if not token:
+                    try:
+                        page.screenshot(
+                            path=str(STATE_PATH.with_name("uploadg_turnstile_fail.png"))
+                        )
+                    except Exception:
+                        pass
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "status": 0}
+
+    if not token:
+        return {
+            "ok": False,
+            "error": error or "turnstile failed",
+            "status": 0,
+            "cookies": cookies,
+            "user_agent": ua,
+        }
+    return {
+        "ok": True,
+        "status": 200,
+        "token": token,
+        "cookies": cookies,
+        "user_agent": ua,
+        "via": "playwright",
+    }
+
+
 def handle_proxy(req: Dict[str, Any]) -> Dict[str, Any]:
     target = str(req.get("url") or "https://uploadg.com/")
     pool = harvest_proxies(target)
@@ -503,6 +697,8 @@ def main() -> int:
         with contextlib.redirect_stdout(sys.stderr):
             if action == "bootstrap":
                 out = handle_bootstrap(req)
+            elif action == "turnstile":
+                out = handle_turnstile(req)
             elif action == "proxy":
                 out = handle_proxy(req)
             elif action == "report":

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -32,6 +33,7 @@ type uploadgCFResult struct {
 	Headers   map[string]string `json:"headers"`
 	BodyB64   string            `json:"body_b64"`
 	Proxy     string            `json:"proxy"`
+	Token     string            `json:"token"`
 }
 
 func uploadgFindScript() string {
@@ -225,6 +227,37 @@ func (c *uploadgClient) doViaCF(method, rawURL string, data []byte, headers map[
 		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
 	return resp, body, res.Via, nil
+}
+
+// uploadgTurnstileMu serializes Turnstile solving: each solve launches a
+// headed Chrome window (~35-40s), so concurrent workers must not spawn a
+// browser fleet at once.
+var uploadgTurnstileMu sync.Mutex
+
+// uploadgGetTurnstileToken mints a Cloudflare Turnstile token for the
+// share-gate sitekey through the Python helper's headed Playwright browser.
+// Uploadg's /share-gate/verify requires one (HTTP 422 turnstile_required).
+func uploadgGetTurnstileToken(ctx context.Context, sitekey string) (string, error) {
+	sitekey = strings.TrimSpace(sitekey)
+	if sitekey == "" {
+		return "", fmt.Errorf("turnstile sitekey missing")
+	}
+	uploadgTurnstileMu.Lock()
+	defer uploadgTurnstileMu.Unlock()
+	res, err := runUploadgCF(ctx, map[string]any{
+		"action":  "turnstile",
+		"sitekey": sitekey,
+		"url":     "https://uploadg.com/",
+		"timeout": 90,
+	})
+	if err != nil {
+		return "", err
+	}
+	token := strings.TrimSpace(res.Token)
+	if token == "" {
+		return "", fmt.Errorf("turnstile helper returned no token")
+	}
+	return token, nil
 }
 
 func uploadgGetProxy(ctx context.Context, targetURL string) (string, error) {
