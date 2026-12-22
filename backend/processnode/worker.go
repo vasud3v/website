@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -403,7 +402,7 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 				}
 				return
 			}
-			if errors.Is(jobErr, errUploadgOwnerQuotaDeferred) {
+			if isUploadgOwnerQuotaError(jobErr) {
 				cfg.Logger.Warn("[%s/w%d] %s: %s — deferring this job (owner Uploadg account quota cooling; other accounts stay usable)", cfg.NodeID, idx, job.Filename, jobErr)
 				if ferr := client.DeferProcessingJob(job.ID, jobErr.Error(), cfg.MaxAttempts); ferr != nil {
 					cfg.Logger.Warn("[%s/w%d] could not defer %s: %v", cfg.NodeID, idx, job.Filename, ferr)

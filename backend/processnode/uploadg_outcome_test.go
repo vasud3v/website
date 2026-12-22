@@ -2,6 +2,7 @@ package processnode
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -33,5 +34,15 @@ func TestUploadgDownloadOutcomePerTokenVsGlobalQuota(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not found in any configured account") {
 		t.Fatalf("missing owner error must stay descriptive: %v", err)
+	}
+}
+
+func TestUploadgOwnerQuotaMatchedThroughWrappedDownloadError(t *testing.T) {
+	wrapped := fmt.Errorf("download master: all master downloads failed: Uploadg: %v", errUploadgOwnerQuotaDeferred)
+	if !isUploadgOwnerQuotaError(wrapped) {
+		t.Fatalf("wrapped owner quota error not detected: %v", wrapped)
+	}
+	if isUploadgQuotaError(wrapped) {
+		t.Fatalf("owner quota deferral must not trigger global quota breaker: %v", wrapped)
 	}
 }

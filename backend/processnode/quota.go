@@ -75,6 +75,20 @@ func clearUploadgQuotaOutage() {
 	uploadgQuotaUntil.Store(time.Time{})
 }
 
+// isUploadgOwnerQuotaError reports whether err means only the master's owning
+// Uploadg account is in quota cooldown (other accounts / jobs remain usable).
+// DownloadMaster joins per-host errors as strings, so match both the typed
+// sentinel and its message text.
+func isUploadgOwnerQuotaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errUploadgOwnerQuotaDeferred) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "uploadg master owner account is in daily download-quota cooldown")
+}
+
 // isUploadgQuotaError reports whether err is the Uploadg daily download
 // quota 429 (as opposed to a transient network/HTTP failure).
 func isUploadgQuotaError(err error) bool {
