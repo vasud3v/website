@@ -182,21 +182,31 @@ func (u *MewPocketUploader) UploadWithProgress(filePath string, progress Progres
 			link, err = u.uploadOnce(filePath)
 		}
 		if err == nil {
-			// Group the file in the operator's album. Best-effort: the upload
-			// itself already succeeded and the link is what the journal needs.
-			if album := u.albumFor(filePath); album != "" {
-				if aerr := u.addToAlbum(album, link); aerr != nil {
-					if strings.Contains(aerr.Error(), "limited to 500 files") {
-						// The album is full (hub cap: 500 files). Rotate: create a
-						// fresh album seeded with this file and publish it so every
-						// node groups into it from now on.
-						if rotated, rerr := u.rotateAlbum(filePath, album, link); rerr != nil {
-							logMewPocketAlbumFailure(fmt.Errorf("%w (rotation failed: %v)", aerr, rerr))
+			// Group the file in one of the 3 dedicated albums (video, thumbnail,
+			// or sprite/preview). If no album exists yet for this kind, create
+			// one seeded with this file and publish it fleet-wide. Best-effort:
+			// the upload itself already succeeded and the link is what matters.
+			if kind := mewPocketAlbumKind(filePath); kind != "" {
+				if album := u.albumFor(filePath); album != "" {
+					if aerr := u.addToAlbum(album, link); aerr != nil {
+						if strings.Contains(aerr.Error(), "limited to 500 files") {
+							// The album is full (hub cap: 500 files). Rotate: create a
+							// fresh album seeded with this file and publish it so every
+							// node groups into it from now on.
+							if rotated, rerr := u.rotateAlbum(filePath, album, link); rerr != nil {
+								logMewPocketAlbumFailure(fmt.Errorf("%w (rotation failed: %v)", aerr, rerr))
+							} else {
+								log.Printf("mewpocket: album %s is full — rotated to %s", album, rotated)
+							}
 						} else {
-							log.Printf("mewpocket: album %s is full — rotated to %s", album, rotated)
+							logMewPocketAlbumFailure(aerr)
 						}
+					}
+				} else if strings.TrimSpace(os.Getenv("MEWPOCKET_AUTO_CREATE_ALBUMS")) == "1" {
+					if created, cerr := u.createAlbumForKind(kind, "", link); cerr != nil {
+						logMewPocketAlbumFailure(cerr)
 					} else {
-						logMewPocketAlbumFailure(aerr)
+						log.Printf("mewpocket: created %s album %s", kind, created)
 					}
 				}
 			}
@@ -675,32 +685,50 @@ func (u *MewPocketUploader) postJSON(ctx context.Context, path string, body any,
 	return nil
 }
 
-// albumFor returns the album short the file belongs in: videos (masters) and
-// images (thumbnails/sprites/previews) are kept apart so the operator can find
-// and prune either class without touching the other.
+// albumFor returns the album short the file belongs in across the 3 dedicated
+// albums: videos, thumbnails, and sprites/previews.
 func (u *MewPocketUploader) albumFor(filePath string) string {
 	kind := mewPocketAlbumKind(filePath)
 	if kind == "" {
 		return ""
 	}
-	// A rotated album (the previous one hit the 500-file cap) is published
-	// fleet-wide in app_settings and wins over the env default.
-	if rotated := server.LoadMewPocketAlbum(kind); rotated != "" {
-		return rotated
+	// A created or rotated album is published fleet-wide in app_settings and
+	// wins over the env default.
+	if published := server.LoadMewPocketAlbum(kind); published != "" {
+		return published
 	}
-	if kind == "video" {
+	switch kind {
+	case "video":
 		return strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_VIDEO"))
+	case "thumbnail":
+		if v := strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_THUMBNAIL")); v != "" {
+			return v
+		}
+		return strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_IMAGE"))
+	case "sprite":
+		if v := strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_SPRITE")); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_PREVIEW")); v != "" {
+			return v
+		}
+		return strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_IMAGE"))
 	}
-	return strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_IMAGE"))
+	return ""
 }
 
-// mewPocketAlbumKind maps an extension to the album kind ("video"/"image").
+// mewPocketAlbumKind maps a file path to one of the 3 album kinds:
+// "video", "thumbnail", or "sprite" (covers both sprites and previews).
 func mewPocketAlbumKind(filePath string) string {
 	switch strings.ToLower(filepath.Ext(filePath)) {
 	case ".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v":
 		return "video"
 	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif":
-		return "image"
+		base := strings.ToLower(filepath.Base(filePath))
+		if strings.Contains(base, "sprite") || strings.Contains(base, "preview") {
+			return "sprite"
+		}
+		return "thumbnail"
 	}
 	return ""
 }
@@ -947,19 +975,31 @@ func DeleteMasterFile(link string) error {
 // createalbum needs at least one file) and publishes its short id fleet-wide.
 // Title: the old album's title plus a date stamp, read from the public album API.
 func (u *MewPocketUploader) rotateAlbum(filePath, oldShort, fileURL string) (string, error) {
+	return u.createAlbumForKind(mewPocketAlbumKind(filePath), oldShort, fileURL)
+}
+
+func (u *MewPocketUploader) createAlbumForKind(kind, oldShort, fileURL string) (string, error) {
 	name := mewPocketNameFromURL(fileURL)
 	if name == "" {
-		return "", fmt.Errorf("mewpocket rotate: no file name")
+		return "", fmt.Errorf("mewpocket album: no file name")
 	}
-	title := "chuglii " + mewPocketAlbumKind(filePath) + "s"
-	if oldTitle := u.albumTitle(oldShort); oldTitle != "" {
-		title = oldTitle
+	var title, desc string
+	switch kind {
+	case "video":
+		title = "Chuglii Videos"
+		desc = "Videos archived by the chuglii fleet"
+	case "sprite":
+		title = "Chuglii Sprites & Previews"
+		desc = "Sprites and previews for the chuglii fleet"
+	default:
+		title = "Chuglii Thumbnails"
+		desc = "Thumbnails for the chuglii fleet"
 	}
-	title = fmt.Sprintf("%s %s", title, time.Now().UTC().Format("2006-01-02"))
-
-	desc := "Thumbnails, sprites and previews for the chuglii fleet"
-	if mewPocketAlbumKind(filePath) == "video" {
-		desc = "Masters archived by the chuglii recording fleet"
+	if oldShort != "" {
+		if oldTitle := u.albumTitle(oldShort); oldTitle != "" {
+			title = oldTitle
+		}
+		title = fmt.Sprintf("%s %s", title, time.Now().UTC().Format("2006-01-02"))
 	}
 
 	var body bytes.Buffer
@@ -984,13 +1024,13 @@ func (u *MewPocketUploader) rotateAlbum(filePath, oldShort, fileURL string) (str
 	}
 	resp, err := u.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("mewpocket rotate: %w", err)
+		return "", fmt.Errorf("mewpocket createalbum: %w", err)
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, mewPocketMaxFieldLen))
 	resp.Body.Close()
 	text := strings.TrimSpace(string(raw))
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("mewpocket rotate: status %d: %s", resp.StatusCode, text)
+		return "", fmt.Errorf("mewpocket createalbum: status %d: %s", resp.StatusCode, text)
 	}
 	short := ""
 	if i := strings.LastIndex(text, "/a/"); i >= 0 {
@@ -1000,11 +1040,10 @@ func (u *MewPocketUploader) rotateAlbum(filePath, oldShort, fileURL string) (str
 		}
 	}
 	if short == "" {
-		return "", fmt.Errorf("mewpocket rotate: no album short in %q", text)
+		return "", fmt.Errorf("mewpocket createalbum: no album short in %q", text)
 	}
-	kind := mewPocketAlbumKind(filePath)
 	if err := server.PublishMewPocketAlbum(kind, short); err != nil {
-		return short, fmt.Errorf("mewpocket rotate: created %s but could not publish it: %w", short, err)
+		return short, fmt.Errorf("mewpocket createalbum: created %s but could not publish it: %w", short, err)
 	}
 	return short, nil
 }

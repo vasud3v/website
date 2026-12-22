@@ -209,10 +209,13 @@ jobs:
       # (2 GiB today): files above it are SKIPPED for this host, not failed, so
       # the Uploadg copy still happens. Raise both together.
       MEWPOCKET_MAX_FILE: ${{ secrets.MEWPOCKET_MAX_FILE || '2gb' }}
-      # Two albums on the host: masters (videos) and thumbnails/sprites/previews
-      # (images). Files are grouped automatically after every upload.
-      MEWPOCKET_ALBUM_VIDEO: ${{ secrets.MEWPOCKET_ALBUM_VIDEO || 'wtle11' }}
-      MEWPOCKET_ALBUM_IMAGE: ${{ secrets.MEWPOCKET_ALBUM_IMAGE || 'hn57i2' }}
+      # Three dedicated albums on MewPocket: videos, thumbnails, and sprites/previews.
+      # When blank, the uploader auto-creates each album and publishes its id
+      # fleet-wide in app_settings so every node reuses the same 3 albums.
+      MEWPOCKET_ALBUM_VIDEO: ${{ secrets.MEWPOCKET_ALBUM_VIDEO }}
+      MEWPOCKET_ALBUM_THUMBNAIL: ${{ secrets.MEWPOCKET_ALBUM_THUMBNAIL }}
+      MEWPOCKET_ALBUM_SPRITE: ${{ secrets.MEWPOCKET_ALBUM_SPRITE }}
+      MEWPOCKET_AUTO_CREATE_ALBUMS: '1'
       # GoFile transfer-tier accounts: comma-separated existing GoFile API
       # tokens. Uploads rotate across them; the processor tries each because a
       # direct GoFile CDN link is only readable by the account that owns it.

@@ -260,12 +260,13 @@ jobs:
           MEWPOCKET_BASE_URL: ${{ secrets.MEWPOCKET_BASE_URL || 'https://mew-pocket.de5.net' }}
           MEWPOCKET_USERHASH: ${{ secrets.MEWPOCKET_USERHASH }}
           MEWPOCKET_TOKEN: ${{ secrets.MEWPOCKET_TOKEN }}
-          # Albums for the files this node uploads. The PROCESSOR is what uploads
-          # thumbnails/sprites/previews, so without MEWPOCKET_ALBUM_IMAGE every
-          # MewPocket image landed ungrouped (2026-12-19: three thumbnails in the
-          # account, none in the album).
-          MEWPOCKET_ALBUM_VIDEO: ${{ secrets.MEWPOCKET_ALBUM_VIDEO || 'wtle11' }}
-          MEWPOCKET_ALBUM_IMAGE: ${{ secrets.MEWPOCKET_ALBUM_IMAGE || 'nxtcto' }}
+          # Three dedicated albums on MewPocket: videos, thumbnails, and sprites/previews.
+          # When blank, the uploader auto-creates each album and publishes its id
+          # fleet-wide in app_settings so every node reuses the same 3 albums.
+          MEWPOCKET_ALBUM_VIDEO: ${{ secrets.MEWPOCKET_ALBUM_VIDEO }}
+          MEWPOCKET_ALBUM_THUMBNAIL: ${{ secrets.MEWPOCKET_ALBUM_THUMBNAIL }}
+          MEWPOCKET_ALBUM_SPRITE: ${{ secrets.MEWPOCKET_ALBUM_SPRITE }}
+          MEWPOCKET_AUTO_CREATE_ALBUMS: '1'
           MEWPOCKET_DELETE_AFTER_FANOUT: '1'
           GOFILE_ACCOUNT_TOKENS: ${{ secrets.GOFILE_ACCOUNT_TOKENS }}
           GOFILE_ACCOUNT_TOKEN: ${{ secrets.GOFILE_ACCOUNT_TOKEN }}

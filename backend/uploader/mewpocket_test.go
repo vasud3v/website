@@ -424,31 +424,44 @@ func TestMewPocketLargeUsesPresignedMultipart(t *testing.T) {
 	}
 }
 
-// TestMewPocketAlbumsSplitVideosAndImages pins the operator's request: two
-// albums, one for videos and one for images.
+// TestMewPocketAlbumsSplitVideosAndImages pins the 3 dedicated albums:
+// videos, thumbnails, and sprites/previews.
 func TestMewPocketAlbumsSplitVideosAndImages(t *testing.T) {
 	clearTimedDisablesForTest()
 	hub := newFakeMewPocketHub(t, 8<<20)
 	t.Setenv("MEWPOCKET_ALBUM_VIDEO", "vidshort")
-	t.Setenv("MEWPOCKET_ALBUM_IMAGE", "imgshort")
+	t.Setenv("MEWPOCKET_ALBUM_THUMBNAIL", "thumbshort")
+	t.Setenv("MEWPOCKET_ALBUM_SPRITE", "spriteshort")
 
 	u := newTestMewPocketUploader(t, hub.srv.URL, "uh")
 
 	if _, err := u.UploadWithProgress(writeTempFile(t, "master.mp4", 1024), nil); err != nil {
 		t.Fatalf("video upload: %v", err)
 	}
-	if _, err := u.UploadWithProgress(writeTempFile(t, "thumb.jpg", 512), nil); err != nil {
-		t.Fatalf("image upload: %v", err)
+	if _, err := u.UploadWithProgress(writeTempFile(t, "clip.thumb.jpg", 512), nil); err != nil {
+		t.Fatalf("thumbnail upload: %v", err)
+	}
+	if _, err := u.UploadWithProgress(writeTempFile(t, "clip.sprite.jpg", 512), nil); err != nil {
+		t.Fatalf("sprite upload: %v", err)
+	}
+	if _, err := u.UploadWithProgress(writeTempFile(t, "clip.preview.webp", 512), nil); err != nil {
+		t.Fatalf("preview upload: %v", err)
 	}
 
-	if len(hub.albumAdds) != 2 {
-		t.Fatalf("album adds = %v, want 2", hub.albumAdds)
+	if len(hub.albumAdds) != 4 {
+		t.Fatalf("album adds = %v, want 4", hub.albumAdds)
 	}
 	if hub.albumAdds[0] != "vidshort:small123.mp4" {
 		t.Errorf("video album add = %q", hub.albumAdds[0])
 	}
-	if hub.albumAdds[1] != "imgshort:small123.mp4" {
-		t.Errorf("image album add = %q", hub.albumAdds[1])
+	if hub.albumAdds[1] != "thumbshort:small123.mp4" {
+		t.Errorf("thumbnail album add = %q", hub.albumAdds[1])
+	}
+	if hub.albumAdds[2] != "spriteshort:small123.mp4" {
+		t.Errorf("sprite album add = %q", hub.albumAdds[2])
+	}
+	if hub.albumAdds[3] != "spriteshort:small123.mp4" {
+		t.Errorf("preview album add = %q", hub.albumAdds[3])
 	}
 }
 
@@ -534,13 +547,14 @@ func TestArchiveWavesKeepExactlyOneCopy(t *testing.T) {
 	}
 }
 
-// TestMewPocketAlbumKindAndRotation pins the album routing: extensions map to
-// the video/image album kind, and a full album (hub cap: 500 files) rotates to
-// a fresh one instead of silently dropping grouping.
+// TestMewPocketAlbumKindAndRotation pins the album routing: files map to one
+// of the 3 album kinds (video, thumbnail, sprite/preview), and a full album
+// (hub cap: 500 files) rotates to a fresh one instead of silently dropping grouping.
 func TestMewPocketAlbumKindAndRotation(t *testing.T) {
 	cases := map[string]string{
 		"a.mp4": "video", "b.mkv": "video", "c.webm": "video",
-		"d.jpg": "image", "e.jpeg": "image", "f.webp": "image", "g.png": "image",
+		"d.jpg": "thumbnail", "e.jpeg": "thumbnail", "clip.thumb.jpg": "thumbnail", "g.png": "thumbnail",
+		"clip.sprite.jpg": "sprite", "clip.preview.webp": "sprite", "f.webp": "thumbnail",
 		"h.txt": "",
 	}
 	for name, want := range cases {
