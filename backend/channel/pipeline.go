@@ -781,13 +781,21 @@ func (p *Pipeline) stageUploadVideos(ch *Channel) error {
 		if len(primary) == 0 && len(fallback) == 0 {
 			return
 		}
+		done := map[string]bool{}
+		if p.FileHash != "" {
+			if completed, err := server.LoadCompletedHosts(p.FileHash); err == nil {
+				for _, h := range completed {
+					done[h] = true
+				}
+			}
+		}
 		journalResults := func(attempt []uploader.UploadResult) bool {
 			ok := false
 			for _, r := range attempt {
 				if r.Error != nil {
 					ch.Warn("master: [%s] %s: %v", r.Host, filename, r.Error)
 					if p.FileHash != "" {
-						_ = server.SaveJournalEntryWithAccount(p.FileHash, filename, r.Host, "failed", "", r.AccountKey, p.FileSize, r.Error.Error())
+						_ = server.SaveJournalEntryWithAccount(p.FileHash, filename, r.Host, masterUploadErrorStatus(r.Error), "", r.AccountKey, p.FileSize, r.Error.Error())
 					}
 					continue
 				}
@@ -797,17 +805,10 @@ func (p *Pipeline) stageUploadVideos(ch *Channel) error {
 						ch.Error("master: journal write failed for [%s]: %v", r.Host, jErr)
 					}
 				}
+				done[r.Host] = true
 				ok = true
 			}
 			return ok
-		}
-		done := map[string]bool{}
-		if p.FileHash != "" {
-			if completed, err := server.LoadCompletedHosts(p.FileHash); err == nil {
-				for _, h := range completed {
-					done[h] = true
-				}
-			}
 		}
 		pending := make([]string, 0, len(primary))
 		for _, h := range primary {
@@ -816,18 +817,26 @@ func (p *Pipeline) stageUploadVideos(ch *Channel) error {
 			}
 		}
 		primaryOK := false
+		durableOK := false
 		for _, h := range primary {
 			if done[h] {
 				primaryOK = true
-				break
+				if uploader.IsDurableMasterHost(h) {
+					durableOK = true
+				}
 			}
 		}
 		if len(pending) > 0 {
 			if journalResults(mu.UploadTo(filePath, pending)) {
 				primaryOK = true
+				for _, h := range pending {
+					if done[h] && uploader.IsDurableMasterHost(h) {
+						durableOK = true
+					}
+				}
 			}
 		}
-		if primaryOK {
+		if durableOK {
 			return
 		}
 		fbPending := make([]string, 0, len(fallback))
@@ -837,7 +846,11 @@ func (p *Pipeline) stageUploadVideos(ch *Channel) error {
 			}
 		}
 		if len(fbPending) > 0 {
-			ch.Warn("master: %s — all primary master hosts failed; trying emergency fallback %s", filename, fbPending[0])
+			if primaryOK {
+				ch.Warn("master: %s — only ephemeral GoFileMaster succeeded (no durable primary); trying emergency fallback %s", filename, fbPending[0])
+			} else {
+				ch.Warn("master: %s — all primary master hosts failed; trying emergency fallback %s", filename, fbPending[0])
+			}
 			journalResults(mu.UploadTo(filePath, fbPending))
 		}
 	}()

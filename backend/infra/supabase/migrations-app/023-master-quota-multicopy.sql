@@ -27,9 +27,13 @@ create table if not exists public.master_account_usage (
   downloads_used int not null default 0,
   bytes_uploaded bigint not null default 0,
   bytes_downloaded bigint not null default 0,
+  quota_exhausted_at timestamptz,
   updated_at timestamptz not null default now(),
   primary key (provider, account_key, day)
 );
+
+alter table public.master_account_usage
+  add column if not exists quota_exhausted_at timestamptz;
 
 create table if not exists public.master_account_reservations (
   id uuid primary key default gen_random_uuid(),
@@ -176,6 +180,11 @@ begin
      where mau.provider = p_provider and mau.account_key = v_acct and mau.day = v_day
      for update;
 
+    if v_row.quota_exhausted_at is not null
+       and v_row.quota_exhausted_at >= (v_day::timestamp at time zone 'UTC') then
+      continue;
+    end if;
+
     if p_upload_cap > 0 and (v_row.uploads_committed + v_row.uploads_reserved) >= p_upload_cap then
       continue;
     end if;
@@ -217,7 +226,7 @@ begin
       (provider, account_key, file_hash, filename, day, bytes, state, expires_at)
     values
       (p_provider, v_acct, coalesce(p_file_hash, ''), coalesce(p_filename, ''),
-       v_day, coalesce(p_bytes, 0), 'open', v_now + interval '4 hours')
+       v_day, coalesce(p_bytes, 0), 'open', v_now + interval '6 hours')
     returning id into v_rec_id;
 
     update public.master_account_usage mau
@@ -265,17 +274,27 @@ begin
   if r.state = 'committed' then
     return true;
   end if;
-  if r.state <> 'open' then
+  if r.state <> 'open' and r.state <> 'expired' then
     return false;
   end if;
 
   v_bytes := coalesce(p_bytes, r.bytes, 0);
-  update public.master_account_usage
-     set uploads_reserved = greatest(0, uploads_reserved - 1),
-         uploads_committed = uploads_committed + 1,
-         bytes_uploaded = bytes_uploaded + v_bytes,
-         updated_at = now()
-   where provider = r.provider and account_key = r.account_key and day = r.day;
+  if r.state = 'open' then
+    update public.master_account_usage
+       set uploads_reserved = greatest(0, uploads_reserved - 1),
+           uploads_committed = uploads_committed + 1,
+           bytes_uploaded = bytes_uploaded + v_bytes,
+           updated_at = now()
+     where provider = r.provider and account_key = r.account_key and day = r.day;
+  else
+    -- The sweep already refunded uploads_reserved for an expired lease; count
+    -- the completed upload as committed so daily usage is not undercounted.
+    update public.master_account_usage
+       set uploads_committed = uploads_committed + 1,
+           bytes_uploaded = bytes_uploaded + v_bytes,
+           updated_at = now()
+     where provider = r.provider and account_key = r.account_key and day = r.day;
+  end if;
 
   update public.master_account_reservations
      set state = 'committed',
@@ -373,7 +392,8 @@ begin
     update public.upload_journal
        set downloaded_at = coalesce(downloaded_at, now())
      where file_hash = p_file_hash
-       and status = 'success';
+       and status = 'success'
+       and host in ('Uploadg','GoFileMaster','AnonDrop','Yukisbox','MewPocket','Origrid','FreeDL','Hxfile');
   end if;
 
   return true;
@@ -382,3 +402,101 @@ $$;
 
 revoke all on function public.record_master_download(text, text, text, text, bigint) from public, anon, authenticated;
 grant execute on function public.record_master_download(text, text, text, text, bigint) to service_role;
+
+drop function if exists public.mark_master_account_exhausted(text, text);
+create or replace function public.mark_master_account_exhausted(
+  p_provider text,
+  p_account_key text
+) returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_day date := (now() at time zone 'UTC')::date;
+begin
+  if coalesce(p_provider, '') = '' or coalesce(p_account_key, '') = '' then
+    return false;
+  end if;
+  insert into public.master_account_usage (provider, account_key, day)
+  values (p_provider, p_account_key, v_day)
+  on conflict (provider, account_key, day) do nothing;
+
+  update public.master_account_reservations
+     set state = 'expired'
+   where provider = p_provider
+     and account_key = p_account_key
+     and state = 'open'
+     and day = v_day;
+
+  update public.master_account_usage
+     set uploads_reserved = 0,
+         quota_exhausted_at = now(),
+         updated_at = now()
+   where provider = p_provider
+     and account_key = p_account_key
+     and day = v_day;
+  return true;
+end;
+$$;
+revoke all on function public.mark_master_account_exhausted(text, text) from public, anon, authenticated;
+grant execute on function public.mark_master_account_exhausted(text, text) to service_role;
+
+drop function if exists public.record_provider_traffic(text, text, bigint, boolean);
+create or replace function public.record_provider_traffic(
+  p_provider text,
+  p_account_key text,
+  p_bytes bigint,
+  p_upload boolean
+) returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_day date := (now() at time zone 'UTC')::date;
+begin
+  if coalesce(p_provider, '') = '' or coalesce(p_account_key, '') = '' then
+    return false;
+  end if;
+  insert into public.master_account_usage (provider, account_key, day)
+  values (p_provider, p_account_key, v_day)
+  on conflict (provider, account_key, day) do nothing;
+  update public.master_account_usage
+     set bytes_uploaded = bytes_uploaded + case when coalesce(p_upload, false) then greatest(0, coalesce(p_bytes, 0)) else 0 end,
+         bytes_downloaded = bytes_downloaded + case when coalesce(p_upload, false) then 0 else greatest(0, coalesce(p_bytes, 0)) end,
+         updated_at = now()
+   where provider = p_provider and account_key = p_account_key and day = v_day;
+  return true;
+end;
+$$;
+revoke all on function public.record_provider_traffic(text, text, bigint, boolean) from public, anon, authenticated;
+grant execute on function public.record_provider_traffic(text, text, bigint, boolean) to service_role;
+
+drop function if exists public.reconcile_master_outstanding();
+create or replace function public.reconcile_master_outstanding()
+returns int
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  n int := 0;
+begin
+  update public.upload_journal uj
+     set downloaded_at = coalesce(uj.downloaded_at, now())
+   where uj.status = 'success'
+     and uj.downloaded_at is null
+     and uj.account_key is not null
+     and uj.host in ('Uploadg','GoFileMaster','AnonDrop','Yukisbox','MewPocket')
+     and exists (
+       select 1 from public.processing_queue q
+        where q.file_hash = uj.file_hash
+          and q.status = 'done'
+     );
+  get diagnostics n = row_count;
+  return n;
+end;
+$$;
+revoke all on function public.reconcile_master_outstanding() from public, anon, authenticated;
+grant execute on function public.reconcile_master_outstanding() to service_role;

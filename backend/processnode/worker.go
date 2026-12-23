@@ -569,10 +569,18 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 			return err
 		}
 		logf("processing: %s published from journal (%d hosts, no master download)", filename, len(jLinks))
+		if job.FileHash != "" {
+			if rerr := client.RecordMasterDownload(job.FileHash, "journal", "", "", fileSize); rerr != nil {
+				warnf("processing: could not clear master outstanding reserve for %s: %v", filename, rerr)
+			}
+		}
 		// Promote from the persisted master cache if it survived the last run.
 		cached := cacheFilePath(cfg, job)
 		if st, serr := os.Stat(cached); serr != nil || st.Size() == 0 {
 			cached = ""
+		}
+		if cached != "" {
+			scheduleMasterRepair(client, job, cached, rec.Filesize, logf, warnf)
 		}
 		cleanupMewPocketMaster(job, cached, logf, warnf)
 		cleanupGoFileMaster(job, cached, logf, warnf)
@@ -621,6 +629,13 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 		return fmt.Errorf("master file missing after download: %w", err)
 	}
 	logf("processing: %s master ready (%d bytes) in %s", filename, st0.Size(), downloadDur.Round(time.Millisecond))
+	if masterHost == "" && fileHash != "" {
+		// Cached-master retry skips DownloadMasterCopies; still clear the
+		// journal's outstanding-unread reserve so quota accounting cannot leak.
+		if rerr := client.RecordMasterDownload(fileHash, "cache", "", "", st0.Size()); rerr != nil {
+			warnf("processing: could not clear master outstanding reserve for %s: %v", filename, rerr)
+		}
+	}
 	// Only a successful UPLOADG read proves the Uploadg quota outage is over —
 	// a MewPocket read says nothing about it. Clearing the fleet state on a
 	// MewPocket download made the recorders go back to Uploadg-only archives
@@ -731,6 +746,9 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 		remuxDur.Milliseconds(), tout.dur.Milliseconds(), uploadDur.Milliseconds(),
 		float64(fileSize)/(1<<20), len(links2))
 	logf("processing: %s uploaded to %d playback hosts and saved", filename, len(links2))
+	// Backfill any primary master copy that was skipped at recording time (e.g.
+	// Uploadg upload budget exhausted) while the raw master is still cached.
+	scheduleMasterRepair(client, job, rawPath, st0.Size(), logf, warnf)
 	// The MewPocket/GoFile copies are transfer buffers: the recording is now on
 	// the playback hosts, so free that storage. Pass rawPath so promoting a sole
 	// master preserves the untouched original recording in Uploadg.
@@ -944,6 +962,11 @@ func maintenanceLoop(ctx context.Context, client *database.Client, cfg *Config) 
 			msg := fmt.Sprintf("%s auto-reopened %d failed job(s) (exhausted retries, transient errors)", cfg.NodeID, n)
 			cfg.Logger.Info("[%s] maintenance: %s", cfg.NodeID, msg)
 			sendAlert(cfg, msg)
+		}
+		if n, rerr := client.ReconcileMasterOutstanding(); rerr != nil {
+			cfg.Logger.Warn("[%s] maintenance master outstanding reconcile: %v", cfg.NodeID, rerr)
+		} else if n > 0 {
+			cfg.Logger.Info("[%s] maintenance cleared %d stale master outstanding reserve row(s)", cfg.NodeID, n)
 		}
 		p, pr, f, d, err := client.GetProcessingQueueStats()
 		if err != nil {
@@ -1375,34 +1398,76 @@ func cleanupMewPocketMaster(job *database.ProcessingJob, localPath string, logf,
 // promoteSoleMasterToArchive moves a fallback-tier-only master into the
 // permanent Uploadg archive. It reports whether the recording now has a master
 // elsewhere, i.e. whether the transfer copy may be deleted.
+func journalHasDurableMaster(entries []database.UploadJournal) bool {
+	for _, e := range entries {
+		if e.Status == "success" && e.Link != "" && uploader.IsDurableMasterHost(e.Host) {
+			return true
+		}
+	}
+	return false
+}
+
 func promoteSoleMasterToArchive(job *database.ProcessingJob, localPath, host string, logf, warnf func(string, ...any)) bool {
 	if host == "" {
 		host = "fallback host"
 	}
-	if !uploader.UploadgTokenConfigured() {
-		logf("processing: %s kept on %s (no UPLOADG_TOKEN here, so it cannot be moved to the permanent archive)", job.Filename, host)
-		return false
-	}
 	path := localPath
-	if st, err := os.Stat(path); path == "" || err != nil || st.Size() == 0 {
+	st, err := os.Stat(path)
+	if path == "" || err != nil || st.Size() == 0 {
 		logf("processing: %s kept on %s (no local master to promote)", job.Filename, host)
 		return false
 	}
-	up := uploader.NewUploadgUploader(strings.Join(uploader.UploadgTokens(), ","))
-	// This upload is the only path to a permanent master for the recording, so
-	// it waits for a free Uploadg slot (up to 15 min) instead of reporting the
-	// host busy after the default 2 minutes — that is what stranded the copy on
-	// MewPocket and filled its 5 GiB quota on 2026-12-19.
-	link, err := up.UploadForArchive(path, nil)
-	if err != nil || strings.TrimSpace(link) == "" {
-		warnf("processing: %s kept on %s (could not move it to Uploadg: %v)", job.Filename, host, err)
+	entries, _ := server.LoadJournalByHash(job.FileHash)
+	if journalHasDurableMaster(entries) {
+		return true
+	}
+	done := map[string]bool{}
+	for _, e := range entries {
+		if e.Status == "success" && e.Link != "" {
+			done[e.Host] = true
+		}
+	}
+	mu := uploader.NewMastersUploader()
+	primary := mu.PrimaryHostsForSize(st.Size())
+	pending := make([]string, 0, len(primary))
+	for _, h := range primary {
+		if !done[h] && !strings.EqualFold(h, host) {
+			pending = append(pending, h)
+		}
+	}
+	if len(pending) == 0 {
+		logf("processing: %s kept on %s (no primary master host available to promote to)", job.Filename, host)
 		return false
 	}
-	if jerr := server.SaveJournalEntryWithAccount(job.FileHash, job.Filename, "Uploadg", "success", link, up.LastAccountKey(), 0, "promoted from "+host+" after fan-out"); jerr != nil {
-		warnf("processing: %s is on Uploadg but the journal did not record it: %v", job.Filename, jerr)
+	logf("processing: %s promoting sole %s copy to primary hosts %s", job.Filename, host, strings.Join(pending, ","))
+	results := mu.UploadTo(path, pending)
+	durableOK := false
+	for _, r := range results {
+		status := "failed"
+		errMsg := ""
+		if r.Error != nil {
+			errMsg = r.Error.Error()
+			if strings.Contains(strings.ToLower(errMsg), "daily upload budget exhausted") {
+				status = "skipped_quota"
+			}
+			warnf("processing: promote %s [%s] failed: %v", job.Filename, r.Host, r.Error)
+		} else {
+			status = "success"
+			if uploader.IsDurableMasterHost(r.Host) {
+				durableOK = true
+			}
+			logf("processing: %s moved/promoted to %s — %s", job.Filename, r.Host, r.DownloadLink)
+		}
+		if job.FileHash != "" {
+			if jerr := server.SaveJournalEntryWithAccount(job.FileHash, job.Filename, r.Host, status, r.DownloadLink, r.AccountKey, st.Size(), errMsg); jerr != nil {
+				warnf("processing: promote journal write failed for %s/%s: %v", job.Filename, r.Host, jerr)
+			}
+		}
 	}
-	logf("processing: %s moved from %s to Uploadg (permanent archive) — transfer copy will be dropped", job.Filename, host)
-	return true
+	if !durableOK {
+		warnf("processing: %s kept on %s (no durable primary promotion succeeded)", job.Filename, host)
+	}
+	return durableOK
 }
 
 // promoteSoleMasterToUploadg is the historical MewPocket call signature kept

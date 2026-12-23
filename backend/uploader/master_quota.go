@@ -186,6 +186,10 @@ func reserveMasterUploadAtomically(provider string, tokens []string, policy mast
 		WindowDays:        policy.WindowDays,
 	})
 	if err != nil {
+		if quotaRPCUnavailable(err) {
+			fmt.Printf("warn: %s quota RPC unavailable (%v) — falling back to local rotation until migration 023 is applied\n", provider, err)
+			return nil, nil
+		}
 		return nil, fmt.Errorf("%s quota ledger unavailable: %w", provider, err)
 	}
 	if res == nil || res.AccountKey == "" || res.ReservationID == "" {
@@ -220,4 +224,23 @@ func tokensExcluding(provider string, tokens []string, excluded map[string]bool)
 		out = append(out, tok)
 	}
 	return out
+}
+
+// quotaRPCUnavailable recognizes a missing PostgREST function/schema (e.g. a
+// database restored without migration 023) so uploaders can fall back instead
+// of disabling Uploadg/GoFile entirely.
+func quotaRPCUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"pgrst202", "could not find the function", "schema cache",
+		"does not exist", "function public.reserve_master_upload",
+	} {
+		if strings.Contains(m, needle) {
+			return true
+		}
+	}
+	return false
 }

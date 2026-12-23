@@ -29,6 +29,7 @@ import (
 	"sync"
 
 	"github.com/teacat/chaturbate-dvr/internal"
+	"github.com/teacat/chaturbate-dvr/server"
 	"github.com/teacat/chaturbate-dvr/uploader"
 	"time"
 )
@@ -84,26 +85,137 @@ type MasterCopy struct {
 // have several byte-identical master copies. Quota-free hosts come first to
 // preserve Uploadg's per-account daily download allowance; every failure falls
 // through immediately to the next copy.
+type downloadHostStat struct {
+	mu            sync.Mutex
+	failures      int
+	cooldownUntil time.Time
+	ewmaBps       float64
+}
+
+var (
+	downloadHostStatsMu sync.Mutex
+	downloadHostStats   = map[string]*downloadHostStat{}
+)
+
+func downloadHostStatFor(host string) *downloadHostStat {
+	downloadHostStatsMu.Lock()
+	defer downloadHostStatsMu.Unlock()
+	st := downloadHostStats[host]
+	if st == nil {
+		st = &downloadHostStat{}
+		downloadHostStats[host] = st
+	}
+	return st
+}
+
+func downloadHostCooling(host string) bool {
+	st := downloadHostStatFor(host)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.cooldownUntil.After(time.Now())
+}
+
+func downloadHostSpeedBps(host string) float64 {
+	st := downloadHostStatFor(host)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.cooldownUntil.After(time.Now()) {
+		return 0
+	}
+	return st.ewmaBps
+}
+
+func recordDownloadHostFailure(host string, err error) {
+	if host == "" {
+		return
+	}
+	// Uploadg quota exhaustion is account-scoped, not a host outage: keep
+	// other Uploadg accounts and copies usable.
+	if host == "Uploadg" && isUploadgQuotaError(err) {
+		return
+	}
+	st := downloadHostStatFor(host)
+	st.mu.Lock()
+	st.failures++
+	if st.failures >= 3 {
+		st.failures = 0
+		st.cooldownUntil = time.Now().Add(5 * time.Minute)
+	}
+	st.mu.Unlock()
+}
+
+func recordDownloadHostSuccess(host string, bytes int64, dur time.Duration) {
+	if host == "" {
+		return
+	}
+	st := downloadHostStatFor(host)
+	st.mu.Lock()
+	st.failures = 0
+	st.cooldownUntil = time.Time{}
+	if bytes > 0 && dur > 0 {
+		bps := float64(bytes) / dur.Seconds()
+		if st.ewmaBps <= 0 {
+			st.ewmaBps = bps
+		} else {
+			st.ewmaBps = 0.3*bps + 0.7*st.ewmaBps
+		}
+	}
+	st.mu.Unlock()
+}
+
+func resetDownloadHostStatsForTest() {
+	downloadHostStatsMu.Lock()
+	downloadHostStats = map[string]*downloadHostStat{}
+	downloadHostStatsMu.Unlock()
+}
+
+// knownMasterDownloadHosts lists hosts with an actual downloader switch branch.
+// Unsupported historical hosts are never attempted.
+var knownMasterDownloadHosts = map[string]bool{
+	"AnonDrop": true, "Yukisbox": true, "Uploadg": true, "GoFileMaster": true,
+	"MewPocket": true, "Origrid": true, "FreeDL": true,
+}
+
 func masterOrderCopies(copies map[string]MasterCopy) []string {
 	order := []string{"AnonDrop", "Yukisbox", "Uploadg", "GoFileMaster", "MewPocket", "Origrid", "FreeDL"}
 	if _, armed := uploadgQuotaOutageActive(); armed {
-		// While the Uploadg download-quota breaker is armed, defer Uploadg
-		// until after the free/transfer copies.
 		order = []string{"AnonDrop", "Yukisbox", "MewPocket", "GoFileMaster", "Uploadg", "Origrid", "FreeDL"}
 	}
-	// Append any future/unlisted host names deterministically.
-	seen := map[string]bool{}
-	for _, h := range order {
-		seen[h] = true
-	}
-	extra := make([]string, 0)
-	for h := range copies {
-		if !seen[h] {
-			extra = append(extra, h)
+	// If AnonDrop has proven slow (>2x slower than Uploadg) and Uploadg is
+	// healthy, let the faster quota-limited host go first. With no measured
+	// stats yet, the quota-free baseline order is preserved.
+	if copies["AnonDrop"].Link != "" && copies["Uploadg"].Link != "" {
+		anonFast := downloadHostSpeedBps("AnonDrop")
+		upFast := downloadHostSpeedBps("Uploadg")
+		if anonFast > 0 && upFast > 2*anonFast && !downloadHostCooling("Uploadg") && !downloadHostCooling("AnonDrop") {
+			for i, h := range order {
+				if h == "Uploadg" {
+					order = append(order[:i], order[i+1:]...)
+					break
+				}
+			}
+			for i, h := range order {
+				if h == "AnonDrop" {
+					order = append(order[:i], order[i+1:]...)
+					break
+				}
+			}
+			order = append([]string{"Uploadg", "AnonDrop"}, order...)
 		}
 	}
-	sort.Strings(extra)
-	return append(order, extra...)
+	active := make([]string, 0, len(order))
+	cooling := make([]string, 0, len(order))
+	for _, h := range order {
+		if !knownMasterDownloadHosts[h] {
+			continue
+		}
+		if downloadHostCooling(h) {
+			cooling = append(cooling, h)
+		} else {
+			active = append(active, h)
+		}
+	}
+	return append(active, cooling...)
 }
 
 func anyCopyRemaining(copies map[string]MasterCopy, hosts []string) bool {
@@ -146,6 +258,7 @@ func DownloadMasterCopies(ctx context.Context, copies map[string]MasterCopy, des
 		}
 		tried = true
 		logf("processing: downloading master from %s: %s", host, copy.Link)
+		dlStarted := time.Now()
 		part := dest + ".part"
 		// Keep an existing partial file: downloads resume with Range requests
 		// across job retries / host failover. Only a hash mismatch or a
@@ -175,6 +288,7 @@ func DownloadMasterCopies(ctx context.Context, copies map[string]MasterCopy, des
 			err = verifyDownloadedFile(part, expectedHash)
 		}
 		if err != nil {
+			recordDownloadHostFailure(host, err)
 			if isPermanentDownloadError(err) {
 				os.Remove(part)
 			}
@@ -191,10 +305,15 @@ func DownloadMasterCopies(ctx context.Context, copies map[string]MasterCopy, des
 			logf("processing: %s download failed: %v", host, err)
 			continue
 		}
+		var dlBytes int64
+		if st, serr := os.Stat(part); serr == nil {
+			dlBytes = st.Size()
+		}
 		if rnErr := os.Rename(part, dest); rnErr != nil {
 			os.Remove(part)
 			return MasterCopy{}, fmt.Errorf("rename downloaded file: %w", rnErr)
 		}
+		recordDownloadHostSuccess(host, dlBytes, time.Since(dlStarted))
 		copy.Host = host
 		return copy, nil
 	}
@@ -234,8 +353,22 @@ func downloadUploadgKnownAccount(ctx context.Context, shareURL, filename, dest, 
 	}
 	if isUploadgQuotaError(err) {
 		markUploadgTokenQuota(token)
+		markUploadgAccountExhausted(token, logf)
 	}
 	return err
+}
+
+func markUploadgAccountExhausted(token string, logf func(string, ...any)) {
+	db := server.GetDBClient()
+	if db == nil {
+		return
+	}
+	key := uploader.MasterAccountKey(uploader.MasterQuotaProviderUploadg, token)
+	if err := db.MarkMasterAccountExhausted(uploader.MasterQuotaProviderUploadg, key); err != nil {
+		if logf != nil {
+			logf("processing: could not mark Uploadg account %s exhausted in quota ledger: %v", key, err)
+		}
+	}
 }
 
 func uploadgTokenForAccountKey(accountKey string) string {
@@ -976,6 +1109,7 @@ func downloadUploadg(ctx context.Context, shareURL, filename, dest string, logf 
 		}
 		if isUploadgQuotaError(err) {
 			markUploadgTokenQuota(tok)
+			markUploadgAccountExhausted(tok, logf)
 			quotaSeen = true
 			// Say what actually happens next: the old unconditional "trying the
 			// next account" was misleading when only one token was configured

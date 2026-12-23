@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/teacat/chaturbate-dvr/server"
 )
 
 var (
@@ -100,7 +103,8 @@ func (u *GoFileUploader) UploadWithProgress(filePath string, progress ProgressFu
 		// configured GoFile accounts (GOFILE_ACCOUNT_TOKENS/GOFILE_ACCOUNT_TOKEN)
 		// so the file is owned by an account instead of an anonymous guest;
 		// with no tokens configured this stays the old anonymous upload.
-		downloadLink, err = u.uploadFile(server, filePath, nextGoFileToken(), progress)
+		token := nextGoFileToken()
+		downloadLink, err = u.uploadFile(server, filePath, token, progress)
 		if err != nil {
 			lastErr = fmt.Errorf("upload file: %w", err)
 			if isUploadRateLimited(err) {
@@ -118,7 +122,12 @@ func (u *GoFileUploader) UploadWithProgress(filePath string, progress ProgressFu
 			return "", lastErr
 		}
 
-		// Success!
+		// Success! Playback GoFile uploads share GOFILE_ACCOUNT_TOKENS with
+		// GoFileMaster; record their bytes in the shared provider ledger so an
+		// enabled 30-day GoFile traffic budget includes playback traffic too.
+		if token != "" {
+			go recordGoFilePlaybackTraffic(token, filePath)
+		}
 		return downloadLink, nil
 	}
 
@@ -259,4 +268,19 @@ func (u *GoFileUploader) uploadFile(server, filePath, token string, progress Pro
 	}
 
 	return uploadResp.Data.DownloadPage, nil
+}
+
+func recordGoFilePlaybackTraffic(token, filePath string) {
+	client := server.GetDBClient()
+	if client == nil || strings.TrimSpace(token) == "" {
+		return
+	}
+	fi, err := os.Stat(filePath)
+	if err != nil || fi.Size() <= 0 {
+		return
+	}
+	key := MasterAccountKey(MasterQuotaProviderGoFile, token)
+	if err := client.RecordProviderTraffic(MasterQuotaProviderGoFile, key, fi.Size(), true); err != nil {
+		fmt.Printf("warn: record GoFile playback traffic failed: %v\n", err)
+	}
 }

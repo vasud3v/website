@@ -98,3 +98,16 @@ func TestPrimaryAndEmergencyMasterHosts(t *testing.T) {
 		t.Fatalf("4 GiB primary hosts = %v", big)
 	}
 }
+
+func TestIsDurableMasterHost(t *testing.T) {
+	for _, h := range []string{"Uploadg", AnonDropHost, YukisboxHost} {
+		if !IsDurableMasterHost(h) {
+			t.Fatalf("%s must be durable", h)
+		}
+	}
+	for _, h := range []string{"GoFileMaster", "MewPocket", "Origrid", ""} {
+		if IsDurableMasterHost(h) {
+			t.Fatalf("%s must not be durable", h)
+		}
+	}
+}

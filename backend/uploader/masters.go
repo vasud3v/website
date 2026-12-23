@@ -93,6 +93,14 @@ var masterHostSet = func() map[string]bool {
 	return m
 }()
 
+// IsDurableMasterHost reports whether a successful copy on host satisfies the
+// durable-archive gate for deleting the recorder's local file. GoFileMaster is
+// a temporary transfer tier (10-day inactivity expiry / traffic limits), so a
+// GoFile-only success keeps the local file and triggers MewPocket fallback.
+func IsDurableMasterHost(host string) bool {
+	return host == "Uploadg" || host == AnonDropHost || host == YukisboxHost
+}
+
 // IsMasterHost reports whether the given host is an archive-tier host whose
 // links must be journaled but never shown on the site (download-page link
 // shapes). PeeStream is a fan-out master but NOT journal-classified — its

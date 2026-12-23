@@ -57,6 +57,9 @@ var (
 	anonDropCachedKey string
 
 	anonDropUploadRR atomic.Uint64
+
+	anonDropBadKeysMu sync.Mutex
+	anonDropBadKeys   = map[string]time.Time{}
 )
 
 // AnonDropUploader uploads a recording through AnonDrop's chunked upload API
@@ -209,6 +212,57 @@ func (u *AnonDropUploader) AnonDropKey() (string, error) {
 	return tok, nil
 }
 
+func markAnonDropKeyBad(key string, cooldown time.Duration) {
+	if key == "" {
+		return
+	}
+	if cooldown <= 0 {
+		cooldown = 10 * time.Minute
+	}
+	anonDropBadKeysMu.Lock()
+	anonDropBadKeys[key] = time.Now().Add(cooldown)
+	anonDropBadKeysMu.Unlock()
+}
+
+func anonDropKeyHealthy(key string) bool {
+	anonDropBadKeysMu.Lock()
+	until, ok := anonDropBadKeys[key]
+	anonDropBadKeysMu.Unlock()
+	return !ok || !until.After(time.Now())
+}
+
+// uploadKeyCandidates returns keys in round-robin order, healthy keys first.
+// With no ANONDROP_KEYS/ANONDROP_KEY configured it falls back to the single
+// legacy/auto-registered key.
+func (u *AnonDropUploader) uploadKeyCandidates() ([]string, error) {
+	keys := AnonDropKeys()
+	if len(keys) == 0 {
+		k, err := u.AnonDropKey()
+		if err != nil {
+			return nil, err
+		}
+		return []string{k}, nil
+	}
+	start := int(anonDropUploadRR.Add(1)-1) % len(keys)
+	rotated := make([]string, 0, len(keys))
+	for i := 0; i < len(keys); i++ {
+		rotated = append(rotated, keys[(start+i)%len(keys)])
+	}
+	healthy := make([]string, 0, len(rotated))
+	unhealthy := make([]string, 0)
+	for _, k := range rotated {
+		if anonDropKeyHealthy(k) {
+			healthy = append(healthy, k)
+		} else {
+			unhealthy = append(unhealthy, k)
+		}
+	}
+	if len(healthy) == 0 {
+		return rotated, nil
+	}
+	return append(healthy, unhealthy...), nil
+}
+
 // Upload is the non-progress convenience wrapper.
 func (u *AnonDropUploader) Upload(filePath string) (string, error) {
 	return u.UploadWithProgress(filePath, nil)
@@ -247,33 +301,53 @@ func (u *AnonDropUploader) UploadWithProgress(filePath string, progress Progress
 	}()
 	name := filepath.Base(filePath)
 
-	key, err := u.nextUploadKey()
+	candidates, err := u.uploadKeyCandidates()
 	if err != nil {
 		return "", fmt.Errorf("anondrop: %w", err)
 	}
+	var key, session string
+	var initErr error
+	for _, cand := range candidates {
+		initURL := anonDropBaseURL() + "/initiateupload?key=" + url.QueryEscape(cand) +
+			"&filename=" + url.QueryEscape(name)
+		req, reqErr := http.NewRequest(http.MethodGet, initURL, nil)
+		if reqErr != nil {
+			initErr = fmt.Errorf("anondrop: initiate: %w", reqErr)
+			continue
+		}
+		req.Header.Set("User-Agent", defaultUserAgent)
+		resp, respErr := u.request(req)
+		if respErr != nil {
+			initErr = fmt.Errorf("anondrop: initiate: %w", respErr)
+			continue
+		}
+		initBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+				markAnonDropKeyBad(cand, 0)
+			}
+			initErr = fmt.Errorf("anondrop: initiate HTTP %d: %s", resp.StatusCode, snippet(initBody))
+			continue
+		}
+		sess := strings.TrimSpace(string(initBody))
+		if !anonDropSessionRe.MatchString(sess) {
+			initErr = fmt.Errorf("anondrop: initiate returned no session hash: %s", snippet(initBody))
+			continue
+		}
+		key = cand
+		session = sess
+		break
+	}
+	if session == "" {
+		if initErr == nil {
+			initErr = fmt.Errorf("anondrop: initiate failed for all keys")
+		}
+		return "", initErr
+	}
 	selectedKey := key
-
-	// 1. initiate upload session
-	initURL := anonDropBaseURL() + "/initiateupload?key=" + url.QueryEscape(key) +
-		"&filename=" + url.QueryEscape(name)
-	req, err := http.NewRequest(http.MethodGet, initURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("anondrop: initiate: %w", err)
-	}
-	req.Header.Set("User-Agent", defaultUserAgent)
-	resp, err := u.request(req)
-	if err != nil {
-		return "", fmt.Errorf("anondrop: initiate: %w", err)
-	}
-	initBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("anondrop: initiate HTTP %d: %s", resp.StatusCode, snippet(initBody))
-	}
-	session := strings.TrimSpace(string(initBody))
-	if !anonDropSessionRe.MatchString(session) {
-		return "", fmt.Errorf("anondrop: initiate returned no session hash: %s", snippet(initBody))
-	}
+	var req *http.Request
+	var resp *http.Response
 
 	// 2. upload chunks in parallel (raw octet-stream, 9 MiB each)
 	file, err := os.Open(filePath)
@@ -348,6 +422,9 @@ func (u *AnonDropUploader) UploadWithProgress(filePath string, progress Progress
 	endBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+			markAnonDropKeyBad(selectedKey, 0)
+		}
 		return "", fmt.Errorf("anondrop: endupload HTTP %d: %s", resp.StatusCode, snippet(endBody))
 	}
 	link = parseAnonDropLink(endBody)
@@ -548,6 +625,18 @@ func (u *AnonDropUploader) DeleteLinkWithAccount(link, accountKey string) error 
 		}
 		if !found {
 			ordered = append(ordered, k)
+		}
+	}
+	if shared := strings.TrimSpace(server.LoadAnonDropKey()); shared != "" {
+		found := false
+		for _, o := range ordered {
+			if o == shared {
+				found = true
+				break
+			}
+		}
+		if !found {
+			ordered = append(ordered, shared)
 		}
 	}
 	var lastErr error

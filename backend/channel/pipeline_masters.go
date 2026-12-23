@@ -3,6 +3,7 @@ package channel
 import (
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,16 @@ import (
 // row, downloads the master copy from an archive host, ffmpeg-processes it
 // (faststart remux + thumbnails/sprite/preview) and uploads it to every
 // playback video host.
+
+func masterUploadErrorStatus(err error) string {
+	if err == nil {
+		return "success"
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "daily upload budget exhausted") {
+		return "skipped_quota"
+	}
+	return "failed"
+}
 
 // stageUploadMasters uploads the recording to all primary master-archive hosts
 // in parallel, journaling every host result (journal-only: master links never
@@ -211,7 +222,7 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 			status := "success"
 			errMsg := ""
 			if r.Error != nil {
-				status = "failed"
+				status = masterUploadErrorStatus(r.Error)
 				errMsg = r.Error.Error()
 			}
 			if p.FileHash != "" {
@@ -251,10 +262,13 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 
 		mu2.Lock()
 		primaryOK := false
+		durableOK := false
 		for _, h := range primaryAvail {
 			if done[h] {
 				primaryOK = true
-				break
+				if uploader.IsDurableMasterHost(h) {
+					durableOK = true
+				}
 			}
 		}
 		fbPending := make([]string, 0, len(fallbackAvail))
@@ -265,12 +279,16 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 		}
 		fbDone := len(fallbackAvail) > 0 && done[fallbackAvail[0]]
 		mu2.Unlock()
-		if primaryOK {
+		if durableOK {
 			return nil
 		}
 
 		if len(fbPending) > 0 {
-			ch.Warn("master: %s — all primary master hosts failed; trying emergency fallback %s", filename, fbPending[0])
+			if primaryOK {
+				ch.Warn("master: %s — only ephemeral GoFileMaster succeeded (no durable primary); trying emergency fallback %s", filename, fbPending[0])
+			} else {
+				ch.Warn("master: %s — all primary master hosts failed; trying emergency fallback %s", filename, fbPending[0])
+			}
 			attempt := mu.UploadTo(filePath, fbPending)
 			if journalAttempt(attempt) {
 				return nil
@@ -279,6 +297,9 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 			return nil
 		}
 
+		if primaryOK {
+			return fmt.Errorf("no durable primary master for %s (only ephemeral GoFileMaster copy; local file kept)", filename)
+		}
 		return fmt.Errorf("all primary master hosts failed for %s (MewPocket fallback unavailable or failed)", filename)
 	}, WithUploadSem(), WithMaxAttempts(3), WithBaseBackoff(channelUploadRetryDelay))
 

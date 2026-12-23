@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestAnonDropMultiKeyRotationAndOwnerDelete(t *testing.T) {
@@ -108,4 +109,64 @@ func TestAnonDropMultiKeyRotationAndOwnerDelete(t *testing.T) {
 		t.Fatalf("delete used key %q, want key-two", got)
 	}
 	mu.Unlock()
+}
+
+func TestAnonDropUploadKeyFailoverMarksBadKey(t *testing.T) {
+	oldBase := anonDropBase
+	t.Cleanup(func() { anonDropBase = oldBase })
+	t.Setenv("ANONDROP_KEYS", "bad-key,good-key")
+	t.Setenv("ANONDROP_KEY", "")
+	anonDropUploadRR.Store(0)
+	anonDropBadKeysMu.Lock()
+	anonDropBadKeys = map[string]time.Time{}
+	anonDropBadKeysMu.Unlock()
+	clearTimedDisablesForTest()
+	resetProbationForTest()
+	t.Cleanup(func() {
+		clearTimedDisablesForTest()
+		resetProbationForTest()
+		anonDropBadKeysMu.Lock()
+		anonDropBadKeys = map[string]time.Time{}
+		anonDropBadKeysMu.Unlock()
+	})
+
+	payload := []byte("anondrop-key-failover-payload")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/initiateupload":
+			if r.URL.Query().Get("key") == "bad-key" {
+				http.Error(w, "revoked", http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, "sess-ok")
+		case r.Method == http.MethodPost && r.URL.Path == "/uploadchunk":
+			fmt.Fprint(w, "ok")
+		case r.Method == http.MethodGet && r.URL.Path == "/endupload":
+			fmt.Fprintf(w, "File Link: <a href='http://%s/filexyz'>http://%s/filexyz</a>", r.Host, r.Host)
+		case r.Method == http.MethodGet && r.URL.Path == "/filexyz":
+			fmt.Fprintf(w, `<script>{"url":"http://%s/filexyz/clip.mp4?download=true"}</script>`, r.Host)
+		case r.Method == http.MethodGet && r.URL.Path == "/filexyz/clip.mp4":
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	anonDropBase = srv.URL
+
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u := NewAnonDropUploader()
+	if _, err := u.Upload(path); err != nil {
+		t.Fatalf("upload should fail over to good-key: %v", err)
+	}
+	if u.LastAccountKey() != MasterAccountKey("anondrop", "good-key") {
+		t.Fatalf("lastAccountKey = %q, want good-key fingerprint", u.LastAccountKey())
+	}
+	if anonDropKeyHealthy("bad-key") {
+		t.Fatal("bad-key must be marked unhealthy after 403")
+	}
 }
