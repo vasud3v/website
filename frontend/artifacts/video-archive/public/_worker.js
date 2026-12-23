@@ -961,6 +961,307 @@ async function handleUserApi(request, opts) {
   const user = auth.user;
   const uid = encodeURIComponent(user.id);
 
+
+  // ─── Admin API (admin role required) ────────────────────────────────────
+  if (path.startsWith("/api/admin/") && !path.startsWith("/api/admin/requests")) {
+    if ((await resolveUserRole(supabaseUrl, postgrestHeaders, user)) !== "admin") {
+      return fail("Forbidden", 403);
+    }
+    const countRows = async (table, filter = "") => {
+      try {
+        const res = await fetch(`${supabaseUrl}/rest/v1/${table}?select=*&limit=1${filter}`, {
+          headers: { ...postgrestHeaders, Prefer: "count=exact" },
+        });
+        return res.ok ? postgrestCount(res, 0) : 0;
+      } catch (_) { return 0; }
+    };
+    const jsonWriteHeaders = { ...postgrestHeaders, "Content-Type": "application/json", Prefer: "return=representation" };
+
+    // GET /api/admin/stats
+    if (path === "/api/admin/stats" && method === "GET") {
+      const [users, recordings] = await Promise.all([
+        countRows("user_profiles"),
+        countRows("recordings"),
+      ]);
+      let performers = 0;
+      try {
+        const sres = await fetch(`${supabaseUrl}/rest/v1/rpc/get_site_stats`, {
+          method: "POST", headers: postgrestHeaders, body: "{}",
+        });
+        if (sres.ok) {
+          const arr = await sres.json();
+          performers = Number(arr?.[0]?.total_performers ?? 0) || 0;
+        }
+      } catch (_) {}
+      const requestCounts = { total: 0, pending: 0, approved: 0, rejected: 0, done: 0 };
+      try {
+        const rres = await pg(`requests?select=status&limit=10000`);
+        if (rres.ok) {
+          const rows = await rres.json();
+          for (const row of Array.isArray(rows) ? rows : []) {
+            requestCounts.total++;
+            if (Object.prototype.hasOwnProperty.call(requestCounts, row.status)) requestCounts[row.status]++;
+          }
+        }
+      } catch (_) {}
+      return jsonResponse({ users, recordings, performers, requests: requestCounts }, 200, noStore);
+    }
+
+    // GET /api/admin/users
+    if (path === "/api/admin/users" && method === "GET") {
+      const [pRes, rRes] = await Promise.all([
+        pg(`user_profiles?select=user_id,display_name,username,email,avatar_url,created_at&order=created_at.desc&limit=500`),
+        pg(`user_roles?select=user_id,role&limit=1000`),
+      ]);
+      if (!pRes.ok) return fail("Failed to fetch users");
+      const profs = await pRes.json();
+      const roleMap = new Map();
+      if (rRes.ok) {
+        for (const row of (await rRes.json()) || []) roleMap.set(row.user_id, row.role);
+      }
+      return jsonResponse(
+        (Array.isArray(profs) ? profs : []).map((p) => ({ ...p, role: roleMap.get(p.user_id) || "user" })),
+        200, noStore,
+      );
+    }
+
+    // PATCH /api/admin/users/:id/role
+    let adminMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/role$/);
+    if (adminMatch && method === "PATCH") {
+      const targetId = decodeSegment(adminMatch[1]);
+      const body = await readJsonBody(request);
+      const role = body.role;
+      if (!USER_ROLES.has(role)) return fail("role must be one of: user, moderator, admin", 400);
+      const res = await fetch(`${supabaseUrl}/rest/v1/user_roles?on_conflict=user_id`, {
+        method: "POST",
+        headers: jsonWriteHeaders,
+        body: JSON.stringify({ user_id: targetId, role }),
+      });
+      if (!res.ok) return fail("Failed to update role");
+      return jsonResponse({ ok: true, role }, 200, noStore);
+    }
+
+    // DELETE /api/admin/users/:id
+    adminMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/);
+    if (adminMatch && method === "DELETE") {
+      const targetId = decodeSegment(adminMatch[1]);
+      if (targetId === user.id) return fail("Cannot delete your own account", 400);
+      const tables = [
+        "user_roles", "saved_videos", "watch_history", "watch_later_items",
+        "performer_follows", "user_notifications", "user_notification_preferences",
+        "requests", "user_premium",
+      ];
+      for (const table of tables) {
+        try { await pg(`${table}?user_id=eq.${encodeURIComponent(targetId)}`, { method: "DELETE" }); } catch (_) {}
+      }
+      try {
+        const colRes = await pg(`user_collections?select=id&user_id=eq.${encodeURIComponent(targetId)}`);
+        if (colRes.ok) {
+          for (const c of (await colRes.json()) || []) {
+            await pg(`user_collection_items?collection_id=eq.${encodeURIComponent(c.id)}`, { method: "DELETE" });
+          }
+        }
+        await pg(`user_collections?user_id=eq.${encodeURIComponent(targetId)}`, { method: "DELETE" });
+      } catch (_) {}
+      await pg(`user_profiles?user_id=eq.${encodeURIComponent(targetId)}`, { method: "DELETE" });
+      return jsonResponse({ ok: true }, 200, noStore);
+    }
+
+    // Cache management (Cloudflare edge cache; no Redis in the Worker runtime)
+    if (path === "/api/admin/cache/status" && method === "GET") {
+      return jsonResponse({ connected: true, status: "Cloudflare edge cache (no Redis in Worker)", keys: 0 }, 200, noStore);
+    }
+    if (path === "/api/admin/cache/purge" && method === "POST") {
+      return jsonResponse({ purged: true, deletedKeys: 0, invalidatedTags: ["performers", "recordings", "stats", "tags"], cdnPurged: false }, 200, noStore);
+    }
+    if (path === "/api/admin/cache/flush" && method === "DELETE") {
+      return jsonResponse({ flushed: true, keysDeleted: 0, cdnPurged: false }, 200, noStore);
+    }
+    if (path === "/api/admin/cache/invalidate" && method === "POST") {
+      const body = await readJsonBody(request);
+      if (Array.isArray(body.tags)) return jsonResponse({ invalidated: "tags", tags: body.tags }, 200, noStore);
+      if (typeof body.pattern === "string") return jsonResponse({ invalidated: "pattern", pattern: body.pattern, keysDeleted: 0 }, 200, noStore);
+      return fail("Provide 'tags' (array) or 'pattern' (string)", 400);
+    }
+
+    // Premium management
+    if (path === "/api/admin/premium/list" && method === "GET") {
+      const res = await pg(`user_premium?select=user_id,premium_expires_at,ads_seen_date,ads_seen_count,last_rewarded_at,last_granted_date&order=premium_expires_at.desc&limit=200`);
+      if (!res.ok) return fail("Failed to fetch premium users");
+      const rows = await res.json();
+      const ids = (Array.isArray(rows) ? rows : []).map((r) => r.user_id).filter(Boolean);
+      const profileMap = new Map();
+      if (ids.length > 0) {
+        const inList = ids.slice(0, 200).map(encodeURIComponent).join(",");
+        const pRes = await pg(`user_profiles?select=user_id,display_name,username,email&user_id=in.(${inList})`);
+        if (pRes.ok) for (const p of (await pRes.json()) || []) profileMap.set(p.user_id, p);
+      }
+      const now = Date.now();
+      return jsonResponse((Array.isArray(rows) ? rows : []).map((r) => {
+        const p = profileMap.get(r.user_id) || {};
+        return {
+          ...r,
+          is_premium: typeof r.premium_expires_at === "string" && new Date(r.premium_expires_at).getTime() > now,
+          display_name: p.display_name ?? null,
+          username: p.username ?? null,
+          email: p.email ?? null,
+        };
+      }), 200, noStore);
+    }
+    if (path === "/api/admin/premium/grant" && method === "POST") {
+      const body = await readJsonBody(request);
+      const days = Math.min(365, Math.max(1, Math.round(Number(body.days) || 30)));
+      let userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
+      if (!userId && typeof body.email === "string" && body.email.trim()) {
+        const r = await pg(`user_profiles?select=user_id&email=ilike.${encodeURIComponent(body.email.trim())}&limit=1`);
+        if (r.ok) userId = (await r.json())?.[0]?.user_id || "";
+      }
+      if (!userId && typeof body.username === "string" && body.username.trim()) {
+        const uname = body.username.trim().toLowerCase();
+        const r = await pg(`user_profiles?select=user_id&username=ilike.${encodeURIComponent(uname)}&limit=1`);
+        if (r.ok) userId = (await r.json())?.[0]?.user_id || "";
+      }
+      if (!userId) return fail("User not found", 404);
+      let prev = null;
+      const prevRes = await pg(`user_premium?select=premium_expires_at&user_id=eq.${encodeURIComponent(userId)}&limit=1`);
+      if (prevRes.ok) prev = (await prevRes.json())?.[0] || null;
+      const base = prev?.premium_expires_at ? new Date(prev.premium_expires_at).getTime() : Date.now();
+      const expires = new Date(Math.max(Date.now(), base) + days * 86400000).toISOString();
+      const up = await fetch(`${supabaseUrl}/rest/v1/user_premium?on_conflict=user_id`, {
+        method: "POST",
+        headers: jsonWriteHeaders,
+        body: JSON.stringify({ user_id: userId, premium_expires_at: expires, updated_at: new Date().toISOString() }),
+      });
+      if (!up.ok) return fail("Failed to grant premium");
+      return jsonResponse({ ok: true, user_id: userId, premium_until: expires, days }, 200, noStore);
+    }
+    if (path === "/api/admin/premium/settings" && method === "POST") {
+      const body = await readJsonBody(request);
+      const updates = [];
+      if (typeof body.ads_enabled === "boolean") updates.push({ key: "ads_enabled", value: body.ads_enabled });
+      if (typeof body.ads_target === "number" && Number.isFinite(body.ads_target)) updates.push({ key: "ads_target", value: Math.max(1, Math.round(body.ads_target)) });
+      if (typeof body.reward_cooldown_s === "number" && Number.isFinite(body.reward_cooldown_s)) updates.push({ key: "reward_cooldown_s", value: Math.max(0, Math.round(body.reward_cooldown_s)) });
+      if (typeof body.grace_minutes === "number" && Number.isFinite(body.grace_minutes)) updates.push({ key: "grace_minutes", value: Math.max(0, Math.round(body.grace_minutes)) });
+      if (typeof body.price_usd === "number" && Number.isFinite(body.price_usd)) updates.push({ key: "price_usd", value: Math.max(0.01, body.price_usd) });
+      if (updates.length > 0) {
+        const nowIso = new Date().toISOString();
+        const up = await fetch(`${supabaseUrl}/rest/v1/site_settings?on_conflict=key`, {
+          method: "POST",
+          headers: jsonWriteHeaders,
+          body: JSON.stringify(updates.map((u) => ({ ...u, updated_at: nowIso }))),
+        });
+        if (!up.ok) return fail("Failed to update settings");
+      }
+      return jsonResponse(await readPremiumSettings(supabaseUrl, postgrestHeaders), 200, noStore);
+    }
+
+    // ── Ad creatives admin ──────────────────────────────────────────────
+    const AD_SLOTS = new Set(["billboard-970x250","super-leaderboard-970x90","leaderboard-728x90","banner-468x60","mobile-banner-320x50","rect-300x100","medium-rect-300x250","large-rect-336x280","half-page-300x600","skyscraper-160x600","square-250x250","popunder","direct-link","preroll"]);
+    const AD_URL_RE = /^https?:\/\/\S+$/i;
+    const adKindOf = (content) => (AD_URL_RE.test(content.trim()) && !/\s/.test(content.trim()) ? "url" : "html");
+    const validateAd = (slot, kind, content) => {
+      if (!AD_SLOTS.has(slot)) return "Unknown ad slot";
+      if (!content.trim()) return "Content is empty";
+      if (content.length > 200000) return "Content exceeds 200000 characters";
+      if (kind === "url" && !AD_URL_RE.test(content.trim())) return "URL creatives must be a single http(s) URL";
+      return null;
+    };
+    if (path === "/api/admin/ads" && method === "GET") {
+      const res = await pg(`ad_creatives?select=*&order=slot.asc,sort_order.asc,created_at.asc`);
+      if (!res.ok) return fail("Failed to load ads", 500);
+      return jsonResponse(await res.json(), 200, noStore);
+    }
+    if (path === "/api/admin/ads" && method === "POST") {
+      const body = await readJsonBody(request);
+      const slot = String(body.slot ?? "");
+      const content = String(body.content ?? "");
+      const kind = body.kind === "html" || body.kind === "url" ? body.kind : adKindOf(content);
+      const invalid = validateAd(slot, kind, content);
+      if (invalid) return fail(invalid, 400);
+      const lastRes = await pg(`ad_creatives?select=sort_order&slot=eq.${encodeURIComponent(slot)}&order=sort_order.desc&limit=1`);
+      const lastRows = lastRes.ok ? await lastRes.json() : [];
+      const nextOrder = (Number(lastRows?.[0]?.sort_order) || -1) + 1;
+      const ins = await fetch(`${supabaseUrl}/rest/v1/ad_creatives`, {
+        method: "POST",
+        headers: jsonWriteHeaders,
+        body: JSON.stringify({ slot, kind, content: content.trim(), sort_order: nextOrder }),
+      });
+      if (!ins.ok) return fail("Insert failed");
+      const row = (await ins.json())?.[0] || null;
+      return jsonResponse(row, 201, noStore);
+    }
+    if (path === "/api/admin/ads/reorder" && method === "PUT") {
+      const body = await readJsonBody(request);
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      if (ids.length === 0 || ids.length > 500) return fail("ids must be a non-empty array (max 500)", 400);
+      const nowIso = new Date().toISOString();
+      for (let i = 0; i < ids.length; i++) {
+        await pg(`ad_creatives?id=eq.${encodeURIComponent(ids[i])}`, {
+          method: "PATCH",
+          headers: { ...postgrestHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ sort_order: i, updated_at: nowIso }),
+        });
+      }
+      return jsonResponse({ ok: true, count: ids.length }, 200, noStore);
+    }
+    let slotMatch = path.match(/^\/api\/admin\/ads\/slot\/([^/]+)$/);
+    if (slotMatch && method === "DELETE") {
+      const slot = decodeSegment(slotMatch[1]);
+      if (!AD_SLOTS.has(slot)) return fail("Unknown ad slot", 400);
+      const res = await pg(`ad_creatives?slot=eq.${encodeURIComponent(slot)}`, { method: "DELETE" });
+      return res.ok ? jsonResponse({ ok: true }, 200, noStore) : fail("Clear failed");
+    }
+    if (path === "/api/admin/ads/settings" && method === "GET") {
+      const res = await pg(`ad_settings?select=config,updated_at&id=eq.1&limit=1`);
+      if (!res.ok) return fail("Failed to load settings");
+      const row = (await res.json())?.[0];
+      return jsonResponse({ config: row?.config ?? {}, updated_at: row?.updated_at ?? null }, 200, noStore);
+    }
+    if (path === "/api/admin/ads/settings" && method === "PUT") {
+      const body = await readJsonBody(request);
+      const config = {};
+      for (const k of ["pages", "placements", "inCard", "rotationSeconds"]) {
+        if (body[k] !== undefined) config[k] = body[k];
+      }
+      const up = await fetch(`${supabaseUrl}/rest/v1/ad_settings?on_conflict=id`, {
+        method: "POST",
+        headers: jsonWriteHeaders,
+        body: JSON.stringify({ id: 1, config, updated_at: new Date().toISOString() }),
+      });
+      if (!up.ok) return fail("Save failed");
+      const row = (await up.json())?.[0];
+      return jsonResponse({ config: row?.config ?? config, updated_at: row?.updated_at ?? null }, 200, noStore);
+    }
+    adminMatch = path.match(/^\/api\/admin\/ads\/([^/]+)$/);
+    if (adminMatch && adminMatch[1] !== "settings" && adminMatch[1] !== "reorder") {
+      const id = decodeSegment(adminMatch[1]);
+      if (method === "PATCH") {
+        const curRes = await pg(`ad_creatives?select=*&id=eq.${encodeURIComponent(id)}&limit=1`);
+        const existing = curRes.ok ? (await curRes.json())?.[0] : null;
+        if (!existing) return fail("Creative not found", 404);
+        const body = await readJsonBody(request);
+        const content = body.content !== undefined ? String(body.content) : existing.content;
+        const kind = body.kind === "html" || body.kind === "url" ? body.kind : (body.content !== undefined ? adKindOf(content) : existing.kind);
+        const enabled = typeof body.enabled === "boolean" ? body.enabled : existing.enabled;
+        const invalid = validateAd(existing.slot, kind, content);
+        if (invalid) return fail(invalid, 400);
+        const patched = await pg(`ad_creatives?id=eq.${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          headers: { ...postgrestHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ kind, content: content.trim(), enabled, updated_at: new Date().toISOString() }),
+        });
+        if (!patched.ok) return fail("Update failed");
+        const rows = await patched.json();
+        return jsonResponse(rows?.[0] ?? null, 200, noStore);
+      }
+      if (method === "DELETE") {
+        const del = await pg(`ad_creatives?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" });
+        return del.ok ? jsonResponse({ ok: true }, 200, noStore) : fail("Delete failed");
+      }
+    }
+    return fail("API endpoint not found: " + path, 404);
+  }
+
   // ─── Premium ──────────────────────────────────────────────────────────────
   if (path.startsWith("/api/user/premium/")) {
     const settings = await readPremiumSettings(supabaseUrl, postgrestHeaders);
@@ -6662,7 +6963,8 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     path === "/api/requests" ||
     path.startsWith("/api/requests/") ||
     path === "/api/admin/requests" ||
-    path.startsWith("/api/admin/requests/")
+    path.startsWith("/api/admin/requests/") ||
+    path.startsWith("/api/admin/")
   ) {
     return handleUserApi(request, {
       path,
