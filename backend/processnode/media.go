@@ -268,24 +268,36 @@ func prepareVideo(ctx context.Context, rawPath, outPath string, expectedDur floa
 	// declared session duration (rec.Duration). The declared value is the
 	// recorder's plan — when capture stops early or merged segments double-
 	// count, it can diverge wildly (seen 2×: declared 7208s vs 3605s actual).
-	// Validating pipeline output against the declared number fails every
-	// stage (audio-fix → remux → transcode) on an output that faithfully
-	// matches the raw file, burning hours of transcode before dying in the
-	// error path. The raw master is ground truth for "did ffmpeg preserve the
-	// material"; declared-vs-actual divergence is surfaced as a warning so a
-	// truncated capture is still visible, but doesn't poison validation.
-	authDur := probe.formatDuration()
-	if authDur <= 0 {
-		if _, _, _, _, _, vDur, hasVideo := probe.video(); hasVideo {
-			authDur = vDur
+	// Container format.duration can also be inflated (seen 3×: format 10804s
+	// vs 3602s actual). Validating pipeline output against an inflated number
+	// fails every fast stage (audio-fix → remux → transcode), burning hours
+	// of x264 before accepting the honest duration anyway.
+	authDur := pickAuthDuration(probe, expectedDur, warnf)
+	_, _, _, _, _, rawVDur, rawHasVideo := probe.video()
+	canAcceptDurationMismatch := func(outFile string) bool {
+		// If a copy/audio-fix output matches either the declared session
+		// duration or the raw video stream duration, the container header
+		// was inflated rather than the output being truncated.
+		p, perr := probeMedia(ctx, outFile)
+		if perr != nil {
+			return false
 		}
-	}
-	if authDur <= 0 {
-		authDur = expectedDur // no usable probe data — keep old behavior
-	} else if expectedDur > 0 {
-		if d := math.Abs(authDur - expectedDur); d > math.Max(30, 0.10*expectedDur) {
-			warnf("processing: raw master duration %.0fs differs from declared %.0fs (diff %.0fs) — validating output against the raw master", authDur, expectedDur, d)
+		got := p.formatDuration()
+		if got <= 0 {
+			if _, _, _, _, _, vd, ok := p.video(); ok {
+				got = vd
+			}
 		}
+		if got <= 0 {
+			return false
+		}
+		if expectedDur > 0 && durationsClose(got, expectedDur) {
+			return true
+		}
+		if rawHasVideo && rawVDur > 0 && durationsClose(got, rawVDur) {
+			return true
+		}
+		return false
 	}
 
 	crf := 18
@@ -315,6 +327,9 @@ func prepareVideo(ctx context.Context, rawPath, outPath string, expectedDur floa
 		if err := runFFmpeg(ctx, buildAudioFixArgs(rawPath, outPath, plan, audioBitrate, loudnorm), warnf); err == nil {
 			if verr := validateMediaOutput(ctx, outPath, authDur); verr == nil {
 				return outPath, nil
+			} else if errors.Is(verr, errDurationMismatch) && canAcceptDurationMismatch(outPath) {
+				warnf("processing: audio-fix duration differs from container reference (%v) — matches video stream or declared duration, accepting lossless copy", verr)
+				return outPath, nil
 			} else {
 				warnf("processing: audio-fix output failed validation: %v — escalating to transcode", verr)
 			}
@@ -329,6 +344,9 @@ func prepareVideo(ctx context.Context, rawPath, outPath string, expectedDur floa
 	if !plan.Transcode {
 		if err := runFFmpeg(ctx, buildRemuxArgs(rawPath, outPath), warnf); err == nil {
 			if verr := validateMediaOutput(ctx, outPath, authDur); verr == nil {
+				return outPath, nil
+			} else if errors.Is(verr, errDurationMismatch) && canAcceptDurationMismatch(outPath) {
+				warnf("processing: remuxed duration differs from container reference (%v) — matches video stream or declared duration, accepting lossless copy", verr)
 				return outPath, nil
 			} else {
 				warnf("processing: remuxed output failed validation: %v", verr)
@@ -433,6 +451,56 @@ func buildRemuxArgs(in, out string) []string {
 // errDurationMismatch marks a duration-vs-reference validation failure so
 // callers can distinguish it from structural output corruption.
 var errDurationMismatch = errors.New("duration mismatch")
+
+func durationsClose(got, want float64) bool {
+	if got <= 0 || want <= 0 {
+		return false
+	}
+	return math.Abs(got-want) <= math.Max(30, 0.10*want)
+}
+
+// pickAuthDuration selects the raw master's validation reference duration.
+// Normally format.duration is authoritative, but merged/captured containers
+// occasionally carry an inflated header (seen 3×: format 10804s vs video
+// stream 3602s). When format.duration and video stream duration disagree
+// strongly, prefer whichever is closer to expectedDur (or the video stream
+// duration if expectedDur is unknown).
+func pickAuthDuration(probe *mediaProbe, expectedDur float64, warnf func(string, ...any)) float64 {
+	if probe == nil {
+		return expectedDur
+	}
+	fDur := probe.formatDuration()
+	_, _, _, _, _, vDur, hasVideo := probe.video()
+	if !hasVideo {
+		vDur = 0
+	}
+
+	authDur := fDur
+	if fDur > 0 && vDur > 0 && !durationsClose(fDur, vDur) && !durationsClose(vDur, fDur) {
+		if expectedDur > 0 {
+			if math.Abs(vDur-expectedDur) < math.Abs(fDur-expectedDur) {
+				authDur = vDur
+			} else {
+				authDur = fDur
+			}
+		} else {
+			authDur = vDur
+		}
+		if warnf != nil {
+			warnf("processing: raw container duration %.0fs differs from video stream duration %.0fs — validating output against %.0fs", fDur, vDur, authDur)
+		}
+	} else if authDur <= 0 {
+		authDur = vDur
+	}
+
+	if authDur <= 0 {
+		return expectedDur
+	}
+	if expectedDur > 0 && !durationsClose(authDur, expectedDur) && warnf != nil {
+		warnf("processing: raw master duration %.0fs differs from declared %.0fs (diff %.0fs) — validating output against the raw master", authDur, expectedDur, math.Abs(authDur-expectedDur))
+	}
+	return authDur
+}
 
 // transcodeSem serialises CPU-heavy x264 transcodes across workers.
 var (

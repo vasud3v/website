@@ -247,3 +247,50 @@ func TestPrepareVideoEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected audio stream: codec=%s dur=%v", ac, aDur)
 	}
 }
+
+func TestPickAuthDuration(t *testing.T) {
+	// Inflated container format.duration (3x) with honest video stream duration.
+	p := mkProbe("h264", 1920, 1080, "yuv420p", "5000000", 0, 3602, "aac", 2, 0, 3602)
+	p.Format.Duration = ftoa(10804)
+	var warns []string
+	warnf := func(format string, args ...any) { warns = append(warns, format) }
+
+	if got := pickAuthDuration(p, 3600, warnf); got != 3602 {
+		t.Fatalf("expected video stream duration 3602 when declared=3600, got %.0f", got)
+	}
+	if len(warns) == 0 {
+		t.Fatal("expected warning when container and video stream duration diverge")
+	}
+
+	// No declared duration: still prefers video stream duration over inflated container.
+	if got := pickAuthDuration(p, 0, warnf); got != 3602 {
+		t.Fatalf("expected video stream duration 3602 when declared=0, got %.0f", got)
+	}
+
+	// Normal matching container & stream: returns format duration even if declared differs.
+	pNorm := mkProbe("h264", 1920, 1080, "yuv420p", "5000000", 0, 3605, "aac", 2, 0, 3605)
+	if got := pickAuthDuration(pNorm, 7208, warnf); got != 3605 {
+		t.Fatalf("expected raw master duration 3605, got %.0f", got)
+	}
+
+	// Both format and video missing: falls back to declared duration.
+	pEmpty := &mediaProbe{}
+	if got := pickAuthDuration(pEmpty, 1234, warnf); got != 1234 {
+		t.Fatalf("expected fallback 1234, got %.0f", got)
+	}
+}
+
+func TestDurationsClose(t *testing.T) {
+	if !durationsClose(3602, 3600) {
+		t.Fatal("expected 3602 and 3600 to be close")
+	}
+	if durationsClose(3602, 10804) {
+		t.Fatal("did not expect 3602 and 10804 to be close")
+	}
+	if !durationsClose(10, 35) {
+		t.Fatal("expected 10 and 35 to be within 30s floor tolerance")
+	}
+	if durationsClose(0, 100) || durationsClose(100, 0) {
+		t.Fatal("zero duration must never be close")
+	}
+}
