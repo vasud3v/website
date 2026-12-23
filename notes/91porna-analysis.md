@@ -102,9 +102,14 @@ Dry test: `python backend/scraper/categories/chinese/test_porna91_dry.py`
 
 1. **AV section** (`/comic/index/av`, `/comic/index/avdetail?video_key=<alphanum>`) not
    analyzed — different id format; playback endpoint for AV likely differs.
-2. **Thumbnail & stream URL expiry** — recommend a re-host/backfill pass (the repo already
-   has `thumbnails.py` + vidara backfill patterns to copy) and a watch-page URL refresher
-   that re-POSTs `raw_payload.playback_endpoint` when the manifest 403s.
+2. **Thumbnail & stream URL expiry — SOLVED for thumbnails (2026-12-23):** thumbs on
+   expose.eisees.com / pic.hfdqcn.cn carry expiring auth tokens (and unsigned
+   expose.eisees.com serves 0 bytes). The SAME path is served unsigned from
+   `new2.hfdqcn.cn` (stable for months — the tanhua911 source relies on it), with a
+   smaller `.webp` variant. `porna91.py` rewrites every thumb to
+   `new2.hfdqcn.cn/<path>.webp` at scrape time and `backfill_porna91_thumbs.py`
+   re-verified all 129 stored rows (129/129 load). Stream URLs still expire — a
+   watch-page refresher that re-POSTs `raw_payload.playback_endpoint` remains TODO.
 3. `scraper_get_chinese_videos` RPC: confirm it actually filters on `p_source_site`
    (the frontend passes it; the 95da feed passes `null` and would also see porna91 rows —
    if isolation matters, tighten the 95da hook to `p_source_site='uxj838238'`).

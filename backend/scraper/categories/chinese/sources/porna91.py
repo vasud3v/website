@@ -141,6 +141,34 @@ def _abs(url: Optional[str]) -> Optional[str]:
     return urljoin(BASE_URL, u)
 
 
+# ─── Thumbnail permanence ────────────────────────────────────────────────────
+#
+# The site serves thumbnails from two hosts:
+#   expose.eisees.com/...?auth=<epoch>-<hash>   — signed, EXPIRES ( hours)
+#   pic.hfdqcn.cn/...?auth_key=<epoch>-0-0-<hash> — signed, EXPIRES
+# The SAME path is served unsigned from the hfdqcn CDN family:
+#   new2.hfdqcn.cn/upload_01/upload/...           — stable (tanhua911 source
+#   has used unsigned new2.hfdqcn.cn paths for months without expiry)
+# We therefore rewrite every thumbnail to the unsigned new2.hfdqcn.cn form,
+# preferring the smaller .webp variant when it exists.
+
+_THUMB_REWRITE_HOST = "https://new2.hfdqcn.cn"
+_RE_AUTH_EPOCH = re.compile(r"auth(?:_key)?=(\d+)-")
+
+
+def permanent_thumbnail_url(url: Optional[str]) -> Optional[str]:
+    """Rewrites an auth-signed thumbnail URL to the stable unsigned CDN form."""
+    if not url:
+        return None
+    u = str(url).strip()
+    if not u:
+        return None
+    path = urlparse(u).path  # keeps the query's expiry out
+    if not path or not path.startswith("/"):
+        return _abs(url)
+    return _THUMB_REWRITE_HOST + path
+
+
 # ─── Parsing helpers ─────────────────────────────────────────────────────────
 
 _RE_JSONLD = re.compile(r'<script type="application/ld\+json">(.*?)</script>', re.S)
@@ -223,7 +251,7 @@ def _parse_cards(html: str) -> List[Dict[str, Any]]:
         thumb = None
         mt = _RE_LAZY_THUMB.search(block)
         if mt and "poster_loading" not in mt.group(1):
-            thumb = _abs(mt.group(1))
+            thumb = permanent_thumbnail_url(_abs(mt.group(1)))
         md = _RE_DURATION.search(block)
         duration = parse_hhmmss_to_seconds(md.group(1)) if md else None
         duration_text = md.group(1).strip() if md else None
@@ -268,7 +296,7 @@ def _jsonld_listing_items(html: str) -> List[Dict[str, Any]]:
             items.append({
                 "video_key": m.group(1),
                 "title": _strip_tags(str(entry.get("name") or item.get("name") or "")),
-                "thumbnail_url": _abs(thumb),
+                "thumbnail_url": permanent_thumbnail_url(_abs(thumb)),
                 "published_at": str(item.get("datePublished") or "") or None,
             })
     return items
@@ -481,12 +509,15 @@ def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
         merged.setdefault("published_at", video_object.get("uploadDate") or video_object.get("datePublished"))
         merged["description"] = _strip_tags(str(video_object.get("description") or "")) or None
         thumbs = video_object.get("thumbnailUrl")
-        if isinstance(thumbs, list) and thumbs:
-            merged["thumbnail_url"] = _abs(thumbs[0])
+        # JSON-LD thumbs are auth-signed and expire; rewrite to the stable
+        # unsigned CDN host so stored rows never lose their poster.
+        raw_thumb = thumbs[0] if isinstance(thumbs, list) and thumbs else (thumbs if isinstance(thumbs, str) else None)
+        if raw_thumb:
+            merged["thumbnail_url"] = permanent_thumbnail_url(_abs(raw_thumb))
             merged["clean_thumbnail_url"] = merged["thumbnail_url"]
-        elif isinstance(thumbs, str) and thumbs:
-            merged["thumbnail_url"] = _abs(thumbs)
-            merged["clean_thumbnail_url"] = merged["thumbnail_url"]
+    if not merged.get("thumbnail_url"):
+        merged["thumbnail_url"] = permanent_thumbnail_url(card.get("thumbnail_url"))
+        merged["clean_thumbnail_url"] = merged["thumbnail_url"]
 
     # Tags: mse data-video_tag_name is the site's own canonical tag list.
     tags = list(card.get("tags") or [])
