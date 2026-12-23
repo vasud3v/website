@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,10 +24,30 @@ const YukisboxHost = "Yukisbox"
 
 const (
 	// Yukisbox's published maximum upload size is 2 GB (2,048 MB).
+	// Note: the API sits behind Cloudflare, whose request-body cap can
+	// reject larger multipart POSTs with HTTP 413 "Payload Too Large" before
+	// they reach the origin; UploadWithProgress classifies that 413 as a
+	// per-file skip (never a host probation failure).
 	yukisboxMaxFileSize int64 = 2 * 1024 * 1024 * 1024
 
 	yukisboxUploadTimeout = 180 * time.Minute
 )
+
+// yukisboxObservedCap records the largest upload the host has NOT rejected
+// with Cloudflare 413 in this process. The published API ceiling is 2 GB, but
+// the Cloudflare proxy in front of it rejects larger multipart bodies with 413
+// (observed live). Once a 413 is seen for a file of size N, every future file
+// >= N is skipped per-file instead of wasting a full upload attempt.
+var yukisboxObservedCap atomic.Int64
+
+// yukisboxEffectiveMax returns the per-file ceiling currently in force.
+func yukisboxEffectiveMax() int64 {
+	lim := yukisboxMaxFileSize
+	if c := yukisboxObservedCap.Load(); c > 0 && c < lim {
+		lim = c
+	}
+	return lim
+}
 
 // yukisboxBase is a var so unit tests can point it at an httptest server.
 var yukisboxBase = "https://yukiapi.site"
@@ -104,8 +125,8 @@ func (u *YukisboxUploader) UploadWithProgress(filePath string, progress Progress
 	if size <= 0 {
 		return "", fmt.Errorf("yukisbox: empty file cannot be uploaded")
 	}
-	if size > yukisboxMaxFileSize {
-		return "", fmt.Errorf("yukisbox: file is %d bytes, above the 2 GB free per-file cap — skipped", size)
+	if lim := yukisboxEffectiveMax(); size > lim {
+		return "", fmt.Errorf("yukisbox: file is %d bytes, above the %d MB free per-file cap — skipped (per-file, not a host failure)", size, lim/(1024*1024))
 	}
 	if perr := checkProbationHost(YukisboxHost); perr != nil {
 		return "", perr
@@ -117,7 +138,11 @@ func (u *YukisboxUploader) UploadWithProgress(filePath string, progress Progress
 	defer release()
 	defer func() {
 		if err != nil {
-			recordProbationFailure(YukisboxHost, err)
+			// A 413 (file too large for the proxy) is a per-file constraint,
+			// not a host outage: never let it feed the probation failure streak.
+			if !IsPerFileSkipError(err) {
+				recordProbationFailure(YukisboxHost, err)
+			}
 		} else if link != "" {
 			recordProbationSuccess(YukisboxHost)
 		}
@@ -148,6 +173,16 @@ func (u *YukisboxUploader) UploadWithProgress(filePath string, progress Progress
 	}
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		if size > 0 {
+			// Remember the rejection threshold so later files are skipped
+			// before spending a full upload attempt on a guaranteed 413.
+			if prev := yukisboxObservedCap.Load(); prev == 0 || size-1 < prev {
+				yukisboxObservedCap.Store(size - 1)
+			}
+		}
+		return "", fmt.Errorf("yukisbox: upload HTTP 413: file exceeds Cloudflare upload limit — skipped: %s", snippet(respBody))
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("yukisbox: upload HTTP %d: %s", resp.StatusCode, snippet(respBody))
 	}

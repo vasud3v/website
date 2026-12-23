@@ -115,6 +115,18 @@ var masterFileSizeCaps = map[string]int64{
 	"Yukisbox": yukisboxMaxFileSize,
 }
 
+// effectiveMasterHostCap returns the per-file ceiling currently in force for
+// an archive host. Yukisbox's published 2 GB API ceiling can be lower in
+// practice because its Cloudflare proxy rejects large bodies with 413; that
+// observed limit is folded in here so oversized files are skipped up front.
+func effectiveMasterHostCap(host string) (int64, bool) {
+	if host == YukisboxHost {
+		return yukisboxEffectiveMax(), true
+	}
+	cap, ok := masterFileSizeCaps[host]
+	return cap, ok
+}
+
 // masterHostsForSize returns the archive hosts worth trying for a file of the
 // given size: a host whose per-file ceiling the file exceeds is skipped instead
 // of being attempted and failing.
@@ -125,7 +137,7 @@ func masterHostsForSize(m *MastersUploader, size int64) []string {
 	}
 	out := make([]string, 0, len(avail))
 	for _, h := range avail {
-		if cap, ok := masterFileSizeCaps[h]; ok && size > cap {
+		if cap, ok := effectiveMasterHostCap(h); ok && size > cap {
 			continue
 		}
 		if h == "MewPocket" && m.mewPocket != nil {
@@ -216,7 +228,13 @@ func (m *MastersUploader) AvailableMasters() []string {
 	m.once.Do(func() {
 		m.available = map[string]uploaderFunc{}
 		if m.uploadg.token != "" {
-			m.available["Uploadg"] = m.uploadg.UploadWithProgress
+			// Master archive uploads must land: wait for one of the two
+			// per-node Uploadg slots instead of skipping after 2 minutes.
+			// Live fleet logs showed almost every session-end master upload
+			// failing with "upload slot busy — deadline exceeded" while a
+			// multi-GB upload held the slots, then the whole pipeline
+			// retrying in 30s and hitting the same saturated queue.
+			m.available["Uploadg"] = m.uploadg.UploadForArchive
 		}
 		if m.freedl.keys.count() > 0 {
 			m.available["FreeDL"] = m.freedl.UploadWithProgress
@@ -265,9 +283,9 @@ func (m *MastersUploader) UploadTo(filePath string, hosts []string) []UploadResu
 		wg.Add(1)
 		go func(i int, host string, fn uploaderFunc) {
 			defer wg.Done()
-			// Per-file free caps (FreeDL 10 GB): per-file
+			// Per-file free caps (FreeDL 10 GB, Yukisbox observed cap): per-file
 			// skip, not a failure — the other masters still receive it.
-			if cap, ok := masterFileSizeCaps[host]; ok {
+			if cap, ok := effectiveMasterHostCap(host); ok {
 				if fi, err := os.Stat(filePath); err == nil && fi.Size() > cap {
 					results[i] = UploadResult{Host: host, Error: fmt.Errorf(
 						"skipped: file larger than %s's %d MB free cap (%d bytes)", host, cap/(1024*1024), fi.Size())}

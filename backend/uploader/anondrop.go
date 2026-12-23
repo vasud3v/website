@@ -41,7 +41,10 @@ const (
 var (
 	anonDropChunkSize int64 = 9 * 1024 * 1024
 	anonDropParallel        = 4
-	anonDropAttempts        = 5
+	// A single 5xx chunk response from the origin under parallel load is
+	// common on multi-GB masters (observed: "chunk 65 HTTP 500"). Retry the
+	// same chunk longer before abandoning a multi-minute upload.
+	anonDropAttempts = 8
 	anonDropBackoff         = 2 * time.Second
 )
 

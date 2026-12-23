@@ -165,7 +165,11 @@ func (ch *Channel) processPendingFile(pf pendingFile) {
 	} else if finalPath != videoPath {
 		// The finalizer produced a new file (e.g. .ts -> .mp4); drop the original.
 		if rmErr := removeWithRetry(videoPath); rmErr != nil && !os.IsNotExist(rmErr) {
-			ch.Error("remove original after finalization `%s`: %s", filepath.Base(videoPath), rmErr.Error())
+			// A scanner/AV/indexer can hold the old file longer than the
+			// foreground retry window. Keep trying in the background so the
+			// raw duplicate does not linger in videos/ as an uploadable orphan.
+			spawnDeferredRemove(videoPath)
+			ch.Warn("remove original after finalization `%s`: %s — deferred removal scheduled", filepath.Base(videoPath), rmErr.Error())
 		}
 	}
 

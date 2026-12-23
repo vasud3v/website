@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestDownloadAnonDropResolvesPageAndResumesRange(t *testing.T) {
@@ -112,5 +113,135 @@ func TestDownloadAnonDropPageMissingLinkIsPermanentError(t *testing.T) {
 	}
 	if !isPermanentDownloadError(err) {
 		t.Fatalf("404 must be a permanent error: %v", err)
+	}
+}
+
+// TestDownloadAnonDropResumesAfterUnexpectedEOF: a mid-stream premature close
+// (stream: unexpected EOF) must resume from the partial bytes with a Range
+// request rather than failing the master download.
+func TestDownloadAnonDropResumesAfterUnexpectedEOF(t *testing.T) {
+	oldBackoff, oldNoProg := anonDropDownloadBackoff, anonDropDownloadMaxNoProgress
+	t.Cleanup(func() {
+		anonDropDownloadBackoff, anonDropDownloadMaxNoProgress = oldBackoff, oldNoProg
+	})
+	anonDropDownloadBackoff = time.Millisecond
+	anonDropDownloadMaxNoProgress = 2
+
+	payload := []byte(strings.Repeat("chuglii-anondrop-resume-", 200))
+	var mu sync.Mutex
+	attempts := 0
+	var ranges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pageid":
+			fmt.Fprintf(w, `<script>{"url":"http://%s/pageid/clip.mp4?download=true"}</script>`, r.Host)
+		case "/pageid/clip.mp4":
+			mu.Lock()
+			attempts++
+			n := attempts
+			ranges = append(ranges, r.Header.Get("Range"))
+			mu.Unlock()
+			if n == 1 {
+				// Declare the full length, send only a prefix, then drop the
+				// connection: the client sees unexpected EOF mid-stream.
+				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+				w.WriteHeader(http.StatusOK)
+				w.Write(payload[:1234])
+				w.(http.Flusher).Flush()
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						conn.Close()
+					}
+				}
+				return
+			}
+			start := 0
+			if rh := r.Header.Get("Range"); strings.HasPrefix(rh, "bytes=") {
+				start, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rh, "bytes="), "-"))
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(payload[start:])
+				return
+			}
+			w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "clip.mp4.part")
+	var logs []string
+	logf := func(format string, args ...any) {
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+	if err := downloadAnonDrop(context.Background(), srv.URL+"/pageid", dest, logf); err != nil {
+		t.Fatalf("downloadAnonDrop should resume after EOF: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("downloaded %d bytes, want %d", len(got), len(payload))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts != 2 {
+		t.Fatalf("download attempts = %d, want 2", attempts)
+	}
+	if ranges[1] != "bytes=1234-" {
+		t.Fatalf("second attempt Range = %q, want bytes=1234-", ranges[1])
+	}
+}
+
+// TestDownloadAnonDropReResolvesPageOnRetry: after a transient download
+// failure the loop must re-fetch the page instead of reusing a stale direct
+// URL, and must succeed with the refreshed URL.
+func TestDownloadAnonDropReResolvesPageOnRetry(t *testing.T) {
+	oldBackoff, oldNoProg := anonDropDownloadBackoff, anonDropDownloadMaxNoProgress
+	t.Cleanup(func() {
+		anonDropDownloadBackoff, anonDropDownloadMaxNoProgress = oldBackoff, oldNoProg
+	})
+	anonDropDownloadBackoff = time.Millisecond
+	anonDropDownloadMaxNoProgress = 3
+
+	payload := []byte("fresh-url-bytes")
+	var mu sync.Mutex
+	pageHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pageid":
+			mu.Lock()
+			pageHits++
+			hit := pageHits
+			mu.Unlock()
+			if hit == 1 {
+				fmt.Fprintf(w, `<script>{"url":"http://%s/old/clip.mp4?download=true"}</script>`, r.Host)
+				return
+			}
+			fmt.Fprintf(w, `<script>{"url":"http://%s/new/clip.mp4?download=true"}</script>`, r.Host)
+		case "/old/clip.mp4":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/new/clip.mp4":
+			w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "clip.mp4.part")
+	if err := downloadAnonDrop(context.Background(), srv.URL+"/pageid", dest, func(string, ...any) {}); err != nil {
+		t.Fatalf("downloadAnonDrop: %v", err)
+	}
+	got, _ := os.ReadFile(dest)
+	if string(got) != string(payload) {
+		t.Fatalf("downloaded %q, want %q", got, payload)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if pageHits < 2 {
+		t.Fatalf("page resolved %d time(s), want at least 2", pageHits)
 	}
 }

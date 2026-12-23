@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/teacat/chaturbate-dvr/database"
 	"github.com/teacat/chaturbate-dvr/server"
@@ -25,6 +26,10 @@ type masterRepairTask struct {
 	logf     func(string, ...any)
 	warnf    func(string, ...any)
 }
+
+// masterRepairQueueWait bounds how long a backfill task may wait for a queue
+// slot when the single repair worker is saturated.
+const masterRepairQueueWait = 20 * time.Minute
 
 var (
 	masterRepairOnce   sync.Once
@@ -105,11 +110,24 @@ func scheduleMasterRepair(client *database.Client, job *database.ProcessingJob, 
 	case masterRepairQueue <- task:
 		logf("repair: queued backfill for %s -> %s", job.Filename, strings.Join(missing, ","))
 	default:
-		releaseActiveCache(localPath)
-		masterRepairMu.Lock()
-		delete(masterRepairQueued, key)
-		masterRepairMu.Unlock()
-		warnf("repair: queue full — skipped backfill for %s -> %s", job.Filename, strings.Join(missing, ","))
+		// The single repair worker is busy with a slow multi-GB upload. A full
+		// queue must not permanently drop the only durable copy: wait for a
+		// slot in the background (still holding the active-cache reference and
+		// the dedup key) and give up only after a generous bound.
+		go func() {
+			timer := time.NewTimer(masterRepairQueueWait)
+			defer timer.Stop()
+			select {
+			case masterRepairQueue <- task:
+				logf("repair: queued backfill for %s -> %s (after waiting for a slot)", job.Filename, strings.Join(missing, ","))
+			case <-timer.C:
+				releaseActiveCache(localPath)
+				masterRepairMu.Lock()
+				delete(masterRepairQueued, key)
+				masterRepairMu.Unlock()
+				warnf("repair: queue still full after %s — skipped backfill for %s -> %s", masterRepairQueueWait, job.Filename, strings.Join(missing, ","))
+			}
+		}()
 	}
 }
 

@@ -124,14 +124,30 @@ func (u *MewPocketUploader) Upload(filePath string) (string, error) {
 	return u.UploadWithProgress(filePath, nil)
 }
 
+// mewPocketBackoffError reports the backoff deadline that is actually active:
+// a fleet-wide backoff (e.g. the hub's Cloudflare Workers daily request limit
+// reset at midnight UTC) has no local timed-disable entry, so formatting
+// hostTimedOutUntil alone logged "0001-01-01T00:00:00Z".
+func mewPocketBackoffError() error {
+	until := hostTimedOutUntil("MewPocket")
+	if isFleetHostBackedOff("MewPocket") {
+		if f := fleetHostBackoffUntil("MewPocket"); !f.IsZero() {
+			until = f
+		}
+	}
+	if until.IsZero() {
+		return fmt.Errorf("mewpocket: skipped — host backed off")
+	}
+	return fmt.Errorf("mewpocket: skipped — host backed off until %s", until.Format(time.RFC3339))
+}
+
 // UploadWithProgress uploads filePath and returns the public file URL.
 func (u *MewPocketUploader) UploadWithProgress(filePath string, progress ProgressFunc) (string, error) {
 	if !u.Configured() {
 		return "", fmt.Errorf("mewpocket: not configured (MEWPOCKET_BASE_URL / MEWPOCKET_USERHASH)")
 	}
 	if isHostTimedOut("MewPocket") || isFleetHostBackedOff("MewPocket") {
-		return "", fmt.Errorf("mewpocket: skipped — host backed off until %s",
-			hostTimedOutUntil("MewPocket").Format(time.RFC3339))
+		return "", mewPocketBackoffError()
 	}
 	release, ok := acquireHostSem("MewPocket")
 	if !ok {
@@ -359,7 +375,7 @@ func (u *MewPocketUploader) hubLimits() (small, maxObj int64) {
 
 func (u *MewPocketUploader) getJSON(ctx context.Context, path string, dst any) error {
 	if isHostTimedOut("MewPocket") || isFleetHostBackedOff("MewPocket") {
-		return fmt.Errorf("mewpocket: skipped — host backed off until %s", hostTimedOutUntil("MewPocket").Format(time.RFC3339))
+		return mewPocketBackoffError()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.base+path, nil)
 	if err != nil {
@@ -665,7 +681,7 @@ func (u *MewPocketUploader) putPart(ctx context.Context, presigned string, paylo
 
 func (u *MewPocketUploader) postJSON(ctx context.Context, path string, body any, dst any) error {
 	if isHostTimedOut("MewPocket") || isFleetHostBackedOff("MewPocket") {
-		return fmt.Errorf("mewpocket: skipped — host backed off until %s", hostTimedOutUntil("MewPocket").Format(time.RFC3339))
+		return mewPocketBackoffError()
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {

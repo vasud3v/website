@@ -399,12 +399,18 @@ func (u *FileHostUploader) UploadWithProgress(filePath string, progress Progress
 	return "", fmt.Errorf("all FileHost attempts failed")
 }
 
+// fileHostProcessingBackoff is how long the fleet skips FileHost after it
+// reports its per-account processing queue is full (HTTP 429 "N of your videos
+// are still being processed… fewer than 5 are"). Observed queue drains take
+// roughly 10 minutes, so backing off that long avoids the per-file retry storm.
+const fileHostProcessingBackoff = 10 * time.Minute
+
 func isFileHostProcessingError(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "processing") ||
+	return strings.Contains(msg, "still being processed") ||
 		strings.Contains(msg, "too many videos")
 }
 

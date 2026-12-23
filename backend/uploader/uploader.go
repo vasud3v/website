@@ -789,6 +789,13 @@ func isHostDead(err error) bool {
 		strings.Contains(msg, "no such host") {
 		return true
 	}
+	// A 500 from the final complete/finalize step is transient: the bytes
+	// already landed, the host already paid 3 retries and usually arms a
+	// timed backoff itself (VikingFile). Marking it permanently dead kills a
+	// working host for the whole run, so exclude it from the dead-host rule.
+	if strings.Contains(msg, "complete-upload") {
+		return false
+	}
 	// HTTP 500 from the token/upload endpoint = service-side failure.
 	// If ALL 3 retry attempts hit 500, the host is effectively down
 	// (e.g. Imgbox's token endpoint has been 500 for weeks).
@@ -879,6 +886,14 @@ func (m *MultiHostUploader) handleUploadFailure(host, filePath string, err error
 		if !isFleetHostBackedOff(host) {
 			notifyAccountDisabled(host, "credentials rejected: "+firstLine(err.Error()))
 		}
+	} else if host == "FileHost" && isFileHostProcessingError(err) {
+		// FileHost caps how many videos may be "still processing" at once
+		// per account (HTTP 429, "N of your videos are still being
+		// processed… fewer than 5 are"). This is a queue throttle, not a
+		// failure: back the host off until the queue drains instead of
+		// counting it toward the failing-host disable streak.
+		m.log.Info("upload: %s processing queue full — backing off %s: %v", host, fileHostProcessingBackoff, firstLine(err.Error()))
+		disableHostFor(host, fileHostProcessingBackoff, "processing queue full: "+firstLine(err.Error()))
 	} else if isHostDead(err) {
 		m.log.Error("upload: %s is permanently unreachable — disabling it for the rest of this run", host)
 		m.DisableHost(host)

@@ -91,6 +91,15 @@ func (u *UploadgUploader) uploadTUS(filePath string, fileSize int64, token strin
 	if strings.HasPrefix(loc, "/") {
 		loc = "https://uploadg.com" + loc
 	}
+	// Release the session on any failure below: an abandoned TUS session keeps
+	// holding the account's pending resumable upload buffer (10 GB fleet-wide),
+	// which filled up and rejected new uploads with HTTP 422.
+	completed := false
+	defer func() {
+		if !completed {
+			u.tusCancelUpload(loc, token)
+		}
+	}()
 
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -145,6 +154,7 @@ func (u *UploadgUploader) uploadTUS(filePath string, fileSize int64, token strin
 	if up.FileEntry.ID == 0 {
 		return "", fmt.Errorf("tus finalize response missing file entry id")
 	}
+	completed = true
 	if local := fileSHA256(filePath); local != "" && up.FileEntry.Checksum != "" &&
 		!strings.EqualFold(local, up.FileEntry.Checksum) {
 		return "", fmt.Errorf("uploadg: checksum mismatch (local %s vs server %s)", local[:16], up.FileEntry.Checksum[:16])
@@ -264,6 +274,25 @@ func (u *UploadgUploader) tusPatchChunk(loc string, chunk []byte, offset int64, 
 		lastErr = fmt.Errorf("tus patch failed")
 	}
 	return lastErr
+}
+
+// tusCancelUpload DELETEs an unfinished TUS session so the server frees the
+// pending resumable upload buffer it reserves. Best-effort: the upload already
+// failed, so a delete error must not mask the original failure.
+func (u *UploadgUploader) tusCancelUpload(loc, token string) {
+	req, err := http.NewRequest("DELETE", loc, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Tus-Resumable", "1.0.0")
+	resp, err := u.client.Do(req)
+	if err != nil {
+		return
+	}
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
 }
 
 // tusHeadOffset asks the TUS server for the current Upload-Offset.
