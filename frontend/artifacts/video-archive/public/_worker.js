@@ -3795,6 +3795,10 @@ async function handleApi(request, env, url, ctx) {
       // fail for it.
       const REFERER_OVERRIDES = {
         "content.zavastream.com": "https://borntobefuck.com/",
+        // fangsung cover CDN 403s every request whose Referer is not the
+        // site's own origin (verified 2026-12-23: no referer -> 200,
+        // www.fangsung.com -> 200, chuglii.in / fangsung.net -> 403).
+        "apianmeng.com": "https://www.fangsung.com/",
       };
       const hostMatches = (h) =>
         targetObj.hostname === h || targetObj.hostname.endsWith(`.${h}`);

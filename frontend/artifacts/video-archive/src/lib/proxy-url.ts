@@ -38,6 +38,12 @@ const NO_PROXY_HOSTS: string[] = [
   // Loading directly avoids the server proxy 502 for expired URLs.
   "iili.io",
   "freeimage.host",
+  // 91porna / 911tanhua thumbnail CDN: serves unsigned images with no Referer
+  // requirements (verified 2026-12-23). Loading direct skips the /api/media
+  // image-resize round trip whose cold ~1.5-2s transform, multiplied by 24
+  // concurrent grid images, trips the card error fallback to placeholders on
+  // first visit (measured: whole feeds placeholder on cold cache, 0 on warm).
+  "hfdqcn.cn",
   "buumal.com",
   "img.buumal.com",
   // OnlyFans leak sources: protect against hotlink blocks by loading direct with no-referrer
