@@ -266,6 +266,7 @@ function Router() {
         <Route path="/chinese/95da/video/:id" component={ChineseWatch} />
         <Route path="/chinese/fangsung/video/:id" component={FangsungWatch} />
         <Route path="/chinese/tanhua911/video/:id" component={Tanhua911Watch} />
+        <Route path="/chinese/porna91/video/:id" component={ChineseWatch} />
         <Route path="/chinese/911tanhua">
           <Redirect to="/chinese/tanhua911" replace />
         </Route>

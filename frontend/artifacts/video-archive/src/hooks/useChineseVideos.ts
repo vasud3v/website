@@ -104,7 +104,7 @@ export function isChineseGroup(group: string | undefined): group is ChineseGroup
 
 /** Websites inside the Chinese category — same multi-source pattern as
  *  OnlyFans (each source gets its own section, database, and video routes). */
-export const CHINESE_SITES = ["95da", "fangsung", "madouer", "dasj91", "madouhd", "tanhua911"] as const;
+export const CHINESE_SITES = ["95da", "fangsung", "madouer", "dasj91", "madouhd", "tanhua911", "porna91"] as const;
 export type ChineseSite = (typeof CHINESE_SITES)[number];
 
 export const CHINESE_SITE_LABELS: Record<ChineseSite, string> = {
@@ -114,6 +114,7 @@ export const CHINESE_SITE_LABELS: Record<ChineseSite, string> = {
   dasj91: "91 Dasj",
   madouhd: "Madou HD",
   tanhua911: "911 Tanhua",
+  porna91: "91Porna",
 };
 
 export function isChineseSite(site: string | undefined): site is ChineseSite {
@@ -162,7 +163,9 @@ export function useChineseVideos(options: UseChineseVideosOptions = {}) {
       const p_search = search && search.trim().length > 0 ? search.trim() : null;
 
       const rpcParams = {
-        p_source_site: null,
+        // Isolated to the 95da network rows; porna91 rows share this table but
+        // are served exclusively through usePorna91Videos.
+        p_source_site: "uxj838238",
         p_content_type,
         p_category,
         p_tag: null,

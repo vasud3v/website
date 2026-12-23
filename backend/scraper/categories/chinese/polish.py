@@ -123,8 +123,13 @@ def polish_chinese_record(raw_item: Dict[str, Any]) -> Dict[str, Any]:
         # fake '720p HD') when the probe could not run.
         quality_label = str(raw_item.get("quality_label") or "HD")
         quality_score = int(raw_item.get("quality_score") or 720)
-        duration_seconds = None
-        duration_formatted = None
+        # Sources that expose durations at listing/detail time (e.g. porna91
+        # cards + JSON-LD) keep them; sources without any duration stay None.
+        try:
+            duration_seconds = int(raw_item.get("duration_seconds")) if raw_item.get("duration_seconds") else None
+        except Exception:
+            duration_seconds = None
+        duration_formatted = str(raw_item.get("duration_formatted") or "").strip() or None
 
     return {
         "source_site": raw_item.get("source_site") or "uxj838238",
