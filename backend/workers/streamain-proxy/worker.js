@@ -66,7 +66,7 @@ export default {
 		let resp;
 		try {
 			resp = await fetch(upstream, {
-				method: 'POST',
+				method: request.method,
 				headers,
 				// Stream the body through — no formData() buffering (videos are big).
 				body: request.body,

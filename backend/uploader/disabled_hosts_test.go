@@ -33,3 +33,28 @@ func TestSetDisabledHostsExcludesHostsFromAvailable(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamainDisabledByDefault(t *testing.T) {
+	old := globallyDisabled
+	globallyDisabled = nil
+	defer func() { globallyDisabled = old }()
+	SetDisabledHosts(nil)
+	t.Setenv("STREAMAIN_ENABLED", "")
+	upl := NewMultiHostUploader("", "", "", "", "", "", "", "", "", "", "", nil)
+	for _, h := range upl.AvailableHosts() {
+		if h == "Streamain" {
+			t.Fatalf("Streamain must be disabled by default while guest uploads are blocked; got %v", upl.AvailableHosts())
+		}
+	}
+	t.Setenv("STREAMAIN_ENABLED", "1")
+	upl2 := NewMultiHostUploader("", "", "", "", "", "", "", "", "", "", "", nil)
+	found := false
+	for _, h := range upl2.AvailableHosts() {
+		if h == "Streamain" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Streamain should register when STREAMAIN_ENABLED=1; got %v", upl2.AvailableHosts())
+	}
+}

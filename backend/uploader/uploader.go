@@ -212,6 +212,13 @@ func isGloballyDisabled(name string) bool {
 	return globallyDisabled[name]
 }
 
+// streamainUploadEnabled is opt-in because Streamain now blocks guest uploads
+// from the fleet's direct and relay egress addresses.
+func streamainUploadEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("STREAMAIN_ENABLED")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
 // Timed quota disables: hosts that exhaust a per-day budget
 // must be skipped for the rest of the day and then
 // re-enabled automatically. Kept at PACKAGE level so the window persists
@@ -611,7 +618,12 @@ func (m *MultiHostUploader) initHosts() {
 		if m.streamOrigin != nil && m.streamOrigin.keys.count() > 0 && !isGloballyDisabled("StreamOrigin") {
 			m.hosts["StreamOrigin"] = m.streamOrigin.UploadWithProgress
 		}
-		if m.streamain != nil && !isGloballyDisabled("Streamain") {
+		// Streamain: guest uploads are blocked from our direct IPs and the
+		// Cloudflare relay egress (verified 2026-12-23: both return 403
+		// "Guest uploads are blocked for this address"), so keep it out of the
+		// playback fan-out by default to stop 6h failure/backoff churn. Set
+		// STREAMAIN_ENABLED=1 once a working egress/account is available.
+		if m.streamain != nil && !isGloballyDisabled("Streamain") && streamainUploadEnabled() {
 			m.hosts["Streamain"] = m.streamain.UploadWithProgress
 		}
 	})
