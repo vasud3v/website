@@ -54,12 +54,41 @@ export default function PerformerProfile() {
   });
   const performerStats = watchStats?.topPerformers?.find(p => p.username.toLowerCase() === (username || "").toLowerCase());
 
-  const { data: profile, isLoading, isError } = useGetPerformer(username || "", {
+  const { data: profileResponse, isLoading, isError } = useGetPerformer(username || "", {
     query: {
       enabled: !!username,
       queryKey: getGetPerformerQueryKey(username || ""),
     },
   });
+
+  // The Worker API returns { performer: {...}, recordings, totalRecordings,
+  // similar_performers } while the generated client types are flat. Unwrap the
+  // nested performer object (and keep flat payloads working) so the page title,
+  // avatar, gender and header show real data instead of "undefined".
+  const profile = useMemo(() => {
+    const raw = profileResponse as unknown as Record<string, unknown> | undefined;
+    if (!raw) return undefined;
+    const nested =
+      raw.performer && typeof raw.performer === "object"
+        ? (raw.performer as Record<string, unknown>)
+        : null;
+    if (!nested) return profileResponse;
+    const recs = Array.isArray(raw.recordings)
+      ? raw.recordings
+      : Array.isArray(nested.recordings)
+        ? (nested.recordings as unknown[])
+        : [];
+    return {
+      ...nested,
+      username: (nested.username as string) ?? raw.username ?? username ?? "",
+      recording_count:
+        (nested.recording_count as number | undefined) ??
+        (raw.totalRecordings as number | undefined) ??
+        recs.length,
+      recordings: raw.recordings ?? recs,
+      similar_performers: raw.similar_performers ?? nested.similar_performers ?? [],
+    } as unknown as NonNullable<typeof profileResponse>;
+  }, [profileResponse, username]);
 
   const { data: follows = [] } = useQuery({
     queryKey: ["user", "follows"],

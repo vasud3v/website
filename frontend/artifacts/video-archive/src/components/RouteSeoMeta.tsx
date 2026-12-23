@@ -284,6 +284,65 @@ function describeRoute(path: string, params: URLSearchParams): RouteSeo {
     };
   }
 
+  // Category feeds (non-video pages): these pages do not set their own
+  // document.title, so without an explicit entry they all fell back to the
+  // generic "VAULT — Adult Recording Archive" title.
+  const feedSeo: Array<{ prefix: string; title: string; description: string }> = [
+    {
+      prefix: "/chinese",
+      title: "Chinese Adult Video Archive",
+      description:
+        "Browse the Chinese adult video archive on VAULT: curated source sites with daily updated listings and fast streaming. Adults only (18+).",
+    },
+    {
+      prefix: "/japanese",
+      title: "Japanese JAV Adult Video Archive",
+      description:
+        "Browse the Japanese JAV catalogue on VAULT with daily updated listings, covers and fast streaming sources. Adults only (18+).",
+    },
+    {
+      prefix: "/myanmar",
+      title: "Myanmar Adult Video Archive",
+      description:
+        "Browse the Myanmar adult video archive on VAULT with updated listings, previews and streaming mirrors. Adults only (18+).",
+    },
+    {
+      prefix: "/onlyfans",
+      title: "OnlyFans Leaks Archive",
+      description:
+        "Browse OnlyFans leak collections by creator on VAULT with previews and streaming mirrors. Adults only (18+).",
+    },
+    {
+      prefix: "/voyeurhouse",
+      title: "Voyeur House & RealLifeCam Archive",
+      description:
+        "Browse Voyeur House, HotScopes and RealLifeCam recordings on VAULT with updated listings and streaming sources. Adults only (18+).",
+    },
+    {
+      prefix: "/fangsung",
+      title: "Fangsung Asian Video Archive",
+      description:
+        "Browse the Fangsung Asian video archive on VAULT with covers, listings and streaming sources. Adults only (18+).",
+    },
+  ];
+  for (const feed of feedSeo) {
+    if (path === feed.prefix || (path.startsWith(feed.prefix + "/") && !path.includes("/video/"))) {
+      return {
+        title: feed.title,
+        description: feed.description,
+        type: "website",
+        jsonLd: {
+          "@context": "https://schema.org",
+          "@graph": [
+            websiteNode(),
+            organizationNode(),
+            collectionNode(canonicalUrl(path), `${feed.title} | ${BRAND}`, feed.description),
+          ],
+        },
+      };
+    }
+  }
+
   // Detail pages override this placeholder from their own data once loaded.
   // Until then the page stays indexable with a sensible archive title.
   if (path.startsWith("/video/")) {
