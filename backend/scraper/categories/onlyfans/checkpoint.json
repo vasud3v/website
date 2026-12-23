@@ -1,8 +1,8 @@
 {
   "influencersgonewild": {
-    "max_pages": 630,
-    "stall_count": 1,
-    "current_page": 629
+    "max_pages": 631,
+    "stall_count": 0,
+    "current_page": 631
   },
   "sheeshfans": {
     "max_pages": 849,
@@ -20,5 +20,5 @@
   },
   "total_ingested": 0,
   "total_merged": 0,
-  "timestamp": "2026-12-23 10:42:55"
+  "timestamp": "2026-12-23 17:19:21"
 }
