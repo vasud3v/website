@@ -108,8 +108,12 @@ Dry test: `python backend/scraper/categories/chinese/test_porna91_dry.py`
    `new2.hfdqcn.cn` (stable for months — the tanhua911 source relies on it), with a
    smaller `.webp` variant. `porna91.py` rewrites every thumb to
    `new2.hfdqcn.cn/<path>.webp` at scrape time and `backfill_porna91_thumbs.py`
-   re-verified all 129 stored rows (129/129 load). Stream URLs still expire — a
-   watch-page refresher that re-POSTs `raw_payload.playback_endpoint` remains TODO.
+   re-verified all 129 stored rows (129/129 load). Stream URLs: the watch page
+   now always plays through the live resolver `/api/porna91/resolve` (Pages
+   worker: POST playback → fetch m3u8 → rewrite keys/segments through
+   /api/player/stream with bustvg.cn + hfdqcn.cn allowlisted; playback POST
+   retried ×3 — the API is occasionally flaky). Verified live end-to-end:
+   resolve 200 → key 200 → segment 200 (1.4 MB), 5/5 runs.
 3. `scraper_get_chinese_videos` RPC: confirm it actually filters on `p_source_site`
    (the frontend passes it; the 95da feed passes `null` and would also see porna91 rows —
    if isolation matters, tighten the 95da hook to `p_source_site='uxj838238'`).

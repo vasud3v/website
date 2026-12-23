@@ -5321,6 +5321,105 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     return resolveResp;
   }
 
+  // ─── 91Porna play-time resolver (/api/porna91/resolve) ──────────────
+  // 91porna.com stores auth_key-signed m3u8 URLs that expire (~2h), so at
+  // play time this route calls POST /api/videos/{id}/playback (verified
+  // cookie-free), extracts streams.main, fetches the playlist, and rewrites
+  // keys/maps/segments through /api/player/stream. Edge-cached 25 min.
+  if (path === "/api/porna91/resolve") {
+    const postId = (url.searchParams.get("id") || "").trim();
+    if (!/^[1-9][0-9]{0,18}$/.test(postId)) {
+      return errorResponse("Missing or invalid 91porna video id", 400);
+    }
+
+    const pResolveCache = caches.default;
+    const pResolveKey = new Request(url.toString() + "&rv=1", { method: "GET" });
+    try {
+      const cachedResolve = await pResolveCache.match(pResolveKey);
+      if (cachedResolve) return cachedResolve;
+    } catch (e) {}
+
+    const pUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+    // The playback API is occasionally flaky (observed sporadic 5xx/network
+    // resets): retry with short backoff before giving up.
+    let pbResp = null;
+    let pbErr = "";
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const r = await fetch(`https://91porna.com/api/videos/${postId}/playback`, {
+          method: "POST",
+          headers: {
+            "User-Agent": pUa,
+            "Content-Type": "application/json",
+            "Origin": "https://91porna.com",
+            "Referer": "https://91porna.com/comic/index/detail?video_key=" + postId,
+          },
+          body: "{}",
+        });
+        if (r.ok) { pbResp = r; break; }
+        pbErr = "HTTP " + r.status;
+      } catch (e) {
+        pbErr = (e && e.message) || "network error";
+      }
+      if (attempt < 3) {
+        await new Promise((res) => setTimeout(res, 400 * attempt));
+      }
+    }
+    if (!pbResp) return errorResponse("Playback API request failed: " + pbErr, 502);
+
+    let pbJson;
+    try {
+      pbJson = await pbResp.json();
+    } catch (e) {
+      return errorResponse("Invalid playback API JSON", 502);
+    }
+    if (!pbJson || pbJson.status !== 1) {
+      return errorResponse("Playback unavailable for this video", 404);
+    }
+    const pStreams = (pbJson.data && pbJson.data.streams) || {};
+    const pStreamUrl = pStreams.main || pStreams.hevc || "";
+    if (!pStreamUrl || !pStreamUrl.startsWith("http")) {
+      return errorResponse("No playable stream returned", 404);
+    }
+
+    const pM3Resp = await fetch(pStreamUrl, { headers: { "User-Agent": pUa } });
+    if (!pM3Resp.ok) return errorResponse("Upstream playlist fetch failed", 502);
+
+    const pM3Text = await pM3Resp.text();
+    const pParsed = new URL(pStreamUrl);
+    const pOrigin = pParsed.origin;
+    const pBase = pParsed.pathname.substring(0, pParsed.pathname.lastIndexOf("/") + 1);
+    const pToAbs = (uri) =>
+      uri.startsWith("http://") || uri.startsWith("https://")
+        ? uri
+        : (uri.startsWith("/") ? pOrigin + uri : pOrigin + pBase + uri);
+
+    const pRewritten = pM3Text.split("\n").map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith("#EXT-X-KEY:") || trimmed.startsWith("#EXT-X-MAP:")) {
+        return line.replace(/URI=["']([^"']+)["']/, (_m, uri) =>
+          `URI="/api/player/stream?url=${encodeURIComponent(pToAbs(uri))}"`
+        );
+      }
+      if (trimmed.startsWith("#")) return line;
+      return `/api/player/stream?url=${encodeURIComponent(pToAbs(trimmed))}`;
+    }).join("\n");
+
+    const pResolveResp = new Response(pRewritten, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "*",
+        "Cache-Control": "public, max-age=1500",
+      },
+    });
+    try { await pResolveCache.put(pResolveKey, pResolveResp.clone()); } catch (e) {}
+    return pResolveResp;
+  }
+
   // ─── Edge HLS Stream Manifest Proxy (/api/player/stream) ───────────
   // Proxies M3U8 master/variant manifests, AES encryption keys, and TS segments for LuluStream, FC2Stream, and EarnVids.
   // Spoofs User-Agent: Mozilla/5.0 to bypass tnmr.org bot blocking, and adds CORS Access-Control-Allow-Origin: *
@@ -5361,6 +5460,9 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       "cloudfront.net",
       // 911tanhua.com manifests (yd-dkqg-*.tjyyjk.cn) and encrypted keys/segments (*.adjykj.com)
       "tjyyjk.cn", "adjykj.com",
+      // 91porna.com manifests (yd-jhph-hls.bustvg.cn) and keys/segments (*.hfdqcn.cn;
+      // new2.hfdqcn.cn also serves thumbnails for both sources)
+      "bustvg.cn", "hfdqcn.cn",
     ];
     const hostMatch = streamUpstreamUrl.match(/^https?:\/\/([^/?#]+)/i);
     const reqHost = hostMatch ? hostMatch[1].toLowerCase() : "";
