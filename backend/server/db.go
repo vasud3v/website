@@ -1805,12 +1805,19 @@ func DeleteVideoCompletely(filename string) error {
 // locally too so recording metadata can be rebuilt without re-uploading.
 // The Supabase write remains best-effort (it is the cross-node durable copy).
 func SaveJournalEntry(fileHash, filename, host, status, link string, fileSize int64, errMsg string) error {
+	return SaveJournalEntryWithAccount(fileHash, filename, host, status, link, "", fileSize, errMsg)
+}
+
+// SaveJournalEntryWithAccount records the upload state plus the non-secret
+// account fingerprint (Uploadg/GoFile owner) used by the processor to pick the
+// owning token directly and by the quota ledger reconciliation.
+func SaveJournalEntryWithAccount(fileHash, filename, host, status, link, accountKey string, fileSize int64, errMsg string) error {
 	// Local-first: always try to persist the dedup record locally. But a local
 	// write failure (full/readonly runner disk) must NOT block the Supabase
 	// journal — that's our cross-node source of truth for visibility and dedup.
 	// Previously a local failure returned early and skipped the Supabase write
 	// entirely, going silent exactly when we most need the log.
-	if lErr := saveLocalJournalEntry(fileHash, host, status, link, fileSize, errMsg); lErr != nil {
+	if lErr := saveLocalJournalEntryWithAccount(fileHash, host, status, link, accountKey, fileSize, errMsg); lErr != nil {
 		fmt.Printf("warn: saveLocalJournalEntry failed for %s/%s: %v\n", host, filename, lErr)
 	}
 
@@ -1825,6 +1832,7 @@ func SaveJournalEntry(fileHash, filename, host, status, link string, fileSize in
 		Host:       host,
 		Status:     status,
 		Link:       link,
+		AccountKey: accountKey,
 		ErrorMsg:   errMsg,
 		FileSize:   fileSize,
 		InstanceID: DBInstanceID(),
@@ -1843,13 +1851,14 @@ func LoadJournalByHash(fileHash string) ([]database.UploadJournal, error) {
 		var out []database.UploadJournal
 		for _, e := range loadLocalJournal(fileHash) {
 			out = append(out, database.UploadJournal{
-				FileHash:  fileHash,
-				Host:      e.Host,
-				Status:    e.Status,
-				Link:      e.Link,
-				ErrorMsg:  e.ErrMsg,
-				FileSize:  e.FileSize,
-				UpdatedAt: e.UpdatedAt,
+				FileHash:   fileHash,
+				Host:       e.Host,
+				Status:     e.Status,
+				Link:       e.Link,
+				AccountKey: e.AccountKey,
+				ErrorMsg:   e.ErrMsg,
+				FileSize:   e.FileSize,
+				UpdatedAt:  e.UpdatedAt,
 			})
 		}
 		if len(out) == 0 {

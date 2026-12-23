@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/teacat/chaturbate-dvr/server"
 )
 
 // uploadgAPIBase is a var so tests can point it at a fake server.
@@ -40,11 +42,21 @@ var uploadgAPIBase = "https://uploadg.com/api/v1"
 // and a credential rejected (401/403) rotates to the next one instead of
 // failing the upload outright.
 type UploadgUploader struct {
-	mu     sync.Mutex
-	tokens []string
-	idx    int
-	token  string // active token (kept in sync with tokens[idx] for the call sites)
-	client *http.Client
+	mu             sync.Mutex
+	tokens         []string
+	idx            int
+	token          string // active token (kept in sync with tokens[idx] for the call sites)
+	lastAccountKey string
+	client         *http.Client
+}
+
+// LastAccountKey returns the account fingerprint of the most recent successful
+// upload. The journal records it so the processor can use the owning token
+// directly and the quota ledger can attribute downloads.
+func (u *UploadgUploader) LastAccountKey() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.lastAccountKey
 }
 
 // uploadgUploadRR is a PROCESS-WIDE round-robin cursor. Recording nodes build a
@@ -178,34 +190,95 @@ func (u *UploadgUploader) UploadForArchive(filePath string, progress ProgressFun
 }
 
 func (u *UploadgUploader) uploadWithWait(filePath string, progress ProgressFunc, wait time.Duration) (string, error) {
-	// Spread consecutive uploads across the configured accounts (separate
-	// pending-upload buffers, separate upload concurrency) and PIN the token
-	// for this upload — every request of one attempt must use the same account.
-	tok := u.rotateUploadToken()
-	if tok == "" {
-		return "", fmt.Errorf("Uploadg token not configured")
-	}
-
 	release, ok := acquireHostSemWithin("Uploadg", wait)
 	if !ok {
 		return "", fmt.Errorf("uploadg: upload slot busy — host saturated, skipped this attempt (deadline exceeded)")
 	}
 	defer release()
 
-	// Enough attempts to walk every account when credentials are rejected or
-	// an account's upload buffer is saturated, plus one spare retry.
+	tokens := append([]string{}, u.tokens...)
+	if len(tokens) == 0 {
+		return "", fmt.Errorf("Uploadg token not configured")
+	}
+
+	// Quota ledger path: reserve one account atomically across the fleet,
+	// pinning that token for the entire upload. Failure releases the slot and
+	// excludes that account for the rest of this attempt so auth/contention
+	// rotates to another account instead of hammering one.
+	if !masterQuotaDisabled() && server.GetDBClient() != nil {
+		excluded := map[string]bool{}
+		attempts := len(tokens) + 1
+		if attempts < 3 {
+			attempts = 3
+		}
+		var lastErr error
+		for attempt := 1; attempt <= attempts; attempt++ {
+			if attempt > 1 {
+				time.Sleep(uploadBackoff(attempt-2, lastErr))
+			}
+			candidates := tokensExcluding(MasterQuotaProviderUploadg, tokens, excluded)
+			if len(candidates) == 0 {
+				if lastErr != nil {
+					return "", lastErr
+				}
+				break
+			}
+			lease, rerr := reserveMasterUploadAtomically(MasterQuotaProviderUploadg, candidates, uploadgQuotaPolicy(), filePath)
+			if rerr != nil {
+				return "", rerr
+			}
+			if lease == nil {
+				// Ledger became unavailable after the pre-check: fall back to
+				// the legacy process-local rotation below.
+				break
+			}
+			link, err := u.uploadOnce(filePath, lease.Token, progress)
+			if err == nil {
+				if cerr := lease.commit(link); cerr != nil {
+					fmt.Printf("warn: uploadg quota commit failed for %s: %v\n", lease.Filename, cerr)
+				}
+				u.mu.Lock()
+				u.lastAccountKey = lease.AccountKey
+				u.token = lease.Token
+				u.mu.Unlock()
+				return link, nil
+			}
+			lease.release()
+			lastErr = fmt.Errorf("upload file: %w", err)
+			if isUploadRateLimited(err) {
+				continue
+			}
+			if isUploadAuthError(err) || isUploadgAccountContentionError(err) {
+				excluded[MasterAccountKey(MasterQuotaProviderUploadg, lease.Token)] = true
+				continue
+			}
+		}
+		if lastErr != nil {
+			return "", lastErr
+		}
+	}
+
+	// Legacy process-local rotation path (no Supabase / quota disabled).
+	tok := u.rotateUploadToken()
+	if tok == "" {
+		return "", fmt.Errorf("Uploadg token not configured")
+	}
+	rejected := 1 // the starting token counts as tried
 	attempts := 3
 	if n := u.tokenCount() + 1; n > attempts {
 		attempts = n
 	}
 	var lastErr error
-	rejected := 1 // the starting token counts as tried
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt > 1 {
 			time.Sleep(uploadBackoff(attempt-2, lastErr))
 		}
 		link, err := u.uploadOnce(filePath, tok, progress)
 		if err == nil {
+			u.mu.Lock()
+			u.lastAccountKey = MasterAccountKey(MasterQuotaProviderUploadg, tok)
+			u.token = tok
+			u.mu.Unlock()
 			return link, nil
 		}
 		lastErr = fmt.Errorf("upload file: %w", err)
@@ -226,8 +299,6 @@ func (u *UploadgUploader) uploadWithWait(filePath string, progress ProgressFunc,
 			continue
 		}
 		if isUploadgAccountContentionError(err) {
-			// Per-account TUS buffer full / concurrent create: try the next
-			// configured account instead of burning the backoff on one.
 			if rejected >= u.tokenCount() {
 				return "", fmt.Errorf("uploadg: %w (all %d configured accounts busy)", lastErr, rejected)
 			}

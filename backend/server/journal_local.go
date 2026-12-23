@@ -12,12 +12,13 @@ import (
 // Unlike the Supabase upload_journal row, it also carries the download link so
 // metadata can be rebuilt when the Supabase write failed during an outage.
 type LocalJournalEntry struct {
-	Host      string `json:"host"`
-	Status    string `json:"status"`
-	Link      string `json:"link,omitempty"`
-	FileSize  int64  `json:"file_size,omitempty"`
-	ErrMsg    string `json:"error_msg,omitempty"`
-	UpdatedAt string `json:"updated_at,omitempty"`
+	Host       string `json:"host"`
+	Status     string `json:"status"`
+	Link       string `json:"link,omitempty"`
+	AccountKey string `json:"account_key,omitempty"`
+	FileSize   int64  `json:"file_size,omitempty"`
+	ErrMsg     string `json:"error_msg,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
 }
 
 var (
@@ -53,6 +54,10 @@ func localJournalPath(fileHash string) (string, error) {
 // survives a Supabase outage (the root cause of duplicate re-uploads).  The
 // link is stored so recording metadata can be rebuilt without re-uploading.
 func saveLocalJournalEntry(fileHash, host, status, link string, fileSize int64, errMsg string) error {
+	return saveLocalJournalEntryWithAccount(fileHash, host, status, link, "", fileSize, errMsg)
+}
+
+func saveLocalJournalEntryWithAccount(fileHash, host, status, link, accountKey string, fileSize int64, errMsg string) error {
 	localJournalMu.Lock()
 	defer localJournalMu.Unlock()
 
@@ -68,6 +73,9 @@ func saveLocalJournalEntry(fileHash, host, status, link string, fileSize int64, 
 		if entries[i].Host == host {
 			entries[i].Status = status
 			entries[i].Link = link
+			if accountKey != "" {
+				entries[i].AccountKey = accountKey
+			}
 			entries[i].FileSize = fileSize
 			entries[i].ErrMsg = errMsg
 			entries[i].UpdatedAt = now
@@ -77,7 +85,7 @@ func saveLocalJournalEntry(fileHash, host, status, link string, fileSize int64, 
 	}
 	if !found {
 		entries = append(entries, LocalJournalEntry{
-			Host: host, Status: status, Link: link,
+			Host: host, Status: status, Link: link, AccountKey: accountKey,
 			FileSize: fileSize, ErrMsg: errMsg, UpdatedAt: now,
 		})
 	}

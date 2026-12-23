@@ -770,36 +770,75 @@ func (p *Pipeline) stageUploadVideos(ch *Channel) error {
 		ch.SetUploadProgress(filename, status, 80, len(p.Links), len(allHosts), p.FileSize, p.FileSize, "", hosts)
 	}
 
-	// Archive-tier (master) upload: one durable copy per archive host
-	// (Uploadg) alongside the playback fan-out. Runs in the
-	// background — the playback links are already persisted and a slow
-	// archive host must never delay the pipeline stage. Results are
-	// JOURNAL-ONLY: master links must never enter p.Links/embed_url, or the
-	// site's server switcher would show file-host download pages as
-	// "servers". uploader.IsMasterHost guards every path that could leak
-	// them into p.Links (including journal recovery).
+	// Archive-tier (master) upload: fan out to every primary master host;
+	// MewPocket is attempted only if all primaries fail. Runs in the
+	// background — playback links are already persisted. Results are
+	// JOURNAL-ONLY: master links never enter p.Links/embed_url.
 	go func() {
 		mu := uploader.NewMastersUploader()
-		avail := mu.AvailableMasters()
-		if len(avail) == 0 {
+		primary := mu.PrimaryHostsForSize(p.FileSize)
+		fallback := mu.EmergencyFallbackHostsForSize(p.FileSize)
+		if len(primary) == 0 && len(fallback) == 0 {
 			return
 		}
-		for _, r := range mu.Upload(filePath) {
-			if r.Error != nil {
-				// Archive failures are non-fatal: the recording is already
-				// published. Journal them so sweeps can re-master later.
-				ch.Warn("master: [%s] %s: %v", r.Host, filename, r.Error)
+		journalResults := func(attempt []uploader.UploadResult) bool {
+			ok := false
+			for _, r := range attempt {
+				if r.Error != nil {
+					ch.Warn("master: [%s] %s: %v", r.Host, filename, r.Error)
+					if p.FileHash != "" {
+						_ = server.SaveJournalEntryWithAccount(p.FileHash, filename, r.Host, "failed", "", r.AccountKey, p.FileSize, r.Error.Error())
+					}
+					continue
+				}
+				ch.Info("master: [%s] archived — %s", r.Host, r.DownloadLink)
 				if p.FileHash != "" {
-					_ = server.SaveJournalEntry(p.FileHash, filename, r.Host, "failed", "", p.FileSize, r.Error.Error())
+					if jErr := server.SaveJournalEntryWithAccount(p.FileHash, filename, r.Host, "success", r.DownloadLink, r.AccountKey, p.FileSize, ""); jErr != nil {
+						ch.Error("master: journal write failed for [%s]: %v", r.Host, jErr)
+					}
 				}
-				continue
+				ok = true
 			}
-			ch.Info("master: [%s] archived — %s", r.Host, r.DownloadLink)
-			if p.FileHash != "" {
-				if jErr := server.SaveJournalEntry(p.FileHash, filename, r.Host, "success", r.DownloadLink, p.FileSize, ""); jErr != nil {
-					ch.Error("master: journal write failed for [%s]: %v", r.Host, jErr)
+			return ok
+		}
+		done := map[string]bool{}
+		if p.FileHash != "" {
+			if completed, err := server.LoadCompletedHosts(p.FileHash); err == nil {
+				for _, h := range completed {
+					done[h] = true
 				}
 			}
+		}
+		pending := make([]string, 0, len(primary))
+		for _, h := range primary {
+			if !done[h] {
+				pending = append(pending, h)
+			}
+		}
+		primaryOK := false
+		for _, h := range primary {
+			if done[h] {
+				primaryOK = true
+				break
+			}
+		}
+		if len(pending) > 0 {
+			if journalResults(mu.UploadTo(filePath, pending)) {
+				primaryOK = true
+			}
+		}
+		if primaryOK {
+			return
+		}
+		fbPending := make([]string, 0, len(fallback))
+		for _, h := range fallback {
+			if !done[h] {
+				fbPending = append(fbPending, h)
+			}
+		}
+		if len(fbPending) > 0 {
+			ch.Warn("master: %s — all primary master hosts failed; trying emergency fallback %s", filename, fbPending[0])
+			journalResults(mu.UploadTo(filePath, fbPending))
 		}
 	}()
 

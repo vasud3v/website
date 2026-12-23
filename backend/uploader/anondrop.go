@@ -55,15 +55,58 @@ var (
 
 	anonDropKeyMu     sync.Mutex
 	anonDropCachedKey string
+
+	anonDropUploadRR atomic.Uint64
 )
 
 // AnonDropUploader uploads a recording through AnonDrop's chunked upload API
 // and returns its public page link (the processor resolves the direct file
 // link from that page at download time).
 type AnonDropUploader struct {
-	client *http.Client
-	mu     sync.Mutex
-	key    string
+	client         *http.Client
+	mu             sync.Mutex
+	key            string
+	lastAccountKey string
+}
+
+// LastAccountKey returns the fingerprint of the AnonDrop account that served
+// the most recent successful upload.
+func (u *AnonDropUploader) LastAccountKey() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.lastAccountKey
+}
+
+// AnonDropKeys returns the configured AnonDrop user keys (ANONDROP_KEYS,
+// comma/semicolon/whitespace separated, followed by ANONDROP_KEY for backward
+// compatibility), deduplicated in order.
+func AnonDropKeys() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range []string{os.Getenv("ANONDROP_KEYS"), os.Getenv("ANONDROP_KEY")} {
+		for _, k := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
+		}) {
+			k = strings.TrimSpace(k)
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// nextUploadKey picks the next configured account in a process-wide round
+// robin, or falls back to the single legacy/auto-registered key.
+func (u *AnonDropUploader) nextUploadKey() (string, error) {
+	keys := AnonDropKeys()
+	if len(keys) > 0 {
+		n := anonDropUploadRR.Add(1) - 1
+		return keys[int(n)%len(keys)], nil
+	}
+	return u.AnonDropKey()
 }
 
 // NewAnonDropUploader creates an AnonDrop uploader with a connection pool
@@ -204,10 +247,11 @@ func (u *AnonDropUploader) UploadWithProgress(filePath string, progress Progress
 	}()
 	name := filepath.Base(filePath)
 
-	key, err := u.AnonDropKey()
+	key, err := u.nextUploadKey()
 	if err != nil {
 		return "", fmt.Errorf("anondrop: %w", err)
 	}
+	selectedKey := key
 
 	// 1. initiate upload session
 	initURL := anonDropBaseURL() + "/initiateupload?key=" + url.QueryEscape(key) +
@@ -310,24 +354,26 @@ func (u *AnonDropUploader) UploadWithProgress(filePath string, progress Progress
 	if link == "" {
 		return "", fmt.Errorf("anondrop: endupload returned no file link: %s", snippet(endBody))
 	}
-	if issued := strings.TrimSpace(resp.Header.Get("X-Account-Key")); issued != "" {
-		if envKey := strings.TrimSpace(os.Getenv("ANONDROP_KEY")); envKey == "" {
-			anonDropKeyMu.Lock()
-			if anonDropCachedKey == "" {
-				anonDropCachedKey = issued
-			}
-			anonDropKeyMu.Unlock()
-			if effective, perr := server.PublishAnonDropKey(issued); perr == nil && effective != "" {
-				issued = effective
-			}
-			u.mu.Lock()
-			u.key = issued
-			u.mu.Unlock()
+	if issued := strings.TrimSpace(resp.Header.Get("X-Account-Key")); issued != "" && len(AnonDropKeys()) == 0 {
+		anonDropKeyMu.Lock()
+		if anonDropCachedKey == "" {
+			anonDropCachedKey = issued
 		}
+		anonDropKeyMu.Unlock()
+		if effective, perr := server.PublishAnonDropKey(issued); perr == nil && effective != "" {
+			issued = effective
+		}
+		u.mu.Lock()
+		u.key = issued
+		u.mu.Unlock()
+		selectedKey = issued
 	}
 	if verr := verifyMasterUploadLink(AnonDropHost, link, size); verr != nil {
 		return "", fmt.Errorf("anondrop: post-upload verify failed: %w", verr)
 	}
+	u.mu.Lock()
+	u.lastAccountKey = MasterAccountKey("anondrop", selectedKey)
+	u.mu.Unlock()
 	if progress != nil {
 		progress(AnonDropHost, size, size)
 	}
@@ -462,16 +508,63 @@ func AnonDropFileIDFromURL(link string) string {
 	return id
 }
 
-// DeleteLink deletes a file previously uploaded under the fleet AnonDrop key.
+// DeleteLink deletes a file previously uploaded under any configured AnonDrop key.
 func (u *AnonDropUploader) DeleteLink(link string) error {
+	return u.DeleteLinkWithAccount(link, "")
+}
+
+// DeleteLinkWithAccount deletes link preferring the key matching accountKey
+// (the journaled uploader fingerprint), then falling back through the other
+// configured keys so multi-key fleets delete with the owning account.
+func (u *AnonDropUploader) DeleteLinkWithAccount(link, accountKey string) error {
 	id := AnonDropFileIDFromURL(link)
 	if id == "" {
 		return fmt.Errorf("anondrop: unrecognized link: %s", link)
 	}
-	key, err := u.AnonDropKey()
-	if err != nil {
-		return fmt.Errorf("anondrop delete: %w", err)
+	keys := AnonDropKeys()
+	if len(keys) == 0 {
+		k, err := u.AnonDropKey()
+		if err != nil {
+			return fmt.Errorf("anondrop delete: %w", err)
+		}
+		keys = []string{k}
 	}
+	ordered := make([]string, 0, len(keys))
+	if accountKey != "" {
+		for _, k := range keys {
+			if MasterAccountKey("anondrop", k) == accountKey {
+				ordered = append(ordered, k)
+				break
+			}
+		}
+	}
+	for _, k := range keys {
+		found := false
+		for _, o := range ordered {
+			if o == k {
+				found = true
+				break
+			}
+		}
+		if !found {
+			ordered = append(ordered, k)
+		}
+	}
+	var lastErr error
+	for _, key := range ordered {
+		if err := u.deleteWithKey(id, key); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no AnonDrop key available")
+	}
+	return lastErr
+}
+
+func (u *AnonDropUploader) deleteWithKey(id, key string) error {
 	endpoint := anonDropBaseURL() + "/delete/" + url.PathEscape(id) + "?key=" + url.QueryEscape(key)
 	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
 	if err != nil {

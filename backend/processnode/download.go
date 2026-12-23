@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,43 +72,104 @@ func hasAnyHostLink(links map[string]string, hosts []string) bool {
 	return false
 }
 
+// MasterCopy is one master-archive copy of a recording. AccountKey is the
+// non-secret fingerprint of the Uploadg/GoFile account that uploaded it.
+type MasterCopy struct {
+	Host       string
+	Link       string
+	AccountKey string
+}
+
+// masterOrderCopies returns the preferred download order for a job that may
+// have several byte-identical master copies. Quota-free hosts come first to
+// preserve Uploadg's per-account daily download allowance; every failure falls
+// through immediately to the next copy.
+func masterOrderCopies(copies map[string]MasterCopy) []string {
+	order := []string{"AnonDrop", "Yukisbox", "Uploadg", "GoFileMaster", "MewPocket", "Origrid", "FreeDL"}
+	if _, armed := uploadgQuotaOutageActive(); armed {
+		// While the Uploadg download-quota breaker is armed, defer Uploadg
+		// until after the free/transfer copies.
+		order = []string{"AnonDrop", "Yukisbox", "MewPocket", "GoFileMaster", "Uploadg", "Origrid", "FreeDL"}
+	}
+	// Append any future/unlisted host names deterministically.
+	seen := map[string]bool{}
+	for _, h := range order {
+		seen[h] = true
+	}
+	extra := make([]string, 0)
+	for h := range copies {
+		if !seen[h] {
+			extra = append(extra, h)
+		}
+	}
+	sort.Strings(extra)
+	return append(order, extra...)
+}
+
+func anyCopyRemaining(copies map[string]MasterCopy, hosts []string) bool {
+	for _, h := range hosts {
+		if c, ok := copies[h]; ok && c.Link != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // DownloadMaster downloads a recording from one of its master-archive links
-// into dest (a file path). When expectedHash is non-empty the downloaded
-// bytes are sha256-checked against it (the journal's file hash).
-// The host that actually served the file is returned so the caller can tell
-// whether a healthy Uploadg read proves the quota outage is over (a successful
-// MewPocket read says nothing about Uploadg and must not clear the fleet state).
+// into dest (a file path). This wrapper preserves the historical map-based API
+// for tests/live helpers; use DownloadMasterCopies when journal account keys
+// are available.
 func DownloadMaster(ctx context.Context, links map[string]string, dest, filename, expectedHash string, logf func(string, ...any)) (string, error) {
+	copies := make(map[string]MasterCopy, len(links))
+	for h, l := range links {
+		copies[h] = MasterCopy{Host: h, Link: l}
+	}
+	copy, err := DownloadMasterCopies(ctx, copies, dest, filename, expectedHash, logf)
+	return copy.Host, err
+}
+
+// DownloadMasterCopies downloads a recording from any available master copy,
+// failing over immediately on a per-host quota/dead/HTML/hash error. It returns
+// the copy that actually served the file so the caller can record download
+// usage and clear the Uploadg quota breaker only for a real Uploadg read.
+func DownloadMasterCopies(ctx context.Context, copies map[string]MasterCopy, dest, filename, expectedHash string, logf func(string, ...any)) (MasterCopy, error) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
 	var errs []string
 	tried := false
-	order := downloadMasterOrder(links)
+	order := masterOrderCopies(copies)
 	for hostIdx, host := range order {
-		link := links[host]
-		if link == "" {
+		copy, ok := copies[host]
+		if !ok || strings.TrimSpace(copy.Link) == "" {
 			continue
 		}
 		tried = true
-		logf("processing: downloading master from %s: %s", host, link)
+		logf("processing: downloading master from %s: %s", host, copy.Link)
 		part := dest + ".part"
 		// Keep an existing partial file: downloads resume with Range requests
-		// across job retries and processor sessions. Only a hash mismatch or
-		// a permanent/missing-file error discards it.
+		// across job retries / host failover. Only a hash mismatch or a
+		// permanent/missing-file error discards it.
 		var err error
 		switch host {
 		case "MewPocket":
-			err = downloadMewPocket(ctx, link, part, logf)
+			err = downloadMewPocket(ctx, copy.Link, part, logf)
 		case "GoFileMaster":
-			err = downloadGoFileMaster(ctx, link, part, logf)
+			err = downloadGoFileMaster(ctx, copy.Link, part, logf)
 		case "AnonDrop":
-			err = downloadAnonDrop(ctx, link, part, logf)
+			err = downloadAnonDrop(ctx, copy.Link, part, logf)
 		case "Yukisbox":
-			err = downloadYukisbox(ctx, link, part, logf)
+			err = downloadYukisbox(ctx, copy.Link, part, logf)
 		case "Origrid":
-			err = downloadOrigrid(ctx, link, part, logf)
+			err = downloadOrigrid(ctx, copy.Link, part, logf)
 		case "Uploadg":
-			err = downloadUploadg(ctx, link, filename, part, logf)
+			if copy.AccountKey != "" {
+				err = downloadUploadgKnownAccount(ctx, copy.Link, filename, part, copy.AccountKey, logf)
+			} else {
+				err = downloadUploadg(ctx, copy.Link, filename, part, logf)
+			}
 		case "FreeDL":
-			err = downloadFreeDL(ctx, link, part, logf)
+			err = downloadFreeDL(ctx, copy.Link, part, logf)
 		}
 		if err == nil {
 			err = verifyDownloadedFile(part, expectedHash)
@@ -117,19 +179,13 @@ func DownloadMaster(ctx context.Context, links map[string]string, dest, filename
 				os.Remove(part)
 			}
 			if isUploadgQuotaError(err) {
-				// Daily download-quota outage on this host. If another host still
-				// holds a copy (MewPocket), keep going — that is exactly what the
-				// fallback tier is for. Only when nothing else is left does the
-				// job abort: cycling hosts/attempts would just hammer the
-				// rate-limited API, and the worker breaker releases the job
-				// without burning an attempt.
-				if hasAnyHostLink(links, order[hostIdx+1:]) {
+				if anyCopyRemaining(copies, order[hostIdx+1:]) {
 					errs = append(errs, fmt.Sprintf("%s: %v", host, err))
-					logf("processing: %s download refused (quota outage), trying the next host: %v", host, err)
+					logf("processing: %s download refused (quota outage), trying the next master copy: %v", host, err)
 					continue
 				}
 				logf("processing: %s download aborted (quota outage): %v", host, err)
-				return "", fmt.Errorf("download master aborted (%s): %w", host, err)
+				return MasterCopy{}, fmt.Errorf("download master aborted (%s): %w", host, err)
 			}
 			errs = append(errs, fmt.Sprintf("%s: %v", host, err))
 			logf("processing: %s download failed: %v", host, err)
@@ -137,18 +193,62 @@ func DownloadMaster(ctx context.Context, links map[string]string, dest, filename
 		}
 		if rnErr := os.Rename(part, dest); rnErr != nil {
 			os.Remove(part)
-			return host, fmt.Errorf("rename downloaded file: %w", rnErr)
+			return MasterCopy{}, fmt.Errorf("rename downloaded file: %w", rnErr)
 		}
-		return host, nil
+		copy.Host = host
+		return copy, nil
 	}
 	if !tried {
-		var hosts []string
-		for h := range links {
+		hosts := make([]string, 0, len(copies))
+		for h := range copies {
 			hosts = append(hosts, h)
 		}
-		return "", fmt.Errorf("no machine-downloadable master link (have: %s)", strings.Join(hosts, ","))
+		sort.Strings(hosts)
+		return MasterCopy{}, fmt.Errorf("no machine-downloadable master link (have: %s)", strings.Join(hosts, ","))
 	}
-	return "", fmt.Errorf("all master downloads failed: %s", strings.Join(errs, "; "))
+	return MasterCopy{}, fmt.Errorf("all master downloads failed: %s", strings.Join(errs, "; "))
+}
+
+// downloadUploadgKnownAccount uses the journaled account fingerprint to pick
+// the owning Uploadg token directly, avoiding a full per-token listing scan.
+func downloadUploadgKnownAccount(ctx context.Context, shareURL, filename, dest, accountKey string, logf func(string, ...any)) error {
+	token := uploadgTokenForAccountKey(accountKey)
+	if token == "" {
+		return fmt.Errorf("uploadg master owner account %s is not configured", accountKey)
+	}
+	if uploadgTokenCooling(token) {
+		return errUploadgQuotaExhausted
+	}
+	err := downloadUploadgWithToken(ctx, shareURL, filename, dest, token, logf)
+	if err == nil {
+		uploadgLastGoodMu.Lock()
+		uploadgLastGoodTok = token
+		uploadgLastGoodMu.Unlock()
+		clearUploadgTokenQuota(token)
+		return nil
+	}
+	if errors.Is(err, errUploadgEntryNotOwned) {
+		// Journal fingerprint mismatch (legacy/rotated token): fall back to
+		// the full ownership scan once rather than discarding the copy.
+		return downloadUploadg(ctx, shareURL, filename, dest, logf)
+	}
+	if isUploadgQuotaError(err) {
+		markUploadgTokenQuota(token)
+	}
+	return err
+}
+
+func uploadgTokenForAccountKey(accountKey string) string {
+	accountKey = strings.TrimSpace(accountKey)
+	if accountKey == "" {
+		return ""
+	}
+	for _, tok := range uploader.UploadgDownloadTokens() {
+		if uploader.MasterAccountKey(uploader.MasterQuotaProviderUploadg, tok) == accountKey {
+			return tok
+		}
+	}
+	return ""
 }
 
 // uploadgQuotaBody reports whether a 429 response body is the Uploadg daily
@@ -679,6 +779,120 @@ func uploadgProbeDirectOwner(ctx context.Context, rawURL, token, hash, ua string
 	return true, false, nil
 }
 
+// Uploadg file-entry listing cache used for quota-cooled tokens.
+//
+// A master is downloadable only by the account that owns it. When one account
+// (typically the legacy token) is in daily download-quota cooldown, checking
+// that account's ownership via a cached listing avoids burning 8 active-token
+// /file-entries scans on every old backlog job just to rediscover the same
+// "owned by legacy, quota cooling" result. Misses are safe: the caller falls
+// through to the regular per-token path and still classifies the outcome as an
+// owner-quota deferral when a cooled token might own the file.
+const uploadgEntriesCacheTTL = 5 * time.Minute
+
+type uploadgEntriesCacheEntry struct {
+	entries map[string]string // filename -> entry hash
+	fetched time.Time
+}
+
+var (
+	uploadgEntriesCacheMu sync.Mutex
+	uploadgEntriesCache   = map[string]uploadgEntriesCacheEntry{}
+)
+
+func uploadgListEntries(c *uploadgClient, auth map[string]string) (map[string]string, error) {
+	type entry struct {
+		Hash string `json:"hash"`
+		Name string `json:"name"`
+	}
+	entries := map[string]string{}
+	for page := 1; page <= 25; page++ {
+		path := fmt.Sprintf("%s/file-entries?per_page=100&page=%d", c.base, page)
+		resp, body, err := c.do(http.MethodGet, path, nil, auth)
+		if err != nil {
+			return nil, fmt.Errorf("uploadg list entries: %w", err)
+		}
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("uploadg list entries HTTP %d: %s", resp.StatusCode, snippet(body))
+		}
+		var out struct {
+			Pagination struct {
+				Data []entry `json:"data"`
+			} `json:"pagination"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil, fmt.Errorf("uploadg list entries decode: %w", err)
+		}
+		for _, e := range out.Pagination.Data {
+			if e.Hash != "" && e.Name != "" {
+				entries[e.Name] = e.Hash
+			}
+		}
+		if len(out.Pagination.Data) < 100 {
+			break
+		}
+	}
+	return entries, nil
+}
+
+// uploadgCachedOwnership reports whether a quota-cooled token owns filename,
+// using a short-lived cached entry listing. Returning owned=true lets the
+// caller defer the job immediately without trying every active token.
+func uploadgCachedOwnership(ctx context.Context, shareURL, filename, token string) (bool, error) {
+	uploadgEntriesCacheMu.Lock()
+	ce, ok := uploadgEntriesCache[token]
+	if ok && ce.fetched.Add(uploadgEntriesCacheTTL).After(time.Now()) {
+		_, owned := ce.entries[filename]
+		uploadgEntriesCacheMu.Unlock()
+		return owned, nil
+	}
+	uploadgEntriesCacheMu.Unlock()
+
+	m := uploadgHashRe.FindStringSubmatch(shareURL)
+	if len(m) < 2 {
+		return false, fmt.Errorf("unrecognized uploadg share link: %s", shareURL)
+	}
+	jar, _ := cookiejar.New(nil)
+	c := &uploadgClient{
+		base:  "https://uploadg.com/api/v1",
+		hash:  m[1],
+		token: token,
+		ua:    browserUA,
+		ctx:   ctx,
+		client: &http.Client{
+			Jar:     jar,
+			Timeout: 60 * time.Second,
+		},
+	}
+	resp, html, err := c.do(http.MethodGet, "https://uploadg.com/", nil, map[string]string{"Accept": "text/html"})
+	if err != nil || resp.StatusCode != 200 {
+		resp, html, err = c.do(http.MethodGet, "https://uploadg.com/drive/s/"+c.hash, nil, map[string]string{"Accept": "text/html"})
+	}
+	if err != nil {
+		return false, fmt.Errorf("uploadg owner check share page: %w", err)
+	}
+	if resp.StatusCode != 200 {
+		return false, fmt.Errorf("uploadg owner check share page HTTP %d", resp.StatusCode)
+	}
+	if cm := uploadgCSRFRe.FindSubmatch(html); len(cm) >= 2 {
+		c.csrf = string(cm[1])
+	}
+	auth := map[string]string{
+		"Authorization": "Bearer " + c.token,
+		"Content-Type":  "application/json",
+		"Accept":        "application/json",
+	}
+	entries, err := uploadgListEntries(c, auth)
+	if err != nil {
+		return false, err
+	}
+	uploadgEntriesCacheMu.Lock()
+	uploadgEntriesCache[token] = uploadgEntriesCacheEntry{entries: entries, fetched: time.Now()}
+	uploadgEntriesCacheMu.Unlock()
+	_, owned := entries[filename]
+	return owned, nil
+}
+
 // downloadUploadg pulls a master from Uploadg trying the configured accounts in
 // turn: the token that last worked goes first, then the others. A token whose
 // daily download quota is spent is marked for the rest of the UTC day and
@@ -722,6 +936,19 @@ func downloadUploadg(ctx context.Context, shareURL, filename, dest string, logf 
 	if cooling == len(order) {
 		if tok, ok := earliestCooldownToken(order); ok {
 			clearUploadgTokenQuota(tok)
+		}
+	}
+
+	// Fast path for cooled accounts (usually the legacy upload account): check
+	// their cached listing first so old backlog jobs defer immediately instead
+	// of scanning every active account's /file-entries pages.
+	for _, tok := range order {
+		if !uploadgTokenCooling(tok) {
+			continue
+		}
+		if owned, oerr := uploadgCachedOwnership(ctx, shareURL, filename, tok); oerr == nil && owned {
+			logf("processing: uploadg cooled account owns %s — deferring this job (other accounts stay usable)", filename)
+			return errUploadgOwnerQuotaDeferred
 		}
 	}
 

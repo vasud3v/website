@@ -1982,17 +1982,19 @@ func (c *Client) GetLatestDiskUsage() (*DiskUsage, error) {
 // ============================================================================
 
 type UploadJournal struct {
-	ID         string `json:"id,omitempty"`
-	FileHash   string `json:"file_hash"`
-	Filename   string `json:"filename"`
-	Host       string `json:"host"`
-	Status     string `json:"status"`
-	Link       string `json:"link,omitempty"`
-	ErrorMsg   string `json:"error_msg"`
-	FileSize   int64  `json:"file_size,omitempty"`
-	InstanceID string `json:"instance_id,omitempty"`
-	CreatedAt  string `json:"created_at,omitempty"`
-	UpdatedAt  string `json:"updated_at,omitempty"`
+	ID           string `json:"id,omitempty"`
+	FileHash     string `json:"file_hash"`
+	Filename     string `json:"filename"`
+	Host         string `json:"host"`
+	Status       string `json:"status"`
+	Link         string `json:"link,omitempty"`
+	AccountKey   string `json:"account_key,omitempty"`
+	DownloadedAt string `json:"downloaded_at,omitempty"`
+	ErrorMsg     string `json:"error_msg"`
+	FileSize     int64  `json:"file_size,omitempty"`
+	InstanceID   string `json:"instance_id,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
 }
 
 // SaveJournalEntry creates or updates an upload journal entry.

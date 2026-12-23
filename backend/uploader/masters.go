@@ -67,6 +67,13 @@ import (
 // a player.
 var MasterHosts = []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket", "Yukisbox"}
 
+// PrimaryMasterHosts are uploaded in parallel for every recording. MewPocket
+// is NOT here: it is the emergency fallback used only when every primary host
+// produces zero verified copies.
+var PrimaryMasterHosts = []string{"Uploadg", "GoFileMaster", "AnonDrop", "Yukisbox"}
+
+const EmergencyFallbackMasterHost = "MewPocket"
+
 // LegacyMasterHosts are retired archive-tier hosts. Never uploaded to
 // anymore, but their existing journal links remain master-only.
 var LegacyMasterHosts = []string{"Origrid", "Hxfile", "FreeDL"}
@@ -132,6 +139,34 @@ func MasterHostCap(host string) int64 { return masterFileSizeCaps[host] }
 func (m *MastersUploader) HostsForSize(size int64) []string {
 	m.AvailableMasters()
 	return masterHostsForSize(m, size)
+}
+
+// PrimaryHostsForSize returns the multi-copy primary hosts eligible for a file
+// of this size (MewPocket excluded).
+func (m *MastersUploader) PrimaryHostsForSize(size int64) []string {
+	avail := masterHostsForSize(m, size)
+	out := make([]string, 0, len(PrimaryMasterHosts))
+	for _, h := range PrimaryMasterHosts {
+		for _, a := range avail {
+			if a == h {
+				out = append(out, h)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// EmergencyFallbackHostsForSize returns MewPocket when it is configured and
+// can accept this file size. Used only after all primary uploads fail.
+func (m *MastersUploader) EmergencyFallbackHostsForSize(size int64) []string {
+	avail := masterHostsForSize(m, size)
+	for _, h := range avail {
+		if h == EmergencyFallbackMasterHost {
+			return []string{h}
+		}
+	}
+	return nil
 }
 
 // MastersUploader uploads one file to every configured archive host in
@@ -239,7 +274,24 @@ func (m *MastersUploader) UploadTo(filePath string, hosts []string) []UploadResu
 				// 2026-12-16: bunnyclide/delorathecookie stuck on Hxfile only).
 				err = fmt.Errorf("%s: upload reported success but returned an empty link", host)
 			}
-			results[i] = UploadResult{Host: host, DownloadLink: link, Error: err}
+			accountKey := ""
+			if err == nil {
+				switch host {
+				case "Uploadg":
+					if m.uploadg != nil {
+						accountKey = m.uploadg.LastAccountKey()
+					}
+				case GoFileMasterHost:
+					if m.goFile != nil {
+						accountKey = m.goFile.LastAccountKey()
+					}
+				case AnonDropHost:
+					if m.anonDrop != nil {
+						accountKey = m.anonDrop.LastAccountKey()
+					}
+				}
+			}
+			results[i] = UploadResult{Host: host, DownloadLink: link, AccountKey: accountKey, Error: err}
 		}(i, host, fn)
 	}
 	wg.Wait()

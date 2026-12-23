@@ -221,6 +221,11 @@ jobs:
       # direct GoFile CDN link is only readable by the account that owns it.
       GOFILE_ACCOUNT_TOKENS: ${{ secrets.GOFILE_ACCOUNT_TOKENS }}
       GOFILE_ACCOUNT_TOKEN: ${{ secrets.GOFILE_ACCOUNT_TOKEN }}
+      # AnonDrop multi-account user keys (comma-separated). Empty falls back
+      # to ANONDROP_KEY or auto-registration.
+      ANONDROP_KEYS: ${{ secrets.ANONDROP_KEYS }}
+      ANONDROP_KEY: ${{ secrets.ANONDROP_KEY }}
+      YUKISBOX_USERHASH: ${{ secrets.YUKISBOX_USERHASH }}
 
     steps:
       - uses: actions/checkout@v5

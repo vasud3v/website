@@ -59,9 +59,18 @@ const (
 // readable by the processor while Uploadg's daily API download limit is
 // exhausted (MewPocket is 5 GiB per user and ~1 MB/s).
 type GoFileMasterUploader struct {
-	client *http.Client
-	mu     sync.Mutex
-	token  string
+	client         *http.Client
+	mu             sync.Mutex
+	token          string
+	lastAccountKey string
+}
+
+// LastAccountKey returns the fingerprint of the account used for the latest
+// successful upload (empty before any upload).
+func (u *GoFileMasterUploader) LastAccountKey() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.lastAccountKey
 }
 
 func NewGoFileMasterUploader() *GoFileMasterUploader {
@@ -164,11 +173,65 @@ func (u *GoFileMasterUploader) UploadWithProgress(filePath string, progress Prog
 	}
 	defer release()
 
+	configured := GoFileTokens()
+	if len(configured) > 0 && !masterQuotaDisabled() && server.GetDBClient() != nil {
+		excluded := map[string]bool{}
+		attempts := len(configured) + 1
+		if attempts < 3 {
+			attempts = 3
+		}
+		var lastErr error
+		for attempt := 1; attempt <= attempts; attempt++ {
+			if attempt > 1 {
+				time.Sleep(uploadBackoff(attempt-2, lastErr))
+			}
+			candidates := tokensExcluding(MasterQuotaProviderGoFile, configured, excluded)
+			if len(candidates) == 0 {
+				break
+			}
+			lease, rerr := reserveMasterUploadAtomically(MasterQuotaProviderGoFile, candidates, gofileQuotaPolicy(), filePath)
+			if rerr != nil {
+				return "", rerr
+			}
+			if lease == nil {
+				break // ledger unavailable -> legacy rotation below
+			}
+			link, err := u.uploadUsingToken(filePath, lease.Token, progress)
+			if err == nil {
+				if cerr := lease.commit(link); cerr != nil {
+					fmt.Printf("warn: gofile quota commit failed for %s: %v\n", lease.Filename, cerr)
+				}
+				u.mu.Lock()
+				u.lastAccountKey = lease.AccountKey
+				u.token = lease.Token
+				u.mu.Unlock()
+				return link, nil
+			}
+			lease.release()
+			lastErr = err
+			excluded[MasterAccountKey(MasterQuotaProviderGoFile, lease.Token)] = true
+		}
+		if lastErr != nil {
+			return "", lastErr
+		}
+	}
+
 	token, err := u.AccountToken()
 	if err != nil {
 		return "", err
 	}
+	link, err := u.uploadUsingToken(filePath, token, progress)
+	if err != nil {
+		return "", err
+	}
+	u.mu.Lock()
+	u.lastAccountKey = MasterAccountKey(MasterQuotaProviderGoFile, token)
+	u.mu.Unlock()
+	return link, nil
+}
 
+// uploadUsingToken performs one GoFile master upload pinned to token.
+func (u *GoFileMasterUploader) uploadUsingToken(filePath, token string, progress ProgressFunc) (string, error) {
 	// 1. pick an upload server
 	server, err := u.bestServer()
 	if err != nil {

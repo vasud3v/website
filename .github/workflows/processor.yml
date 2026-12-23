@@ -251,6 +251,10 @@ jobs:
           # the new tokens (each account has its own daily API download quota).
           UPLOADG_LEGACY_TOKEN: ${{ secrets.UPLOADG_LEGACY_TOKEN }}
           UPLOADG_LEGACY_TOKENS: ${{ secrets.UPLOADG_LEGACY_TOKENS }}
+          # AnonDrop multi-account user keys (comma-separated). Empty falls back to ANONDROP_KEY or auto-registration.
+          ANONDROP_KEYS: ${{ secrets.ANONDROP_KEYS }}
+          ANONDROP_KEY: ${{ secrets.ANONDROP_KEY }}
+          YUKISBOX_USERHASH: ${{ secrets.YUKISBOX_USERHASH }}
           ORIGRID_API_KEY: ${{ secrets.ORIGRID_API_KEY }}
           FREEDL_API_KEY: ${{ secrets.FREEDL_API_KEY }}
           # MewPocket transfer tier. Downloading a master needs nothing (links in

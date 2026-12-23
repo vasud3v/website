@@ -512,22 +512,33 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 		return fmt.Errorf("mkdir cache: %w", err)
 	}
 
-	// ── 1. master links from the journal ────────────────────────────────
-	links, err := client.GetMasterJournalLinks(filename)
+	// ── 1. master copies from the journal ───────────────────────────────
+	entries, err := client.GetMasterJournalEntries(filename)
 	if err != nil {
-		return fmt.Errorf("master links: %w", err)
+		return fmt.Errorf("master copies: %w", err)
 	}
-	if len(links) == 0 && job.FileHash != "" {
+	if len(entries) == 0 && job.FileHash != "" {
 		// Renamed/deduped files (e.g. "name (1).mp4") still share the same
 		// file_hash as the original upload_journal row.
-		if byHash, hErr := client.GetMasterJournalLinksByHash(job.FileHash); hErr == nil && len(byHash) > 0 {
-			links = byHash
-			logf("processing: %s matched %d master link(s) by file_hash %s", filename, len(links), shortHash(job.FileHash))
+		if byHash, hErr := client.GetMasterJournalEntriesByHash(job.FileHash); hErr == nil && len(byHash) > 0 {
+			entries = byHash
+			logf("processing: %s matched %d master copy(ies) by file_hash %s", filename, len(entries), shortHash(job.FileHash))
 		}
 	}
-	if len(links) == 0 {
+	if len(entries) == 0 {
 		return fmt.Errorf("no successful master-archive link in the journal for %s", filename)
 	}
+	copies := make(map[string]MasterCopy, len(entries))
+	for _, e := range entries {
+		if e.Link == "" {
+			continue
+		}
+		copies[e.Host] = MasterCopy{Host: e.Host, Link: e.Link, AccountKey: e.AccountKey}
+	}
+	if len(copies) == 0 {
+		return fmt.Errorf("no successful master-archive link in the journal for %s", filename)
+	}
+	logf("processing: %s has %d master copy(ies) available: %s", filename, len(copies), strings.Join(masterCopyHosts(copies), ","))
 
 	// ── 2. metadata row (written by the recording node at enqueue) ──────
 	// Checked BEFORE downloading so a missing row fails fast without pulling
@@ -590,17 +601,18 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 			os.Remove(cachePath + ".part")
 		}
 	}
-	masterHost := ""
+	masterCopy := MasterCopy{}
 	if st, serr := os.Stat(cachePath); serr != nil || st.Size() == 0 {
 		dlStart := time.Now()
 		var dlErr error
-		masterHost, dlErr = DownloadMaster(ctx, links, cachePath, filename, fileHash, logf)
+		masterCopy, dlErr = DownloadMasterCopies(ctx, copies, cachePath, filename, fileHash, logf)
 		if dlErr != nil {
 			return fmt.Errorf("download master: %w", dlErr)
 		}
 		downloadDur = time.Since(dlStart)
-		logf("processing: %s master served by %s", filename, masterHost)
+		logf("processing: %s master served by %s", filename, masterCopy.Host)
 	}
+	masterHost := masterCopy.Host
 	// A completed cache file and any leftover .part are the same content; drop
 	// the part once the master is verified.
 	os.Remove(cachePath + ".part")
@@ -620,6 +632,16 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 			if cerr := server.ClearUploadgDownloadQuotaState(); cerr != nil {
 				warnf("processing: could not clear the Uploadg quota state: %v", cerr)
 			}
+		}
+	}
+
+	// Record the successful download against the owning account ledger. This
+	// marks the journal row downloaded (so it no longer counts as outstanding)
+	// and keeps per-account daily download usage accurate for future uploads.
+	if masterHost != "" && fileHash != "" {
+		provider := masterQuotaProviderForHost(masterHost)
+		if rerr := client.RecordMasterDownload(fileHash, provider, masterHost, masterCopy.AccountKey, st0.Size()); rerr != nil {
+			warnf("processing: could not record master download usage for %s/%s: %v", masterHost, filename, rerr)
 		}
 	}
 
@@ -1146,6 +1168,36 @@ func persistRecording(username, filename string, rec *database.Recording, fileSi
 	return nil
 }
 
+func masterQuotaProviderForHost(host string) string {
+	switch host {
+	case "Uploadg":
+		return uploader.MasterQuotaProviderUploadg
+	case "GoFileMaster":
+		return uploader.MasterQuotaProviderGoFile
+	case "AnonDrop":
+		return "anondrop"
+	case "Yukisbox":
+		return "yukisbox"
+	case "MewPocket":
+		return "mewpocket"
+	case "Origrid":
+		return "origrid"
+	case "FreeDL":
+		return "freedl"
+	default:
+		return strings.ToLower(host)
+	}
+}
+
+func masterCopyHosts(copies map[string]MasterCopy) []string {
+	hosts := make([]string, 0, len(copies))
+	for h := range copies {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	return hosts
+}
+
 func ensureMP4Name(name string) string {
 	ext := strings.ToLower(filepath.Ext(name))
 	if ext == ".mp4" {
@@ -1346,7 +1398,7 @@ func promoteSoleMasterToArchive(job *database.ProcessingJob, localPath, host str
 		warnf("processing: %s kept on %s (could not move it to Uploadg: %v)", job.Filename, host, err)
 		return false
 	}
-	if jerr := server.SaveJournalEntry(job.FileHash, job.Filename, "Uploadg", "success", link, 0, "promoted from "+host+" after fan-out"); jerr != nil {
+	if jerr := server.SaveJournalEntryWithAccount(job.FileHash, job.Filename, "Uploadg", "success", link, up.LastAccountKey(), 0, "promoted from "+host+" after fan-out"); jerr != nil {
 		warnf("processing: %s is on Uploadg but the journal did not record it: %v", job.Filename, jerr)
 	}
 	logf("processing: %s moved from %s to Uploadg (permanent archive) — transfer copy will be dropped", job.Filename, host)
@@ -1380,9 +1432,6 @@ func goFileContentID(link string) string {
 // fails. Deletion is best effort — GoFile also expires untouched files on its
 // own, and the copy is worthless once Uploadg has the recording.
 func cleanupGoFileMaster(job *database.ProcessingJob, localPath string, logf, warnf func(string, ...any)) {
-	if strings.TrimSpace(os.Getenv("GOFILE_DELETE_AFTER_FANOUT")) == "0" {
-		return
-	}
 	if job == nil || job.FileHash == "" {
 		return
 	}
@@ -1418,6 +1467,13 @@ func cleanupGoFileMaster(job *database.ProcessingJob, localPath string, logf, wa
 			return
 		}
 	}
+	// Multi-copy policy: keep GoFile copies by default so the processor has
+	// another source if Uploadg/AnonDrop fail; opt-in deletion remains
+	// available with GOFILE_DELETE_AFTER_FANOUT=1.
+	if strings.TrimSpace(os.Getenv("GOFILE_DELETE_AFTER_FANOUT")) != "1" {
+		logf("processing: %s GoFile master copy kept (multi-copy retention)", job.Filename)
+		return
+	}
 	id := goFileContentID(gfLink)
 	accts := uploader.GoFileDownloadTokens()
 	if id == "" || len(accts) == 0 {
@@ -1451,9 +1507,6 @@ func cleanupGoFileMaster(job *database.ProcessingJob, localPath string, logf, wa
 // app_settings by the uploader); when no key is available the copy is kept and
 // the reason logged.
 func cleanupAnonDropMaster(job *database.ProcessingJob, localPath string, logf, warnf func(string, ...any)) {
-	if strings.TrimSpace(os.Getenv("ANONDROP_DELETE_AFTER_FANOUT")) == "0" {
-		return
-	}
 	if job == nil || job.FileHash == "" {
 		return
 	}
@@ -1461,7 +1514,7 @@ func cleanupAnonDropMaster(job *database.ProcessingJob, localPath string, logf, 
 	if err != nil || len(entries) == 0 {
 		return
 	}
-	var adLink string
+	var adLink, adAccountKey string
 	otherMaster := false
 	for _, e := range entries {
 		if e.Status != "success" || e.Link == "" {
@@ -1471,6 +1524,7 @@ func cleanupAnonDropMaster(job *database.ProcessingJob, localPath string, logf, 
 		case uploader.AnonDropHost:
 			if adLink == "" {
 				adLink = e.Link
+				adAccountKey = e.AccountKey
 			}
 		case "Uploadg", "Origrid", "GoFileMaster", "MewPocket", uploader.YukisboxHost:
 			otherMaster = true
@@ -1488,8 +1542,14 @@ func cleanupAnonDropMaster(job *database.ProcessingJob, localPath string, logf, 
 			return
 		}
 	}
+	// AnonDrop is unlimited free storage/transfer: keep this permanent
+	// secondary master copy. Explicit deletion requires ANONDROP_DELETE_AFTER_FANOUT=1.
+	if strings.TrimSpace(os.Getenv("ANONDROP_DELETE_AFTER_FANOUT")) != "1" {
+		logf("processing: %s AnonDrop master copy kept (multi-copy retention)", job.Filename)
+		return
+	}
 	up := uploader.NewAnonDropUploader()
-	if derr := up.DeleteLink(adLink); derr != nil {
+	if derr := up.DeleteLinkWithAccount(adLink, adAccountKey); derr != nil {
 		warnf("processing: could not delete %s from AnonDrop: %v", job.Filename, derr)
 		return
 	}
@@ -1506,9 +1566,6 @@ func cleanupAnonDropMaster(job *database.ProcessingJob, localPath string, logf, 
 // the upload); anonymous copies cannot be deleted, so they are kept with a
 // warning instead of being reported deleted.
 func cleanupYukisboxMaster(job *database.ProcessingJob, localPath string, logf, warnf func(string, ...any)) {
-	if strings.TrimSpace(os.Getenv("YUKISBOX_DELETE_AFTER_FANOUT")) == "0" {
-		return
-	}
 	if job == nil || job.FileHash == "" {
 		return
 	}
@@ -1542,6 +1599,13 @@ func cleanupYukisboxMaster(job *database.ProcessingJob, localPath string, logf, 
 		if !promoteSoleMasterToArchive(job, localPath, uploader.YukisboxHost, logf, warnf) {
 			return
 		}
+	}
+	// Yukisbox is lifetime/no-bandwidth-limit for <=2GB files: keep it as a
+	// redundant archive copy by default. Explicit deletion requires
+	// YUKISBOX_DELETE_AFTER_FANOUT=1.
+	if strings.TrimSpace(os.Getenv("YUKISBOX_DELETE_AFTER_FANOUT")) != "1" {
+		logf("processing: %s Yukisbox master copy kept (multi-copy retention)", job.Filename)
+		return
 	}
 	up := uploader.NewYukisboxUploader()
 	if derr := up.DeleteLink(ybLink); derr != nil {

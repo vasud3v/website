@@ -124,6 +124,7 @@ type Logger interface {
 type UploadResult struct {
 	Host         string
 	DownloadLink string
+	AccountKey   string
 	Error        error
 }
 

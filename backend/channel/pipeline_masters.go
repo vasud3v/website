@@ -17,8 +17,10 @@ import (
 // Recording nodes no longer generate thumbnails or fan the recording out to
 // the playback hosts. They:
 //
-//   1. upload the finished recording ONLY to the master-archive host
-//      (Uploadg) — stageUploadMasters
+//   1. upload the finished recording to EVERY primary master-archive host
+//      (Uploadg, GoFileMaster, AnonDrop, Yukisbox) — stageUploadMasters
+//      MewPocket is attempted only as the emergency fallback when every
+//      primary master fails
 //   2. persist the recording metadata and enqueue it on the processing queue —
 //      stageQueueForProcessing
 //   3. remove the local copy — stageRecordCleanup (the archive hosts now hold
@@ -29,10 +31,11 @@ import (
 // (faststart remux + thumbnails/sprite/preview) and uploads it to every
 // playback video host.
 
-// stageUploadMasters uploads the recording to the master-archive hosts only.
-// Every result is journaled (journal-only: master links never flow into the
-// playback links/embed). Succeeds when at least one archive host has the file
-// (hosts that already succeeded per the journal are skipped).
+// stageUploadMasters uploads the recording to all primary master-archive hosts
+// in parallel, journaling every host result (journal-only: master links never
+// flow into playback links/embed). MewPocket is the emergency fallback used
+// only when every primary host produced zero verified copies. Hosts that
+// already succeeded per the journal are skipped on retries.
 func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 	filename := p.Filename
 	filePath := p.FilePath
@@ -49,11 +52,11 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 			fileSizeHint = st.Size()
 		}
 	}
-	// Size-filtered host list: a host whose per-file ceiling this recording
-	// exceeds (MewPocket tier cap, FreeDL's free cap) is skipped up front
-	// instead of being attempted and journaled as a failure.
-	avail := mu.HostsForSize(fileSizeHint)
-	if len(avail) == 0 {
+	// Multi-copy primary fan-out + MewPocket emergency fallback. Size-filtered:
+	// hosts whose per-file ceiling this recording exceeds are skipped up front.
+	primaryAvail := mu.PrimaryHostsForSize(fileSizeHint)
+	fallbackAvail := mu.EmergencyFallbackHostsForSize(fileSizeHint)
+	if len(primaryAvail) == 0 && len(fallbackAvail) == 0 {
 		return fmt.Errorf("no master archive hosts configured for %s", filename)
 	}
 
@@ -69,15 +72,27 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 		}
 	}
 
-	// Only upload to hosts that do not already have this content — retries
+	// Only upload hosts that do not already have this content — retries
 	// after a partial success would otherwise create duplicate archive copies.
 	var hostsToUpload []string
-	for _, h := range avail {
+	for _, h := range primaryAvail {
 		if !done[h] {
 			hostsToUpload = append(hostsToUpload, h)
 		}
 	}
-	if len(hostsToUpload) == 0 {
+	primaryAlreadyDone := false
+	for _, h := range primaryAvail {
+		if done[h] {
+			primaryAlreadyDone = true
+			break
+		}
+	}
+	if len(hostsToUpload) == 0 && primaryAlreadyDone {
+		ch.Info("master: %s already archived on primary host(s) per journal — skipping upload", filename)
+		ch.SetUploadProgress("", "", 0, 0, 0, 0, 0, "", nil)
+		return nil
+	}
+	if len(hostsToUpload) == 0 && len(fallbackAvail) == 0 {
 		ch.Info("master: %s already archived on %d host(s) per journal — skipping upload", filename, len(done))
 		ch.SetUploadProgress("", "", 0, 0, 0, 0, 0, "", nil)
 		return nil
@@ -185,79 +200,86 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 	ch.SetUploadProgress(filename, fmt.Sprintf("uploading to master archive hosts — 0/%d hosts done", len(hostsToUpload)),
 		0, 0, len(hostsToUpload), 0, fileSize*int64(len(hostsToUpload)), "", seedHosts)
 
-	// One copy only: waves are tried in fixed priority and the first wave that
-	// archives the file ends the stage: Uploadg (multi-account token rotation)
-	// -> GoFileMaster -> MewPocket (third/last fallback). The Uploadg download
-	// quota state does NOT swap the order anymore.
-	uploadgBlocked := server.UploadgDownloadQuotaArmed()
-	if uploadgBlocked {
-		ch.Info("master: %s — Uploadg download quota outage is live; archive priority stays Uploadg -> GoFileMaster -> MewPocket", filename)
-	}
-	waves := mu.ArchiveWaves(fileSize, uploadgBlocked)
-	if len(waves) == 0 {
-		return fmt.Errorf("no master archive host can take %s (%d bytes)", filename, fileSize)
+	// Multi-copy fan-out: upload to every eligible primary master host in
+	// parallel; only if all primary hosts produce zero verified copies, try
+	// MewPocket as the emergency fallback. There is no early exit after the
+	// first success — each host is given a chance so the processor can fail
+	// over between copies when one host is quota-limited or dead.
+	journalAttempt := func(attempt []uploader.UploadResult) bool {
+		archived := false
+		for _, r := range attempt {
+			status := "success"
+			errMsg := ""
+			if r.Error != nil {
+				status = "failed"
+				errMsg = r.Error.Error()
+			}
+			if p.FileHash != "" {
+				if jErr := server.SaveJournalEntryWithAccount(p.FileHash, filename, r.Host, status, r.DownloadLink, r.AccountKey, fileSize, errMsg); jErr != nil {
+					ch.Warn("master: journal write failed for [%s]: %v", r.Host, jErr)
+				}
+			}
+			if r.Error != nil {
+				ch.Warn("master: [%s] %s: %v", r.Host, filename, r.Error)
+				continue
+			}
+			ch.Info("master: [%s] archived — %s", r.Host, r.DownloadLink)
+			mu2.Lock()
+			done[r.Host] = true
+			mu2.Unlock()
+			archived = true
+		}
+		mu2.Lock()
+		results = append(results, attempt...)
+		mu2.Unlock()
+		return archived
 	}
 
 	err := DoWithRetry("master-upload-"+p.FileHash, func() error {
-		for _, wave := range waves {
-			mu2.Lock()
-			pending := make([]string, 0, len(wave))
-			for _, h := range wave {
-				if !done[h] {
-					pending = append(pending, h)
-				}
+		mu2.Lock()
+		pending := make([]string, 0, len(primaryAvail))
+		for _, h := range primaryAvail {
+			if !done[h] {
+				pending = append(pending, h)
 			}
-			mu2.Unlock()
-			if len(pending) == 0 {
-				return nil // this wave already holds the copy
-			}
-
+		}
+		mu2.Unlock()
+		if len(pending) > 0 {
 			attempt := mu.UploadTo(filePath, pending)
-			archived := false
-
-			// Journal every result immediately (success and failure) — the
-			// processing node reads the successful master links from the journal.
-			for _, r := range attempt {
-				status := "success"
-				errMsg := ""
-				if r.Error != nil {
-					status = "failed"
-					errMsg = r.Error.Error()
-				}
-				if p.FileHash != "" {
-					if jErr := server.SaveJournalEntry(p.FileHash, filename, r.Host, status, r.DownloadLink, fileSize, errMsg); jErr != nil {
-						ch.Warn("master: journal write failed for [%s]: %v", r.Host, jErr)
-					}
-				}
-				if r.Error != nil {
-					ch.Warn("master: [%s] %s: %v", r.Host, filename, r.Error)
-					continue
-				}
-				ch.Info("master: [%s] archived — %s", r.Host, r.DownloadLink)
-				mu2.Lock()
-				done[r.Host] = true
-				mu2.Unlock()
-				archived = true
-			}
-
-			mu2.Lock()
-			results = append(results, attempt...)
-			mu2.Unlock()
-
-			if archived {
-				// Exactly one archive copy per recording — stop here.
-				return nil
-			}
-			ch.Warn("master: %s — %v produced no copy, falling back to the next archive host", filename, pending)
+			journalAttempt(attempt)
 		}
 
 		mu2.Lock()
-		ok := len(done) > 0
-		mu2.Unlock()
-		if !ok {
-			return fmt.Errorf("all master archive hosts failed for %s", filename)
+		primaryOK := false
+		for _, h := range primaryAvail {
+			if done[h] {
+				primaryOK = true
+				break
+			}
 		}
-		return nil
+		fbPending := make([]string, 0, len(fallbackAvail))
+		for _, h := range fallbackAvail {
+			if !done[h] {
+				fbPending = append(fbPending, h)
+			}
+		}
+		fbDone := len(fallbackAvail) > 0 && done[fallbackAvail[0]]
+		mu2.Unlock()
+		if primaryOK {
+			return nil
+		}
+
+		if len(fbPending) > 0 {
+			ch.Warn("master: %s — all primary master hosts failed; trying emergency fallback %s", filename, fbPending[0])
+			attempt := mu.UploadTo(filePath, fbPending)
+			if journalAttempt(attempt) {
+				return nil
+			}
+		} else if fbDone {
+			return nil
+		}
+
+		return fmt.Errorf("all primary master hosts failed for %s (MewPocket fallback unavailable or failed)", filename)
 	}, WithUploadSem(), WithMaxAttempts(3), WithBaseBackoff(channelUploadRetryDelay))
 
 	_ = results
