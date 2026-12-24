@@ -144,6 +144,24 @@ Second repo to port everything to: `C:\Users\basud\OneDrive\Desktop\Supabase-Act
     all structural/freshness/baseline checks remain fail-closed.
   * Expected final step ~35-45s; verify against next completed session.
 
+### F10. Hugging Face storage 7+ GiB despite ~250 MiB archive
+- Live check: visible tree was only ~747 MiB (`latest` + 2 `daily` copies
+  at ~249 MiB each), while `usedStorage` was 4.98 GB (peak logs 7.06 GiB)
+  with only 1 commit. Restore uses only `latest/`; `daily/` was pure
+  amplification (3x copies).
+- Every push creates a new ~250 MiB LFS/Xet blob; auto-squash ran almost
+  every push because `used` was read pre-upload and compared post-upload.
+  HF quota effects from `super_squash_history` lag up to 36h, so old blobs
+  kept counting during GC and the stale threshold kept re-squashing.
+- Fix: `HF_MAX_DAILY=0` (latest-only; prune deletes existing daily copies),
+  post-upload `usedStorage` read, 36h cooldown for storage-triggered squash
+  (`HF_SQUASH_COOLDOWN_HOURS`), commit-threshold squash still deterministic,
+  and `HF_PUSH_INTERVAL=43200` (12h). One-time `prune --squash` removes the
+  current daily copies; let HF GC drain up to 36h and verify with `list`.
+- Cleanup applied 2026-12-24T05:41Z: removed both `daily/` files and squashed;
+  visible tree is now 249.25 MB (latest only, 1 commit), while usedStorage
+  remains 4.63 GiB until HF's async GC finishes.
+
 =====================================================================
 ## 3. MEASURED TIMINGS (run 45252108992, commit 8a2b23c)
 =====================================================================

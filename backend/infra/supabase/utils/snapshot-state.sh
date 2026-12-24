@@ -481,8 +481,8 @@ pack_archive || exit 1
 # the KV free tier is 1,000 writes/day ACCOUNT-WIDE (shared with every
 # worker in the fleet), so this mirror kept exhausting the quota and
 # 429-ing mid-session. HuggingFace is now the primary off-site backup
-# (pushes every HF_PUSH_INTERVAL with atomic commits, daily retention, and
-# auto-squashed history so it stays well within free-tier private storage).
+# (pushes every HF_PUSH_INTERVAL with atomic commits, latest-only by default,
+# and auto-squashed history so it stays well within free-tier private storage).
 # Re-enable with CF_PUSH_ENABLED=1 if you also want the fast-sync KV mirror —
 # and consider Workers Paid first.
 CF_QUOTA_FILE=./.cf_quota_exhausted
@@ -676,11 +676,12 @@ save_midjob_actions_cache() {
 }
 
 push_huggingface() {
-  # Throttled to every 4h (HF_PUSH_INTERVAL, default 14400s): each push makes
-  # ONE atomic commit (latest/ + 1 daily snapshot/day + inline prune) and
-  # auto-squashes history so old LFS/Xet blobs never pile up. FORCE_PUSH=1 at
-  # shutdown always pushes so every session ends cleanly backed up on HF.
-  local HF_INTERVAL="${HF_PUSH_INTERVAL:-14400}"
+  # Throttled to every 12h (HF_PUSH_INTERVAL, default 43200s): each push makes
+  # ONE atomic commit (latest/ only by default; optional daily when
+  # HF_MAX_DAILY>0) and auto-squashes history so old LFS/Xet blobs never pile
+  # up. FORCE_PUSH=1 at shutdown still pushes so every session ends cleanly
+  # backed up on HF (the push script still deduplicates identical remote SHAs).
+  local HF_INTERVAL="${HF_PUSH_INTERVAL:-43200}"
   local HF_MARKER=./.hf_push_last
   local HF_SHA_MARKER=./.hf_push_sha
   if [ -s "$ARCHIVE_FILE" ]; then
