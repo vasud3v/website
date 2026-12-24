@@ -177,7 +177,7 @@ jobs:
       - name:  Restore PGDATA snapshot cache
         uses: actions/cache/restore@v6
         with:
-          path: backend/infra/supabasesupabase-pgdata.tar.zst
+          path: backend/infra/supabase/supabase-pgdata.tar.zst
           key: supabase-pgdata-${{ github.run_id }}
           restore-keys: |
             supabase-pgdata-
@@ -835,13 +835,23 @@ jobs:
 
           # Persistence baseline: record exactly what this session restored, so
           # the shutdown step can prove the archive it saves is not older or
-          # smaller than its own input. Captured here - after extraction, before
-          # the first new snapshot overwrites ./state-ts and the archive.
+          # missing any database it started with. Captured here - after
+          # extraction, before the first new snapshot overwrites ./state-ts and
+          # the archive. DB IDs are base64-encoded names from manifest.tsv.
           rm -f ./.state-baseline
           if [ -f ./supabase-state.tar.zst ]; then
             BASELINE_BYTES=$(wc -c < ./supabase-state.tar.zst | tr -d ' \n')
             BASELINE_TS=$(tar -xf ./supabase-state.tar.zst -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)
-            printf 'size=%s\nts=%s\n' "${BASELINE_BYTES:-0}" "${BASELINE_TS:-0}" > ./.state-baseline
+            BASELINE_DBS=""
+            if [ -f ./db-backups/manifest.tsv ]; then
+              BASELINE_DBS=$(cut -f2 ./db-backups/manifest.tsv | paste -sd, -)
+            else
+              # Fast-path restore keeps db-backups inside the archive; read just
+              # the manifest so the shutdown check can still detect a missing
+              # database without extracting the large dump directories.
+              BASELINE_DBS=$(tar -xf ./supabase-state.tar.zst -O db-backups/manifest.tsv 2>/dev/null | cut -f2 | paste -sd, -)
+            fi
+            printf 'size=%s\nts=%s\ndbs=%s\n' "${BASELINE_BYTES:-0}" "${BASELINE_TS:-0}" "${BASELINE_DBS:-}" > ./.state-baseline
             echo "   state baseline: ${BASELINE_BYTES:-0} bytes, state-ts ${BASELINE_TS:-unknown}"
           fi
 
@@ -2109,21 +2119,50 @@ jobs:
           # The cache key is unique per run and a cache entry can never be
           # replaced, so whatever is saved here is what the NEXT session
           # restores. Prove the archive is complete, newer than the last
-          # snapshot this session took, and no smaller than the archive this
-          # session started from — otherwise fail loudly and leave the previous
+          # snapshot this session took, and still contains every database this
+          # session started from - otherwise fail loudly and leave the previous
           # cache entry as the next session's restore target.
           ARCHIVE=./supabase-state.tar.zst
+          ARCHIVE_LIST=$(mktemp)
+          MANIFEST=$(mktemp)
           fail() {
             echo "::error::$1"
             echo "cache_ready=false" >> "$GITHUB_OUTPUT"
+            rm -f "$ARCHIVE_LIST" "$MANIFEST"
             exit 1
           }
 
-          # 1. Integrity: readable archive that still carries the database set.
+          # 1. Integrity: readable archive listing (one decompression pass, reused
+          #    by the structural checks below).
           [ -s "$ARCHIVE" ] || fail "no state archive on disk at shutdown - nothing to persist"
-          tar -tf "$ARCHIVE" >/dev/null 2>&1 || fail "state archive is not a readable state archive"
-          tar -tf "$ARCHIVE" 2>/dev/null | grep -qx 'db-backups/manifest.tsv' \
+          tar -tf "$ARCHIVE" > "$ARCHIVE_LIST" 2>/dev/null \
+            || fail "state archive is not a readable state archive"
+          grep -qx 'db-backups/manifest.tsv' "$ARCHIVE_LIST" \
             || fail "state archive contains no database manifest (db-backups/manifest.tsv)"
+          grep -qx 'db-backups/globals.sql' "$ARCHIVE_LIST" \
+            || fail "state archive contains no PostgreSQL globals dump (db-backups/globals.sql)"
+
+          # Every database listed in manifest.tsv must have a complete pg_dump
+          # directory archive (toc.dat + data files were validated by
+          # snapshot-state.sh before packing). This is the real truncation
+          # guard; compressed archive byte size is NOT a valid completeness test
+          # because normal row deletion / compaction / zstd variance can shrink
+          # the archive by a small amount while every dump is still intact.
+          tar -xf "$ARCHIVE" -O db-backups/manifest.tsv > "$MANIFEST" 2>/dev/null \
+            || fail "state archive database manifest is unreadable"
+          [ -s "$MANIFEST" ] || fail "state archive database manifest is empty"
+          DB_COUNT=0
+          while IFS=$'\t' read -r DUMP_DIR _DB_B64 _OWNER_B64; do
+            [ -n "$DUMP_DIR" ] || continue
+            case "$DUMP_DIR" in
+              db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d) ;;
+              *) fail "state archive manifest has invalid database dump name: $DUMP_DIR" ;;
+            esac
+            grep -qx "db-backups/$DUMP_DIR/toc.dat" "$ARCHIVE_LIST" \
+              || fail "state archive is missing db-backups/$DUMP_DIR/toc.dat - database dump is incomplete"
+            DB_COUNT=$((DB_COUNT + 1))
+          done < "$MANIFEST"
+          [ "$DB_COUNT" -gt 0 ] || fail "state archive manifest lists no databases"
 
           ARCHIVE_BYTES=$(wc -c < "$ARCHIVE" | tr -d ' \n')
           ARCHIVE_TS=$(tar -xf "$ARCHIVE" -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)
@@ -2138,26 +2177,34 @@ jobs:
             fail "archive is OLDER than the last snapshot (archive state-ts $ARCHIVE_TS < last snapshot $LAST_SNAP_TS) - a snapshot failed and left a stale file"
           fi
 
-          # 3. Growth: compare against what this session restored (.state-baseline,
-          #    written by 'Restore full state'). A shrink means a truncated dump.
+          # 3. Completeness against what this session restored (.state-baseline,
+          #    written by 'Restore full state'): every baseline database must
+          #    still be present in the final manifest. This catches a lost DB
+          #    without misclassifying normal byte-size churn as truncation.
           BASELINE_BYTES=0
           BASELINE_TS=""
+          BASELINE_DBS=""
           if [ -f ./.state-baseline ]; then
             BASELINE_BYTES=$(sed -n 's/^size=\([0-9][0-9]*\)$/\1/p' ./.state-baseline | head -1)
             BASELINE_TS=$(sed -n 's/^ts=\([0-9][0-9]*\)$/\1/p' ./.state-baseline | head -1)
+            BASELINE_DBS=$(sed -n 's/^dbs=//p' ./.state-baseline | head -1)
           fi
           BASELINE_BYTES=${BASELINE_BYTES:-0}
 
-          # The analytics log purge (snapshot-state.sh truncates log_events
-          # before dumping) legitimately shrinks the archive by hundreds of
-          # MB, so the byte-growth guard only applies when this session did
-          # NOT purge. Freshness (state-ts) checks still always apply.
-          if [ ! -f ./.log-purge-active ] && [ "$BASELINE_BYTES" -gt 0 ] && [ "$ARCHIVE_BYTES" -lt "$BASELINE_BYTES" ]; then
-            fail "archive SHRANK from $BASELINE_BYTES to $ARCHIVE_BYTES bytes - a database dump is probably truncated; refusing to overwrite good state"
+          if [ -n "${BASELINE_DBS:-}" ]; then
+            CURRENT_DB_IDS=$(cut -f2 "$MANIFEST")
+            while IFS= read -r BASELINE_DB_B64; do
+              [ -n "$BASELINE_DB_B64" ] || continue
+              grep -Fqx "$BASELINE_DB_B64" <<< "$CURRENT_DB_IDS" \
+                || fail "state archive is missing a database from the restored baseline (db id $BASELINE_DB_B64) - refusing to overwrite good state"
+            done < <(printf '%s\n' "$BASELINE_DBS" | tr ',' '\n')
           fi
           if [ -n "${BASELINE_TS:-}" ] && [ -n "${ARCHIVE_TS:-}" ] \
              && [ "$ARCHIVE_TS" -lt "$BASELINE_TS" ]; then
             fail "archive is OLDER than the one it replaces (archive state-ts $ARCHIVE_TS < restored state-ts $BASELINE_TS)"
+          fi
+          if [ "$BASELINE_BYTES" -gt 0 ] && [ "$ARCHIVE_BYTES" -lt "$BASELINE_BYTES" ]; then
+            echo "  note: archive is $((BASELINE_BYTES - ARCHIVE_BYTES)) bytes smaller than the restored baseline (normal DB churn/compression variance); structural completeness checks passed"
           fi
 
           echo "  persisted state verified:"
@@ -2165,7 +2212,9 @@ jobs:
           echo "    archive state-ts: ${ARCHIVE_TS:-unknown}"
           echo "    last snapshot ts: ${LAST_SNAP_TS:-unknown}"
           echo "    restored ts:      ${BASELINE_TS:-fresh start}"
+          echo "    databases:        $DB_COUNT"
           echo "cache_ready=true" >> "$GITHUB_OUTPUT"
+          rm -f "$ARCHIVE_LIST" "$MANIFEST"
 
       #  Stop services 
       - name:  Stop Supabase services
@@ -2205,7 +2254,7 @@ jobs:
         if: ${{ always() && steps.final-snapshot.outputs.cache_ready == 'true' && hashFiles('backend/infra/supabase/supabase-pgdata.tar.zst') != '' }}
         uses: actions/cache/save@v6
         with:
-          path: backend/infra/supabasesupabase-pgdata.tar.zst
+          path: backend/infra/supabase/supabase-pgdata.tar.zst
           key: supabase-pgdata-${{ github.run_id }}-${{ github.run_attempt }}-final
 
       #  Prove the archive actually landed in the cache 

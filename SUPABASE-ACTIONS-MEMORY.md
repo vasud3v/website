@@ -80,7 +80,13 @@ Second repo to port everything to: `C:\Users\basud\OneDrive\Desktop\Supabase-Act
     `'TABLE DATA log_events'` FAILED because pg_restore --list lines are
     `TABLE DATA <schema> <table>` (schema sits between desc and table name).
     Confirmed via temp debug workflow run 45250263075 printing real TOC lines.
-  * byte-growth guard waived when `.log-purge-active` present.
+  * byte-growth guard replaced by structural completeness check
+    (2026-12-24): archive shrinking a small amount is normal DB churn /
+    zstd variance and no longer fails. Shutdown now requires every DB from
+    the restored baseline manifest to still be present with a valid
+    pg_dump `toc.dat`, `globals.sql` + readable archive, plus freshness
+    (`state-ts` newer than last snapshot and restored baseline).
+    `.log-purge-active` is no longer needed for the guard.
   * Applied to BOTH pg_restore branches (postgres branch and template1/create).
 - RESULT: snapshot 546-573MB -> 20.4MB (~30x smaller).
 - log_events purge is INTENTIONAL data loss: ephemeral Kong access logs, app
