@@ -2,11 +2,11 @@
   "total_ingested": 0,
   "tanhua911:tanhua-shipin": {
     "max_pages": 735,
-    "current_page": 288
+    "current_page": 291
   },
   "tanhua911:zipai-toupai": {
     "max_pages": 773,
-    "current_page": 286
+    "current_page": 289
   },
   "tanhua911:mote-sipai": {
     "max_pages": 224,
@@ -69,5 +69,5 @@
     "max_pages": 31,
     "current_page": 32
   },
-  "timestamp": "2026-12-24 04:19:55"
+  "timestamp": "2026-12-24 10:23:04"
 }
