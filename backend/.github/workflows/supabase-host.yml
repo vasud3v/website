@@ -2039,6 +2039,7 @@ jobs:
           HF_MAX_ARCHIVE_MB: '1024'
           DISCORD_PUSH_INTERVAL: '14400'
           DISCORD_BACKUP_WEBHOOK: ${{ secrets.DISCORD_BACKUP_WEBHOOK }}
+          CAPTURE_PGDATA: '1'
         run: |
           cd "$SUPABASE_DIR"
           export FORCE_PUSH=1
@@ -2073,47 +2074,9 @@ jobs:
             echo "::warning::the shutdown snapshot did not complete; the last complete on-disk archive will be verified instead"
           fi
 
-          # ── PGDATA snapshot (fast-path boot for the NEXT session) ─────────
-          # A clean-shutdown tarball of the Postgres data directory. The next
-          # session restores it by untarring + starting postgres — no
-          # pg_restore rebuild (~185s → ~40s). Only captured when the dump
-          # snapshot succeeded (same freshness guarantee); the dump archive
-          # stays authoritative for KV/Release and as the fallback path.
-          if [ -f ./.snapshot-success ]; then
-            echo "Capturing PGDATA snapshot for next-session fast-path restore..."
-            # Grab the db-config volume content (postgres custom config +
-            # pgsodium key) while the container is still running — the fast
-            # path skips init scripts, so it must be replayed manually.
-            rm -rf ./db-config-snapshot
-            docker compose cp db:/etc/postgresql-custom/. ./db-config-snapshot/ >/dev/null 2>&1 || true
-            # SIGTERM = fast shutdown: sessions are terminated, WAL is fully
-            # flushed, the datadir is consistent. If it will not stop cleanly
-            # we SKIP the pgdata capture rather than tar a dirty datadir —
-            # the dump path remains authoritative.
-            docker compose stop db -t 120 >/dev/null 2>&1 || true
-            if docker compose ps db --format json 2>/dev/null | grep -q '"State":"running"'; then
-              echo "::warning::Postgres did not stop cleanly; skipping PGDATA snapshot"
-            else
-              rm -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst
-              # sudo tar: the datadir files are owned by the container's
-              # postgres user (uid 999, mode 0600/0700) — a plain runner-side
-              # tar gets "Permission denied" on every file and the capture
-              # would silently never succeed (same bug class as the dump-dir
-              # chmod fix). sudo tar reads everything and preserves the
-              # recorded ownership, so the extracted datadir is directly
-              # usable by the db container on the next session.
-              if sudo tar --warning=no-file-changed --use-compress-program='zstd -T0 -3' \
-                   -cf ./supabase-pgdata.tar.zst.new -C . volumes/db/data db-config-snapshot \
-                  && sudo chown "$(id -u):$(id -g)" ./supabase-pgdata.tar.zst.new \
-                  && mv -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst \
-                  && [ -n "$(sudo find ./volumes/db/data -maxdepth 3 -name PG_VERSION -type f -print -quit 2>/dev/null)" ]; then
-                echo "  ✅ PGDATA snapshot captured ($(du -h ./supabase-pgdata.tar.zst | cut -f1))"
-              else
-                rm -f ./supabase-pgdata.tar.zst.new
-                echo "::warning::PGDATA snapshot failed; next session uses the dump-based restore"
-              fi
-            fi
-          fi
+          # PGDATA fast-path capture (CAPTURE_PGDATA=1) is performed inside
+          # snapshot-state.sh after the archive is packed, overlapped with the
+          # parallel offsite backups.
 
           # ── Persistence verification ──────────────────────────────────────
           # The cache key is unique per run and a cache entry can never be
@@ -2123,24 +2086,33 @@ jobs:
           # session started from - otherwise fail loudly and leave the previous
           # cache entry as the next session's restore target.
           ARCHIVE=./supabase-state.tar.zst
-          ARCHIVE_LIST=$(mktemp)
-          MANIFEST=$(mktemp)
+          VERIFY_DIR=$(mktemp -d)
           fail() {
             echo "::error::$1"
             echo "cache_ready=false" >> "$GITHUB_OUTPUT"
-            rm -f "$ARCHIVE_LIST" "$MANIFEST"
+            rm -rf "$VERIFY_DIR"
             exit 1
           }
 
-          # 1. Integrity: readable archive listing (one decompression pass, reused
-          #    by the structural checks below).
+          # 1. Integrity + structural completeness in a single decompression
+          #    pass. Extract only the small metadata members (manifest, globals,
+          #    every dump's toc.dat, and state-ts). snapshot-state.sh writes
+          #    state-ts as the final archive member, so matching it forces tar
+          #    through the entire compressed stream - a corrupt/truncated
+          #    archive still fails closed without 3 full decompressions.
           [ -s "$ARCHIVE" ] || fail "no state archive on disk at shutdown - nothing to persist"
-          tar -tf "$ARCHIVE" > "$ARCHIVE_LIST" 2>/dev/null \
-            || fail "state archive is not a readable state archive"
-          grep -qx 'db-backups/manifest.tsv' "$ARCHIVE_LIST" \
-            || fail "state archive contains no database manifest (db-backups/manifest.tsv)"
-          grep -qx 'db-backups/globals.sql' "$ARCHIVE_LIST" \
-            || fail "state archive contains no PostgreSQL globals dump (db-backups/globals.sql)"
+          VERIFY_TAR_RC=0
+          tar -xf "$ARCHIVE" -C "$VERIFY_DIR" --wildcards \
+            db-backups/manifest.tsv \
+            db-backups/globals.sql \
+            'db-backups/db-*.d/toc.dat' \
+            state-ts 2>/dev/null || VERIFY_TAR_RC=$?
+
+          MANIFEST="$VERIFY_DIR/db-backups/manifest.tsv"
+          [ -s "$MANIFEST" ] \
+            || fail "state archive contains no readable database manifest (db-backups/manifest.tsv)"
+          [ -s "$VERIFY_DIR/db-backups/globals.sql" ] \
+            || fail "state archive contains no readable PostgreSQL globals dump (db-backups/globals.sql)"
 
           # Every database listed in manifest.tsv must have a complete pg_dump
           # directory archive (toc.dat + data files were validated by
@@ -2148,9 +2120,6 @@ jobs:
           # guard; compressed archive byte size is NOT a valid completeness test
           # because normal row deletion / compaction / zstd variance can shrink
           # the archive by a small amount while every dump is still intact.
-          tar -xf "$ARCHIVE" -O db-backups/manifest.tsv > "$MANIFEST" 2>/dev/null \
-            || fail "state archive database manifest is unreadable"
-          [ -s "$MANIFEST" ] || fail "state archive database manifest is empty"
           DB_COUNT=0
           while IFS=$'\t' read -r DUMP_DIR _DB_B64 _OWNER_B64; do
             [ -n "$DUMP_DIR" ] || continue
@@ -2158,14 +2127,17 @@ jobs:
               db-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].d) ;;
               *) fail "state archive manifest has invalid database dump name: $DUMP_DIR" ;;
             esac
-            grep -qx "db-backups/$DUMP_DIR/toc.dat" "$ARCHIVE_LIST" \
-              || fail "state archive is missing db-backups/$DUMP_DIR/toc.dat - database dump is incomplete"
+            if [ ! -f "$VERIFY_DIR/db-backups/$DUMP_DIR/toc.dat" ]; then
+              fail "state archive is missing db-backups/$DUMP_DIR/toc.dat - database dump is incomplete"
+            fi
             DB_COUNT=$((DB_COUNT + 1))
           done < "$MANIFEST"
           [ "$DB_COUNT" -gt 0 ] || fail "state archive manifest lists no databases"
+          [ "$VERIFY_TAR_RC" -eq 0 ] \
+            || fail "state archive is not fully readable (corrupt or truncated, tar rc $VERIFY_TAR_RC)"
 
           ARCHIVE_BYTES=$(wc -c < "$ARCHIVE" | tr -d ' \n')
-          ARCHIVE_TS=$(tar -xf "$ARCHIVE" -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)
+          ARCHIVE_TS=$(tr -dc '0-9' < "$VERIFY_DIR/state-ts" 2>/dev/null | head -1)
 
           # 2. Freshness: snapshot-state.sh writes ./state-ts BEFORE it packs and
           #    publishes the archive atomically, so on success the two agree. A
@@ -2214,14 +2186,16 @@ jobs:
           echo "    restored ts:      ${BASELINE_TS:-fresh start}"
           echo "    databases:        $DB_COUNT"
           echo "cache_ready=true" >> "$GITHUB_OUTPUT"
-          rm -f "$ARCHIVE_LIST" "$MANIFEST"
+          rm -rf "$VERIFY_DIR"
 
       #  Stop services 
       - name:  Stop Supabase services
         if: always()
         run: |
           cd "$SUPABASE_DIR"
-          docker compose down 2>/dev/null || true
+          # State + PGDATA are already persisted; cap per-container graceful-stop
+          # wait so shutdown does not stall on slow services.
+          docker compose down --timeout 5 2>/dev/null || true
           echo "All services stopped"
 
       #  Save full state archive to cache 

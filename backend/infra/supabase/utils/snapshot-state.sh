@@ -50,7 +50,280 @@ if ! docker compose exec -T db pg_dumpall -U postgres --globals-only > "$DB_STAG
   exit 1
 fi
 
+# -----------------------------------------------------------------------------
+# Auxiliary capture tasks run concurrently with the database dumps. They write
+# disjoint files, so the only requirement is that all of them finish before
+# pack_archive() runs. Any failure is fatal (except missing pgsodium key, which
+# was always treated as a warning) and keeps the previous complete archive.
+# -----------------------------------------------------------------------------
+AUX_DIR=""
+AUX_PIDS=()
+AUX_NAMES=()
+AUX_STARTED=0
+
+start_aux() {
+  local name="$1"; shift
+  local log="$AUX_DIR/$name.log"
+  ( "$@" ) >"$log" 2>&1 &
+  AUX_PIDS+=("$!")
+  AUX_NAMES+=("$name")
+}
+
+wait_aux() {
+  local i status failed=0
+  for i in "${!AUX_PIDS[@]}"; do
+    if wait "${AUX_PIDS[$i]}"; then
+      status=0
+    else
+      status=$?
+      failed=1
+      echo "  ERROR: auxiliary capture task '${AUX_NAMES[$i]}' failed (rc=$status)" >&2
+    fi
+  done
+  for i in "${!AUX_PIDS[@]}"; do
+    local log="$AUX_DIR/${AUX_NAMES[$i]}.log"
+    if [ -s "$log" ]; then
+      cat "$log"
+    fi
+  done
+  return "$failed"
+}
+
+snapshot_fail() {
+  echo "$1" >&2
+  if [ "$AUX_STARTED" -eq 1 ]; then
+    wait_aux || true
+    AUX_STARTED=0
+  fi
+  if [ -n "${AUX_DIR:-}" ]; then rm -rf "$AUX_DIR"; fi
+  if [ -n "${DB_STAGING:-}" ]; then rm -rf "$DB_STAGING"; fi
+  exit 1
+}
+
+capture_state_settings() {
+  if ! bash utils/state-settings.sh save; then
+    echo "  ERROR: could not snapshot runtime settings" >&2
+    exit 1
+  fi
+}
+
+capture_pg_auto_conf() {
+  local pg_auto_conf_new=./postgresql.auto.conf.new
+  if docker compose exec -T db sh -c 'test -f "$PGDATA/postgresql.auto.conf"'; then
+    if ! docker compose exec -T db sh -c 'cat "$PGDATA/postgresql.auto.conf"' > "$pg_auto_conf_new"; then
+      echo "  ERROR: could not snapshot PostgreSQL ALTER SYSTEM settings" >&2
+      rm -f "$pg_auto_conf_new"
+      exit 1
+    fi
+    if [ -s "$pg_auto_conf_new" ]; then
+      mv -f "$pg_auto_conf_new" ./postgresql.auto.conf
+    else
+      rm -f "$pg_auto_conf_new" ./postgresql.auto.conf
+    fi
+  else
+    rm -f "$pg_auto_conf_new" ./postgresql.auto.conf
+  fi
+}
+
+capture_pgsodium_key() {
+  local DB_VOL=db-config
+  if docker volume inspect "$DB_VOL" >/dev/null 2>&1 && \
+     docker run --rm -v "$DB_VOL":/etc/postgresql-custom supabase/postgres:17.6.1.136 \
+       sh -c "cat /etc/postgresql-custom/pgsodium_root.key" > ./pgsodium_root.key 2>/dev/null && \
+     [ -s ./pgsodium_root.key ]; then
+    chmod 600 ./pgsodium_root.key 2>/dev/null || true
+    echo "  🔑 pgsodium root key saved"
+  else
+    rm -f ./pgsodium_root.key
+    echo "  🔑 no pgsodium key found in db-config volume"
+  fi
+}
+
+capture_redis() {
+  # Redis persists in two formats and BOTH are archived:
+  #   appendonlydir/  AOF - primary. Appended on every write, so it captures
+  #                   everything up to the last second (durable across in-session
+  #                   container restarts and hard kills).
+  #   dump.rdb        RDB - compact secondary and fallback if the AOF is ever
+  #                   missing/unreadable on restore.
+  if RUNNING_SERVICES="$(docker compose ps --services --filter "status=running" 2>/dev/null)" \
+     && printf '%s\n' "$RUNNING_SERVICES" | grep -qx "redis"; then
+    echo "  🔄 saving Redis data..."
+    redis_cli() {
+      # Resolve the password from the RUNNING container, not the host-side .env.
+      # compose injects REDIS_PASSWORD into the redis service and passes the same
+      # value to `--requirepass`, so this can never disagree with the server. The
+      # host copy did drift (quote/escaping), and every snapshot tick then failed
+      # with NOAUTH while Redis itself was healthy.
+      docker compose exec -T redis sh -c '
+        if [ -n "${REDIS_PASSWORD:-}" ]; then
+          exec redis-cli --no-auth-warning -a "$REDIS_PASSWORD" "$@"
+        fi
+        exec redis-cli "$@"
+      ' sh "$@"
+    }
+    validate_aof_dir() {
+      local dir="$1" line file kind count=0
+      [ -s "$dir/appendonly.aof.manifest" ] || return 1
+      while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        [ -n "$line" ] || continue
+        set -- $line
+        [ "$#" -eq 6 ] && [ "$1" = "file" ] && [ "$3" = "seq" ] \
+          && [[ "$4" =~ ^[0-9]+$ ]] && [ "$5" = "type" ] \
+          && { [ "$6" = "b" ] || [ "$6" = "i" ]; } || return 1
+        file="$2"
+        kind="$6"
+        [[ "$file" =~ ^appendonly\.aof\.[0-9]+\.(base\.rdb|incr\.aof)$ ]] \
+          || return 1
+        [ -f "$dir/$file" ] || return 1
+        if [ "$kind" = "b" ]; then
+          [[ "$file" == *.base.rdb ]] && [ -s "$dir/$file" ] || return 1
+        else
+          [[ "$file" == *.incr.aof ]] || return 1
+        fi
+        count=$((count + 1))
+      done < "$dir/appendonly.aof.manifest"
+      [ "$count" -gt 0 ]
+    }
+    if [ "$(redis_cli ping)" != "PONG" ]; then
+      # The old path hid the real error behind 2>/dev/null, so a failing Redis
+      # stayed undiagnosed for days (every tick just said "authentication or
+      # health check failed"). Capture what actually happened, then give the
+      # container one restart-and-retry before giving up: Redis here is a cache,
+      # so a restart is safe and recovers a wedged/half-loaded instance.
+      echo "  WARN: redis ping failed; capturing diagnostics" >&2
+      docker compose ps redis 2>&1 | sed 's/^/    /' >&2 || true
+      echo "    raw ping: $(docker compose exec -T redis sh -c 'if [ -n "${REDIS_PASSWORD:-}" ]; then exec redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping; fi; exec redis-cli ping' 2>&1 | tr '\n' ' ' | head -c 300)" >&2
+      docker compose logs redis --tail 25 2>&1 | sed 's/^/    /' >&2 || true
+      docker compose restart redis >/dev/null 2>&1 || true
+      sleep 8
+      if [ "$(redis_cli ping)" = "PONG" ]; then
+        echo "  redis recovered after restart; continuing with the snapshot" >&2
+      else
+        echo "    post-restart ping: $(docker compose exec -T redis sh -c 'if [ -n "${REDIS_PASSWORD:-}" ]; then exec redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping; fi; exec redis-cli ping' 2>&1 | tr '\n' ' ' | head -c 300)" >&2
+        echo "  ERROR: Redis authentication or health check failed; keeping the previous complete archive" >&2
+        exit 1
+      fi
+    fi
+
+    # Poll until ALL named background-persistence flags report 0. Redis only
+    # renames a completed dump/rewrite into place at the very end, so copying
+    # while one is in flight (or merely scheduled) would capture a partial file -
+    # and a broken RDB/AOF makes Redis refuse to boot on the next session.
+    # `aof_rewrite_scheduled` matters too: a rewrite that is queued but not yet
+    # started would otherwise kick off halfway through our copy.
+    wait_persistence() {
+      local tries="${1:-30}"; shift
+      for _ in $(seq 1 "$tries"); do
+        local info busy=0
+        if ! info=$(redis_cli info persistence) || [ -z "$info" ]; then
+          return 1
+        fi
+        for field in "$@"; do
+          if printf '%s\n' "$info" | grep -Eq "^${field}:1\r?$"; then busy=1; fi
+        done
+        if [ "$busy" -eq 0 ]; then return 0; fi
+        sleep 1
+      done
+      return 1
+    }
+
+    # BGSAVE/BGREWRITEAOF instead of SAVE: a plain SAVE BLOCKS the server for the
+    # whole dump, stalling every client (and Kong's rate limiting) for seconds
+    # every 5 minutes. The background variants let Redis keep serving.
+    if ! redis_cli bgsave >/dev/null; then
+      echo "  ERROR: Redis refused BGSAVE; keeping the previous complete archive" >&2
+      exit 1
+    fi
+    if ! wait_persistence 60 rdb_bgsave_in_progress rdb_bgsave_scheduled; then
+      echo "  ERROR: Redis BGSAVE did not complete; keeping the previous complete archive" >&2
+      exit 1
+    fi
+    RDB_STATUS="$(redis_cli info persistence | sed -n 's/^rdb_last_bgsave_status:\([a-z]*\).*/\1/p' | tr -d '\r')"
+    if [ "$RDB_STATUS" != "ok" ]; then
+      echo "  ERROR: Redis reports its last BGSAVE failed; keeping the previous complete archive" >&2
+      exit 1
+    fi
+
+    # Compact the AOF so the archived copy stays small. Also async.
+    AOF_CONFIG="$(redis_cli config get appendonly)"
+    if ! printf '%s\n' "$AOF_CONFIG" | grep -q '^appendonly$'; then
+      echo "  ERROR: could not read Redis appendonly configuration" >&2
+      exit 1
+    fi
+    AOF_ENABLED="$(printf '%s\n' "$AOF_CONFIG" | tail -1 | tr -d '\r')"
+    if [ "$AOF_ENABLED" = "yes" ]; then
+      if ! redis_cli bgrewriteaof >/dev/null; then
+        echo "  ERROR: Redis refused BGREWRITEAOF; keeping the previous complete archive" >&2
+        exit 1
+      fi
+      if ! wait_persistence 60 aof_rewrite_scheduled aof_rewrite_in_progress; then
+        echo "  ERROR: Redis BGREWRITEAOF did not complete; keeping the previous complete archive" >&2
+        exit 1
+      fi
+      AOF_STATUS="$(redis_cli info persistence | sed -n 's/^aof_last_bgrewrite_status:\([a-z]*\).*/\1/p' | tr -d '\r')"
+      if [ "$AOF_STATUS" != "ok" ]; then
+        echo "  ERROR: Redis reports its last BGREWRITEAOF failed; keeping the previous complete archive" >&2
+        exit 1
+      fi
+    else
+      rm -rf ./appendonlydir ./appendonlydir.new
+    fi
+
+    # Copy dump.rdb via docker cp (daemon level, avoids directory lock/race).
+    # Validate the RDB magic header before publishing it - a half-written file
+    # would be worse than a stale one, because Redis would fail to start.
+    if docker compose cp redis:/data/dump.rdb ./dump.rdb.new 2>/dev/null && \
+       chmod a+r ./dump.rdb.new 2>/dev/null && \
+       [ -s ./dump.rdb.new ] && [ "$(head -c 5 ./dump.rdb.new 2>/dev/null)" = "REDIS" ]; then
+      mv -f ./dump.rdb.new ./dump.rdb
+      chmod 644 ./dump.rdb 2>/dev/null || true
+      echo "  ✅ Redis RDB saved ($(du -h ./dump.rdb | cut -f1))"
+    else
+      rm -f ./dump.rdb.new
+      echo "  ERROR: Redis RDB could not be copied or failed validation; keeping the previous complete archive" >&2
+      exit 1
+    fi
+
+    # AOF (Redis 7 multi-part: appendonlydir/ + .manifest). Every file named by
+    # the manifest must be present before the new copy replaces the old one.
+    if [ "$AOF_ENABLED" = "yes" ]; then
+      rm -rf ./appendonlydir.new
+      mkdir -p ./appendonlydir.new
+      if docker compose cp redis:/data/appendonlydir/. ./appendonlydir.new/ 2>/dev/null && \
+         chmod -R a+rX ./appendonlydir.new 2>/dev/null && \
+         validate_aof_dir ./appendonlydir.new; then
+        rm -rf ./appendonlydir.previous
+        [ ! -d ./appendonlydir ] || mv ./appendonlydir ./appendonlydir.previous
+        if ! mv ./appendonlydir.new ./appendonlydir; then
+          [ ! -d ./appendonlydir.previous ] || mv ./appendonlydir.previous ./appendonlydir
+          echo "  ERROR: could not publish the Redis AOF snapshot" >&2
+          exit 1
+        fi
+        rm -rf ./appendonlydir.previous
+        chmod -R a+rX ./appendonlydir 2>/dev/null || true
+        echo "  ✅ Redis AOF saved ($(du -sh ./appendonlydir | cut -f1))"
+      else
+        rm -rf ./appendonlydir.new
+        echo "  ERROR: Redis AOF copy failed validation; keeping the previous complete archive" >&2
+        exit 1
+      fi
+    fi
+  else
+    echo "  ERROR: Redis is not running or Compose service status could not be determined; keeping the previous complete archive" >&2
+    exit 1
+  fi
+  return 0
+}
+
 : > "$DB_STAGING/manifest.tsv"
+AUX_DIR="$(mktemp -d)"
+AUX_STARTED=1
+start_aux state-settings capture_state_settings
+start_aux pg-auto-conf capture_pg_auto_conf
+start_aux pgsodium-key capture_pgsodium_key
+start_aux redis capture_redis
 DB_INDEX=0
 mapfile -t DB_ENTRIES <<< "$DB_LIST"
 for DB_ENTRY in "${DB_ENTRIES[@]}"; do
@@ -61,9 +334,7 @@ for DB_ENTRY in "${DB_ENTRIES[@]}"; do
   DB_NAME="$(printf '%s' "$DB_NAME_B64" | base64 -d)"
   DB_OWNER="$(printf '%s' "$DB_OWNER_B64" | base64 -d)"
   if [ -z "$DB_NAME" ] || [ -z "$DB_OWNER" ]; then
-    echo "  ERROR: invalid database metadata returned by PostgreSQL" >&2
-    rm -rf "$DB_STAGING"
-    exit 1
+    snapshot_fail "  ERROR: invalid database metadata returned by PostgreSQL"
   fi
   DB_DUMP_NAME="$(printf 'db-%08d.d' "$DB_INDEX")"
   echo "  🗄️  dumping database: $DB_NAME"
@@ -89,9 +360,7 @@ for DB_ENTRY in "${DB_ENTRIES[@]}"; do
        --dbname="$DB_NAME" -f "$STAGING_IN_CONTAINER/$DB_DUMP_NAME" </dev/null \
        || ! docker compose exec -T db pg_restore --list "$STAGING_IN_CONTAINER/$DB_DUMP_NAME" </dev/null >/dev/null \
        || [ ! -d "$DB_STAGING/$DB_DUMP_NAME" ]; then
-    echo "  ERROR: failed to dump database: $DB_NAME" >&2
-    rm -rf "$DB_STAGING"
-    exit 1
+    snapshot_fail "  ERROR: failed to dump database: $DB_NAME"
   fi
   # pg_dump (container's postgres user) creates the dump dir with 0700 —
   # unreadable by the runner-side tar that packs the archive AND by the
@@ -105,10 +374,17 @@ for DB_ENTRY in "${DB_ENTRIES[@]}"; do
 done
 
 if [ "$DB_INDEX" -eq 0 ]; then
-  echo "  ERROR: no database dumps were created; keeping the previous archive" >&2
-  rm -rf "$DB_STAGING"
+  snapshot_fail "  ERROR: no database dumps were created; keeping the previous archive"
+fi
+
+if ! wait_aux; then
+  AUX_STARTED=0
+  rm -rf "$AUX_DIR" "$DB_STAGING"
+  echo "  ERROR: auxiliary state capture failed; keeping the previous complete archive" >&2
   exit 1
 fi
+AUX_STARTED=0
+rm -rf "$AUX_DIR"
 
 DB_OLD="./db-backups.previous"
 # sudo: the dump dirs are owned by the container user; if the chmod above ever
@@ -129,216 +405,9 @@ else
   exit 1
 fi
 
-if ! bash utils/state-settings.sh save; then
-  echo "  ERROR: could not snapshot runtime settings" >&2
-  exit 1
-fi
-
-# ── 2. Save PostgreSQL ALTER SYSTEM settings ───────────────────────────
-PG_AUTO_CONF_NEW=./postgresql.auto.conf.new
-if docker compose exec -T db sh -c 'test -f "$PGDATA/postgresql.auto.conf"'; then
-  if ! docker compose exec -T db sh -c 'cat "$PGDATA/postgresql.auto.conf"' > "$PG_AUTO_CONF_NEW"; then
-    echo "  ERROR: could not snapshot PostgreSQL ALTER SYSTEM settings" >&2
-    rm -f "$PG_AUTO_CONF_NEW"
-    exit 1
-  fi
-  if [ -s "$PG_AUTO_CONF_NEW" ]; then
-    mv -f "$PG_AUTO_CONF_NEW" ./postgresql.auto.conf
-  else
-    rm -f "$PG_AUTO_CONF_NEW" ./postgresql.auto.conf
-  fi
-else
-  rm -f "$PG_AUTO_CONF_NEW" ./postgresql.auto.conf
-fi
-
-# ── 3. Save the pgsodium root key (straight from the db-config volume) ──
-DB_VOL=db-config
-if docker volume inspect "$DB_VOL" >/dev/null 2>&1 && \
-   docker run --rm -v "$DB_VOL":/etc/postgresql-custom supabase/postgres:17.6.1.136 \
-     sh -c "cat /etc/postgresql-custom/pgsodium_root.key" > ./pgsodium_root.key 2>/dev/null && \
-   [ -s ./pgsodium_root.key ]; then
-  chmod 600 ./pgsodium_root.key 2>/dev/null || true
-  echo "  🔑 pgsodium root key saved"
-else
-  rm -f ./pgsodium_root.key
-  echo "  ℹ️  no pgsodium key found in db-config volume"
-fi
-
-# ── 4. Save Redis data; fail rather than archive an incomplete state ─────
-# Redis persists in two formats and BOTH are archived:
-#   appendonlydir/  AOF — primary. Appended on every write, so it captures
-#                   everything up to the last second (durable across in-session
-#                   container restarts and hard kills).
-#   dump.rdb        RDB — compact secondary and fallback if the AOF is ever
-#                   missing/unreadable on restore.
-if RUNNING_SERVICES="$(docker compose ps --services --filter "status=running" 2>/dev/null)" \
-   && printf '%s\n' "$RUNNING_SERVICES" | grep -qx "redis"; then
-  echo "  💾 saving Redis data..."
-  redis_cli() {
-    # Resolve the password from the RUNNING container, not the host-side .env.
-    # compose injects REDIS_PASSWORD into the redis service and passes the same
-    # value to `--requirepass`, so this can never disagree with the server. The
-    # host copy did drift (quote/escaping), and every snapshot tick then failed
-    # with NOAUTH while Redis itself was healthy.
-    docker compose exec -T redis sh -c '
-      if [ -n "${REDIS_PASSWORD:-}" ]; then
-        exec redis-cli --no-auth-warning -a "$REDIS_PASSWORD" "$@"
-      fi
-      exec redis-cli "$@"
-    ' sh "$@"
-  }
-  validate_aof_dir() {
-    local dir="$1" line file kind count=0
-    [ -s "$dir/appendonly.aof.manifest" ] || return 1
-    while IFS= read -r line || [ -n "$line" ]; do
-      line="${line%$'\r'}"
-      [ -n "$line" ] || continue
-      set -- $line
-      [ "$#" -eq 6 ] && [ "$1" = "file" ] && [ "$3" = "seq" ] \
-        && [[ "$4" =~ ^[0-9]+$ ]] && [ "$5" = "type" ] \
-        && { [ "$6" = "b" ] || [ "$6" = "i" ]; } || return 1
-      file="$2"
-      kind="$6"
-      [[ "$file" =~ ^appendonly\.aof\.[0-9]+\.(base\.rdb|incr\.aof)$ ]] \
-        || return 1
-      [ -f "$dir/$file" ] || return 1
-      if [ "$kind" = "b" ]; then
-        [[ "$file" == *.base.rdb ]] && [ -s "$dir/$file" ] || return 1
-      else
-        [[ "$file" == *.incr.aof ]] || return 1
-      fi
-      count=$((count + 1))
-    done < "$dir/appendonly.aof.manifest"
-    [ "$count" -gt 0 ]
-  }
-  if [ "$(redis_cli ping)" != "PONG" ]; then
-    # The old path hid the real error behind 2>/dev/null, so a failing Redis
-    # stayed undiagnosed for days (every tick just said "authentication or
-    # health check failed"). Capture what actually happened, then give the
-    # container one restart-and-retry before giving up: Redis here is a cache,
-    # so a restart is safe and recovers a wedged/half-loaded instance.
-    echo "  WARN: redis ping failed; capturing diagnostics" >&2
-    docker compose ps redis 2>&1 | sed 's/^/    /' >&2 || true
-    echo "    raw ping: $(docker compose exec -T redis sh -c 'if [ -n "${REDIS_PASSWORD:-}" ]; then exec redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping; fi; exec redis-cli ping' 2>&1 | tr '\n' ' ' | head -c 300)" >&2
-    docker compose logs redis --tail 25 2>&1 | sed 's/^/    /' >&2 || true
-    docker compose restart redis >/dev/null 2>&1 || true
-    sleep 8
-    if [ "$(redis_cli ping)" = "PONG" ]; then
-      echo "  redis recovered after restart; continuing with the snapshot" >&2
-    else
-      echo "    post-restart ping: $(docker compose exec -T redis sh -c 'if [ -n "${REDIS_PASSWORD:-}" ]; then exec redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping; fi; exec redis-cli ping' 2>&1 | tr '\n' ' ' | head -c 300)" >&2
-      echo "  ERROR: Redis authentication or health check failed; keeping the previous complete archive" >&2
-      exit 1
-    fi
-  fi
-
-  # Poll until ALL named background-persistence flags report 0. Redis only
-  # renames a completed dump/rewrite into place at the very end, so copying
-  # while one is in flight (or merely scheduled) would capture a partial file —
-  # and a broken RDB/AOF makes Redis refuse to boot on the next session.
-  # `aof_rewrite_scheduled` matters too: a rewrite that is queued but not yet
-  # started would otherwise kick off halfway through our copy.
-  wait_persistence() {
-    local tries="${1:-30}"; shift
-    for _ in $(seq 1 "$tries"); do
-      local info busy=0
-      if ! info=$(redis_cli info persistence) || [ -z "$info" ]; then
-        return 1
-      fi
-      for field in "$@"; do
-        if printf '%s\n' "$info" | grep -Eq "^${field}:1\r?$"; then busy=1; fi
-      done
-      if [ "$busy" -eq 0 ]; then return 0; fi
-      sleep 1
-    done
-    return 1
-  }
-
-  # BGSAVE/BGREWRITEAOF instead of SAVE: a plain SAVE BLOCKS the server for the
-  # whole dump, stalling every client (and Kong's rate limiting) for seconds
-  # every 5 minutes. The background variants let Redis keep serving.
-  if ! redis_cli bgsave >/dev/null; then
-    echo "  ERROR: Redis refused BGSAVE; keeping the previous complete archive" >&2
-    exit 1
-  fi
-  if ! wait_persistence 60 rdb_bgsave_in_progress rdb_bgsave_scheduled; then
-    echo "  ERROR: Redis BGSAVE did not complete; keeping the previous complete archive" >&2
-    exit 1
-  fi
-  RDB_STATUS="$(redis_cli info persistence | sed -n 's/^rdb_last_bgsave_status:\([a-z]*\).*/\1/p' | tr -d '\r')"
-  if [ "$RDB_STATUS" != "ok" ]; then
-    echo "  ERROR: Redis reports its last BGSAVE failed; keeping the previous complete archive" >&2
-    exit 1
-  fi
-
-  # Compact the AOF so the archived copy stays small. Also async.
-  AOF_CONFIG="$(redis_cli config get appendonly)"
-  if ! printf '%s\n' "$AOF_CONFIG" | grep -q '^appendonly$'; then
-    echo "  ERROR: could not read Redis appendonly configuration" >&2
-    exit 1
-  fi
-  AOF_ENABLED="$(printf '%s\n' "$AOF_CONFIG" | tail -1 | tr -d '\r')"
-  if [ "$AOF_ENABLED" = "yes" ]; then
-    if ! redis_cli bgrewriteaof >/dev/null; then
-      echo "  ERROR: Redis refused BGREWRITEAOF; keeping the previous complete archive" >&2
-      exit 1
-    fi
-    if ! wait_persistence 60 aof_rewrite_scheduled aof_rewrite_in_progress; then
-      echo "  ERROR: Redis BGREWRITEAOF did not complete; keeping the previous complete archive" >&2
-      exit 1
-    fi
-    AOF_STATUS="$(redis_cli info persistence | sed -n 's/^aof_last_bgrewrite_status:\([a-z]*\).*/\1/p' | tr -d '\r')"
-    if [ "$AOF_STATUS" != "ok" ]; then
-      echo "  ERROR: Redis reports its last BGREWRITEAOF failed; keeping the previous complete archive" >&2
-      exit 1
-    fi
-  else
-    rm -rf ./appendonlydir ./appendonlydir.new
-  fi
-
-  # Copy dump.rdb via docker cp (daemon level, avoids directory lock/race).
-  # Validate the RDB magic header before publishing it — a half-written file
-  # would be worse than a stale one, because Redis would fail to start.
-  if docker compose cp redis:/data/dump.rdb ./dump.rdb.new 2>/dev/null && \
-     chmod a+r ./dump.rdb.new 2>/dev/null && \
-     [ -s ./dump.rdb.new ] && [ "$(head -c 5 ./dump.rdb.new 2>/dev/null)" = "REDIS" ]; then
-    mv -f ./dump.rdb.new ./dump.rdb
-    chmod 644 ./dump.rdb 2>/dev/null || true
-    echo "  ✅ Redis RDB saved ($(du -h ./dump.rdb | cut -f1))"
-  else
-    rm -f ./dump.rdb.new
-    echo "  ERROR: Redis RDB could not be copied or failed validation; keeping the previous complete archive" >&2
-    exit 1
-  fi
-
-  # AOF (Redis 7 multi-part: appendonlydir/ + .manifest). Every file named by
-  # the manifest must be present before the new copy replaces the old one.
-  if [ "$AOF_ENABLED" = "yes" ]; then
-    rm -rf ./appendonlydir.new
-    mkdir -p ./appendonlydir.new
-    if docker compose cp redis:/data/appendonlydir/. ./appendonlydir.new/ 2>/dev/null && \
-       chmod -R a+rX ./appendonlydir.new 2>/dev/null && \
-       validate_aof_dir ./appendonlydir.new; then
-      rm -rf ./appendonlydir.previous
-      [ ! -d ./appendonlydir ] || mv ./appendonlydir ./appendonlydir.previous
-      if ! mv ./appendonlydir.new ./appendonlydir; then
-        [ ! -d ./appendonlydir.previous ] || mv ./appendonlydir.previous ./appendonlydir
-        echo "  ERROR: could not publish the Redis AOF snapshot" >&2
-        exit 1
-      fi
-      rm -rf ./appendonlydir.previous
-      chmod -R a+rX ./appendonlydir 2>/dev/null || true
-      echo "  ✅ Redis AOF saved ($(du -sh ./appendonlydir | cut -f1))"
-    else
-      rm -rf ./appendonlydir.new
-      echo "  ERROR: Redis AOF copy failed validation; keeping the previous complete archive" >&2
-      exit 1
-    fi
-  fi
-else
-  echo "  ERROR: Redis is not running or Compose service status could not be determined; keeping the previous complete archive" >&2
-  exit 1
-fi
+# Runtime settings, PostgreSQL ALTER SYSTEM settings, the pgsodium root key,
+# and Redis RDB/AOF were captured in parallel during the database dumps above
+# and have already been validated/published by wait_aux.
 
 # ── 5. Pack the full-state archive ─────────────────────────────────────
 pack_archive() {
@@ -351,9 +420,6 @@ pack_archive() {
   [ -s ./dump.rdb ] && archive_files+=(dump.rdb)
   [ -d ./appendonlydir ] && archive_files+=(appendonlydir)
   [ -s ./.cf-creds ] && archive_files+=(.cf-creds)
-
-  date +%s > ./state-ts
-  archive_files+=(state-ts)
 
   if docker compose ps --services --filter "status=running" 2>/dev/null \
     | grep -qx "supabase-mail"; then
@@ -371,6 +437,12 @@ pack_archive() {
     archive_files+=(volumes/inbucket/data)
   fi
 
+  # state-ts is deliberately written last so it is the final archive member.
+  # The shutdown verifier extracts only metadata (manifest, globals, toc.dat,
+  # state-ts) in one pass; having state-ts last forces that pass through the
+  # complete compressed stream, preserving full-archive readability checks.
+  date +%s > ./state-ts
+
   # Never remove the good archive first: write .new and let mv swap it in
   # atomically. Deleting the target here meant a failed or interrupted tar
   # left no archive at all, and every later block (cache save, HF push,
@@ -384,6 +456,7 @@ pack_archive() {
   if [ -n "$inbucket_stage" ]; then
     tar_args+=(-C "$inbucket_stage" volumes/inbucket/data)
   fi
+  tar_args+=(-C . state-ts)
   if tar "${tar_args[@]}" 2>"$tar_log" && \
      mv -f ./supabase-state.tar.zst.new ./supabase-state.tar.zst; then
     SIZE=$(du -h ./supabase-state.tar.zst | cut -f1)
@@ -505,131 +578,272 @@ if [ -s ./supabase-state.tar.zst ]; then
 fi
 fi  # end CF_PUSH_ON gate
 
-# ── 7. Off-site mirror to GitHub Release (rolling live-backup) ─────────
-GH_AUTH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-if [ -s ./supabase-state.tar.zst ] && [ -n "$GH_AUTH_TOKEN" ]; then
-  # Throttled: the snapshot cadence is 30s, and re-uploading the whole archive
-  # every tick meant ~2,880 uploads / ~57 GB a day for a backup that the
-  # Actions cache already covers in between. FORCE_PUSH=1 (shutdown) ignores
-  # the throttle so the last state always lands.
-  GH_RELEASE_INTERVAL="${GH_RELEASE_INTERVAL:-300}"
-  GH_RELEASE_MARKER=./.gh_release_last
-  GH_RELEASE_LAST="$(cat "$GH_RELEASE_MARKER" 2>/dev/null || echo 0)"
-  GH_PUSH_OK=1
-  GH_RELEASE_AGE=$(( $(date +%s) - GH_RELEASE_LAST ))
-  if [ "${FORCE_PUSH:-0}" != "1" ] \
-     && [[ "$GH_RELEASE_LAST" =~ ^[0-9]+$ ]] \
-     && [ "$GH_RELEASE_AGE" -lt "$GH_RELEASE_INTERVAL" ]; then
-    echo "  ℹ️  GitHub Release backup skipped (uploaded < $((GH_RELEASE_INTERVAL / 60)) min ago)"
+# ── 7. Off-site mirrors (parallel) ─────────────────────────────────────────
+# Cloudflare KV above stays synchronous because a token refresh can rotate
+# .cf-creds and repack the archive. GitHub Release, Hugging Face, Discord, and
+# the mid-job Actions cache save all read the same immutable archive, so they
+# run concurrently and are joined before this script returns.
+
+ARCHIVE_FILE=./supabase-state.tar.zst
+ARCHIVE_SHA=""
+ARCHIVE_READABLE=0
+if [ -s "$ARCHIVE_FILE" ]; then
+  if [ "${FORCE_PUSH:-0}" = "1" ]; then
+    # Shutdown: validate the archive once and hash it concurrently; HF/Discord
+    # trust this shared result instead of each doing their own full tar -tf +
+    # sha256sum. Keepalive ticks skip this validation here and only the push
+    # scripts that actually run validate (they stay throttled most ticks).
+    ARCHIVE_SHA_TMP="$(mktemp)"
+    ( sha256sum "$ARCHIVE_FILE" 2>/dev/null | cut -d' ' -f1 > "$ARCHIVE_SHA_TMP" ) &
+    ARCHIVE_SHA_PID=$!
+    if tar -tf "$ARCHIVE_FILE" >/dev/null 2>&1; then
+      ARCHIVE_READABLE=1
+    fi
+    wait "$ARCHIVE_SHA_PID" || true
+    ARCHIVE_SHA="$(cat "$ARCHIVE_SHA_TMP" 2>/dev/null)"
+    rm -f "$ARCHIVE_SHA_TMP"
   else
-  echo "  📦 pushing rolling backup to GitHub Release (live-backup)..."
-  GH_PUSH_OK=0
-  for gh_attempt in 1 2 3; do
-    if GH_TOKEN="$GH_AUTH_TOKEN" gh release upload live-backup ./supabase-state.tar.zst --clobber >/dev/null 2>&1; then
-      GH_PUSH_OK=1
-      break
+    ARCHIVE_SHA="$(sha256sum "$ARCHIVE_FILE" 2>/dev/null | cut -d' ' -f1)"
+  fi
+fi
+if [ "$ARCHIVE_READABLE" -eq 1 ] && [ -n "$ARCHIVE_SHA" ]; then
+  export STATE_ARCHIVE_SHA256="$ARCHIVE_SHA"
+  export STATE_ARCHIVE_VALIDATED=1
+else
+  export STATE_ARCHIVE_VALIDATED=0
+  if [ -n "$ARCHIVE_SHA" ]; then
+    # Reuse the hash even when validation is left to the push script, avoiding
+    # two more full-file reads per push while keeping tar -tf fail-closed.
+    export STATE_ARCHIVE_SHA256="$ARCHIVE_SHA"
+  else
+    unset STATE_ARCHIVE_SHA256 2>/dev/null || true
+  fi
+  if [ -s "$ARCHIVE_FILE" ] && [ "${FORCE_PUSH:-0}" = "1" ]; then
+    echo "  ⚠️  state archive failed readability validation; offsite uploads will refuse it" >&2
+  fi
+fi
+
+push_github_release() {
+  local GH_AUTH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+  if [ -s "$ARCHIVE_FILE" ] && [ -n "$GH_AUTH_TOKEN" ]; then
+    # Throttled: the snapshot cadence is 30s, and re-uploading the whole archive
+    # every tick meant ~2,880 uploads / ~57 GB a day for a backup that the
+    # Actions cache already covers in between. FORCE_PUSH=1 (shutdown) ignores
+    # the throttle so the last state always lands.
+    local GH_RELEASE_INTERVAL="${GH_RELEASE_INTERVAL:-300}"
+    local GH_RELEASE_MARKER=./.gh_release_last
+    local GH_RELEASE_LAST
+    GH_RELEASE_LAST="$(cat "$GH_RELEASE_MARKER" 2>/dev/null || echo 0)"
+    local GH_PUSH_OK=1
+    local GH_RELEASE_AGE=$(( $(date +%s) - GH_RELEASE_LAST ))
+    if [ "${FORCE_PUSH:-0}" != "1" ] \
+       && [[ "$GH_RELEASE_LAST" =~ ^[0-9]+$ ]] \
+       && [ "$GH_RELEASE_AGE" -lt "$GH_RELEASE_INTERVAL" ]; then
+      echo "  ☁️  GitHub Release backup skipped (uploaded < $((GH_RELEASE_INTERVAL / 60)) min ago)"
     else
-      GH_TOKEN="$GH_AUTH_TOKEN" gh release create live-backup ./supabase-state.tar.zst --title "Live Database Backup" --notes "Automated rolling backup for Supabase self-hosted" >/dev/null 2>&1 && { GH_PUSH_OK=1; break; }
-      sleep 2
+      echo "  ☁️  pushing rolling backup to GitHub Release (live-backup)..."
+      GH_PUSH_OK=0
+      local gh_attempt
+      for gh_attempt in 1 2 3; do
+        if GH_TOKEN="$GH_AUTH_TOKEN" gh release upload live-backup "$ARCHIVE_FILE" --clobber >/dev/null 2>&1; then
+          GH_PUSH_OK=1
+          break
+        else
+          GH_TOKEN="$GH_AUTH_TOKEN" gh release create live-backup "$ARCHIVE_FILE" --title "Live Database Backup" --notes "Automated rolling backup for Supabase self-hosted" >/dev/null 2>&1 && { GH_PUSH_OK=1; break; }
+          sleep 2
+        fi
+      done
+      if [ "$GH_PUSH_OK" -eq 1 ]; then
+        echo "  ✅ rolling backup uploaded to GitHub Release"
+        date +%s > "$GH_RELEASE_MARKER.new" 2>/dev/null && mv -f "$GH_RELEASE_MARKER.new" "$GH_RELEASE_MARKER" 2>/dev/null || true
+      else
+        echo "  ⚠️  GitHub Release upload skipped or pending permissions"
+      fi
+    fi
+  fi
+}
+
+save_midjob_actions_cache() {
+  # Throttled to every 3rd snapshot (~90s): each save uploads the archive to
+  # the cache service, and only the newest entry is ever restored. The save
+  # uses the EXACT BACKUP_FILE path string so the version hash matches
+  # actions/cache/restore@v6 - see save-actions-cache.cjs.
+  if [ -s "$ARCHIVE_FILE" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ] \
+     && [ "$(( ${SLOT:-0} % 3 ))" -eq 0 ] && [ -d utils/node_modules/@actions/cache ]; then
+    echo "  💾 pushing real-time snapshot to GitHub Actions Cache..."
+    node utils/save-actions-cache.cjs "$ARCHIVE_FILE" 2>&1 || true
+  fi
+}
+
+push_huggingface() {
+  # Throttled to every 4h (HF_PUSH_INTERVAL, default 14400s): each push makes
+  # ONE atomic commit (latest/ + 1 daily snapshot/day + inline prune) and
+  # auto-squashes history so old LFS/Xet blobs never pile up. FORCE_PUSH=1 at
+  # shutdown always pushes so every session ends cleanly backed up on HF.
+  local HF_INTERVAL="${HF_PUSH_INTERVAL:-14400}"
+  local HF_MARKER=./.hf_push_last
+  local HF_SHA_MARKER=./.hf_push_sha
+  if [ -s "$ARCHIVE_FILE" ]; then
+    if grep -q '^HF_TOKEN=.' .env 2>/dev/null || [ -n "${HF_TOKEN:-}" ]; then
+      local DO_HF=1
+      local CURRENT_HF_SHA="${STATE_ARCHIVE_SHA256:-$(sha256sum "$ARCHIVE_FILE" 2>/dev/null | cut -d' ' -f1)}"
+      local LAST_HF_SHA
+      LAST_HF_SHA="$(cat "$HF_SHA_MARKER" 2>/dev/null || echo "")"
+      if [ "${FORCE_PUSH:-0}" != "1" ]; then
+        if [ -n "$CURRENT_HF_SHA" ] && [ "$CURRENT_HF_SHA" = "$LAST_HF_SHA" ]; then
+          DO_HF=0
+          echo "  🤗  Hugging Face push skipped (state archive unchanged since last push)"
+        elif [ -f "$HF_MARKER" ]; then
+          local LAST_HF NOW
+          LAST_HF="$(cat "$HF_MARKER" 2>/dev/null || echo 0)"
+          NOW=$(date +%s)
+          if [[ "$LAST_HF" =~ ^[0-9]+$ ]] \
+             && [ "$LAST_HF" -le "$NOW" ] \
+             && [ $(( NOW - LAST_HF )) -lt "$HF_INTERVAL" ]; then
+            DO_HF=0
+            echo "  🤗  Hugging Face push skipped (last push < $((HF_INTERVAL / 60)) min ago)"
+          fi
+        fi
+      fi
+      if [ "$DO_HF" = 1 ]; then
+        if bash utils/huggingface-backup.sh push "$ARCHIVE_FILE"; then
+          # Only a completed push counts as "pushed now": stamping before the
+          # upload meant one failed attempt blocked the next one for the whole
+          # interval.
+          date +%s > "$HF_MARKER"
+          [ -n "$CURRENT_HF_SHA" ] && printf '%s' "$CURRENT_HF_SHA" > "$HF_SHA_MARKER"
+        else
+          echo "  ⚠️  Hugging Face backup failed; other backups preserved (will retry on the next snapshot)"
+        fi
+      fi
+    fi
+  fi
+}
+
+push_discord() {
+  # Throttled to every 4h (DISCORD_PUSH_INTERVAL, default 14400s) with SHA dedup
+  # so 30s snapshot ticks cannot spam the webhook or get it rate-limited/banned.
+  # FORCE_PUSH=1 at shutdown still pushes the final state.
+  local DISCORD_INTERVAL="${DISCORD_PUSH_INTERVAL:-14400}"
+  local DISCORD_MARKER=./.discord_push_last
+  local DISCORD_SHA_MARKER=./.discord_push_sha
+  if [ -s "$ARCHIVE_FILE" ]; then
+    if grep -q '^DISCORD_BACKUP_WEBHOOK=.' .env 2>/dev/null || [ -n "${DISCORD_BACKUP_WEBHOOK:-}" ]; then
+      local DO_DISCORD=1
+      local CURRENT_DISCORD_SHA="${STATE_ARCHIVE_SHA256:-$(sha256sum "$ARCHIVE_FILE" 2>/dev/null | cut -d' ' -f1)}"
+      local LAST_DISCORD_SHA
+      LAST_DISCORD_SHA="$(cat "$DISCORD_SHA_MARKER" 2>/dev/null || echo "")"
+      if [ "${FORCE_PUSH:-0}" != "1" ]; then
+        if [ -n "$CURRENT_DISCORD_SHA" ] && [ "$CURRENT_DISCORD_SHA" = "$LAST_DISCORD_SHA" ]; then
+          DO_DISCORD=0
+          echo "  💬 Discord push skipped (state archive unchanged since last push)"
+        elif [ -f "$DISCORD_MARKER" ]; then
+          local LAST_DISCORD NOW
+          LAST_DISCORD="$(cat "$DISCORD_MARKER" 2>/dev/null || echo 0)"
+          NOW=$(date +%s)
+          if [[ "$LAST_DISCORD" =~ ^[0-9]+$ ]] \
+             && [ "$LAST_DISCORD" -le "$NOW" ] \
+             && [ $(( NOW - LAST_DISCORD )) -lt "$DISCORD_INTERVAL" ]; then
+            DO_DISCORD=0
+            echo "  💬 Discord push skipped (last push < $((DISCORD_INTERVAL / 60)) min ago)"
+          fi
+        fi
+      fi
+      if [ "$DO_DISCORD" = 1 ]; then
+        if bash utils/discord-backup.sh push "$ARCHIVE_FILE"; then
+          date +%s > "$DISCORD_MARKER"
+          [ -n "$CURRENT_DISCORD_SHA" ] && printf '%s' "$CURRENT_DISCORD_SHA" > "$DISCORD_SHA_MARKER"
+        else
+          echo "  ⚠️  Discord backup failed; other backups preserved"
+        fi
+      fi
+    fi
+  fi
+}
+
+# PGDATA snapshot for next-session fast-path restore. Captured only when the
+# dump snapshot succeeded (this function is called after pack_archive), and
+# while the offsite uploads above are already in flight. The db stop is safe:
+# all database dumps are complete and uploads only read the immutable archive.
+capture_pgdata_snapshot() {
+  echo "Capturing PGDATA snapshot for next-session fast-path restore..."
+  # Grab the db-config volume content (postgres custom config + pgsodium key)
+  # while the container is still running - the fast path skips init scripts,
+  # so it must be replayed manually.
+  rm -rf ./db-config-snapshot
+  docker compose cp db:/etc/postgresql-custom/. ./db-config-snapshot/ >/dev/null 2>&1 || true
+  # SIGTERM = fast shutdown: sessions are terminated, WAL is fully flushed, the
+  # datadir is consistent. If it will not stop cleanly we SKIP the pgdata
+  # capture rather than tar a dirty datadir - the dump path remains
+  # authoritative.
+  docker compose stop db -t 120 >/dev/null 2>&1 || true
+  if docker compose ps db --format json 2>/dev/null | grep -q '"State":"running"'; then
+    echo "::warning::Postgres did not stop cleanly; skipping PGDATA snapshot"
+    return 0
+  fi
+  rm -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst
+  # sudo tar: the datadir files are owned by the container's postgres user
+  # (uid 999, mode 0600/0700) - a plain runner-side tar gets "Permission
+  # denied" on every file and the capture would silently never succeed (same
+  # bug class as the dump-dir chmod fix). sudo tar reads everything and
+  # preserves the recorded ownership, so the extracted datadir is directly
+  # usable by the db container on the next session.
+  if sudo tar --warning=no-file-changed --use-compress-program='zstd -T0 -3' \
+       -cf ./supabase-pgdata.tar.zst.new -C . volumes/db/data db-config-snapshot \
+      && sudo chown "$(id -u):$(id -g)" ./supabase-pgdata.tar.zst.new \
+      && mv -f ./supabase-pgdata.tar.zst.new ./supabase-pgdata.tar.zst \
+      && [ -n "$(sudo find ./volumes/db/data -maxdepth 3 -name PG_VERSION -type f -print -quit 2>/dev/null)" ]; then
+    echo "  ✅ PGDATA snapshot captured ($(du -h ./supabase-pgdata.tar.zst | cut -f1))"
+  else
+    rm -f ./supabase-pgdata.tar.zst.new
+    echo "::warning::PGDATA snapshot failed; next session uses the dump-based restore"
+  fi
+  return 0
+}
+
+OFFSITE_LOG_DIR="$(mktemp -d)"
+OFFSITE_PIDS=()
+OFFSITE_NAMES=()
+start_offsite_job() {
+  local name="$1"; shift
+  local log="$OFFSITE_LOG_DIR/$name.log"
+  ( "$@" ) >"$log" 2>&1 &
+  OFFSITE_PIDS+=("$!")
+  OFFSITE_NAMES+=("$name")
+}
+
+wait_offsite_jobs() {
+  local i status log
+  for i in "${!OFFSITE_PIDS[@]}"; do
+    status=0
+    wait "${OFFSITE_PIDS[$i]}" || status=$?
+    echo "  ── offsite job: ${OFFSITE_NAMES[$i]} (rc=$status) ──"
+    log="$OFFSITE_LOG_DIR/${OFFSITE_NAMES[$i]}.log"
+    if [ -s "$log" ]; then
+      cat "$log"
     fi
   done
-  if [ "$GH_PUSH_OK" -eq 1 ]; then
-    echo "  ✅ rolling backup uploaded to GitHub Release"
-    date +%s > "$GH_RELEASE_MARKER.new" 2>/dev/null && mv -f "$GH_RELEASE_MARKER.new" "$GH_RELEASE_MARKER" 2>/dev/null || true
-  else
-    echo "  ℹ️  GitHub Release upload skipped or pending permissions"
-  fi
-  fi
+}
+
+stop_supabase_services() {
+  # Everything needed from the stack has been captured (state archive + PGDATA
+  # tar) before this job starts. Overlap the container shutdown with the final
+  # offsite uploads instead of paying for both back-to-back. The dedicated
+  # cleanup step in the workflow remains as an idempotent safety net for
+  # failed/cancelled runs.
+  docker compose down --timeout 5 >/dev/null 2>&1 || true
+}
+
+start_offsite_job github-release push_github_release
+start_offsite_job actions-cache save_midjob_actions_cache
+start_offsite_job huggingface push_huggingface
+start_offsite_job discord push_discord
+
+if [ "${CAPTURE_PGDATA:-0}" = "1" ]; then
+  capture_pgdata_snapshot
+  start_offsite_job stop-services stop_supabase_services
 fi
 
-# ── 8. Real-time mid-job save to GitHub Actions Cache ──────────────────
-# Throttled to every 3rd snapshot (~90s): each save uploads the archive to
-# the cache service, and only the newest entry is ever restored. The save
-# uses the EXACT BACKUP_FILE path string so the version hash matches
-# actions/cache/restore@v6 — see save-actions-cache.cjs.
-if [ -s ./supabase-state.tar.zst ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ] \
-   && [ "$(( ${SLOT:-0} % 3 ))" -eq 0 ] && [ -d utils/node_modules/@actions/cache ]; then
-  echo "  💾 pushing real-time snapshot to GitHub Actions Cache..."
-  node utils/save-actions-cache.cjs ./supabase-state.tar.zst 2>&1 || true
-fi
-
-# ── 9. Off-site mirror to Hugging Face Private Dataset (Storage-bounded) ──
-# Throttled to every 4h (HF_PUSH_INTERVAL, default 14400s): each push makes
-# ONE atomic commit (latest/ + 1 daily snapshot/day + inline prune) and
-# auto-squashes history so old LFS/Xet blobs never pile up. FORCE_PUSH=1 at
-# shutdown always pushes so every session ends cleanly backed up on HF.
-HF_INTERVAL="${HF_PUSH_INTERVAL:-14400}"
-HF_MARKER=./.hf_push_last
-HF_SHA_MARKER=./.hf_push_sha
-if [ -s ./supabase-state.tar.zst ]; then
-  if grep -q '^HF_TOKEN=.' .env 2>/dev/null || [ -n "${HF_TOKEN:-}" ]; then
-    DO_HF=1
-    CURRENT_HF_SHA=$(sha256sum ./supabase-state.tar.zst 2>/dev/null | cut -d' ' -f1)
-    LAST_HF_SHA=$(cat "$HF_SHA_MARKER" 2>/dev/null || echo "")
-    if [ "${FORCE_PUSH:-0}" != "1" ]; then
-      if [ -n "$CURRENT_HF_SHA" ] && [ "$CURRENT_HF_SHA" = "$LAST_HF_SHA" ]; then
-        DO_HF=0
-        echo "  ℹ️  Hugging Face push skipped (state archive unchanged since last push)"
-      elif [ -f "$HF_MARKER" ]; then
-        LAST_HF=$(cat "$HF_MARKER" 2>/dev/null || echo 0)
-        NOW=$(date +%s)
-        if [[ "$LAST_HF" =~ ^[0-9]+$ ]] \
-           && [ "$LAST_HF" -le "$NOW" ] \
-           && [ $(( NOW - LAST_HF )) -lt $HF_INTERVAL ]; then
-          DO_HF=0
-          echo "  ℹ️  Hugging Face push skipped (last push < $((HF_INTERVAL / 60)) min ago)"
-        fi
-      fi
-    fi
-    if [ "$DO_HF" = 1 ]; then
-      if bash utils/huggingface-backup.sh push ./supabase-state.tar.zst; then
-        # Only a completed push counts as "pushed now": stamping before the
-        # upload meant one failed attempt blocked the next one for the whole
-        # interval.
-        date +%s > "$HF_MARKER"
-        [ -n "$CURRENT_HF_SHA" ] && printf '%s' "$CURRENT_HF_SHA" > "$HF_SHA_MARKER"
-      else
-        echo "  ⚠️  Hugging Face backup failed; other backups preserved (will retry on the next snapshot)"
-      fi
-    fi
-  fi
-fi
-
-# ── 10. Off-site mirror to Discord Webhook (Chunked Cloud Vault) ───────
-# Throttled to every 4h (DISCORD_PUSH_INTERVAL, default 14400s) with SHA dedup
-# so 30s snapshot ticks cannot spam the webhook or get it rate-limited/banned.
-# FORCE_PUSH=1 at shutdown still pushes the final state.
-DISCORD_INTERVAL="${DISCORD_PUSH_INTERVAL:-14400}"
-DISCORD_MARKER=./.discord_push_last
-DISCORD_SHA_MARKER=./.discord_push_sha
-if [ -s ./supabase-state.tar.zst ]; then
-  if grep -q '^DISCORD_BACKUP_WEBHOOK=.' .env 2>/dev/null || [ -n "${DISCORD_BACKUP_WEBHOOK:-}" ]; then
-    DO_DISCORD=1
-    CURRENT_DISCORD_SHA=$(sha256sum ./supabase-state.tar.zst 2>/dev/null | cut -d' ' -f1)
-    LAST_DISCORD_SHA=$(cat "$DISCORD_SHA_MARKER" 2>/dev/null || echo "")
-    if [ "${FORCE_PUSH:-0}" != "1" ]; then
-      if [ -n "$CURRENT_DISCORD_SHA" ] && [ "$CURRENT_DISCORD_SHA" = "$LAST_DISCORD_SHA" ]; then
-        DO_DISCORD=0
-        echo "  ℹ️  Discord push skipped (state archive unchanged since last push)"
-      elif [ -f "$DISCORD_MARKER" ]; then
-        LAST_DISCORD=$(cat "$DISCORD_MARKER" 2>/dev/null || echo 0)
-        NOW=$(date +%s)
-        if [[ "$LAST_DISCORD" =~ ^[0-9]+$ ]] \
-           && [ "$LAST_DISCORD" -le "$NOW" ] \
-           && [ $(( NOW - LAST_DISCORD )) -lt "$DISCORD_INTERVAL" ]; then
-          DO_DISCORD=0
-          echo "  ℹ️  Discord push skipped (last push < $((DISCORD_INTERVAL / 60)) min ago)"
-        fi
-      fi
-    fi
-    if [ "$DO_DISCORD" = 1 ]; then
-      if bash utils/discord-backup.sh push ./supabase-state.tar.zst; then
-        date +%s > "$DISCORD_MARKER"
-        [ -n "$CURRENT_DISCORD_SHA" ] && printf '%s' "$CURRENT_DISCORD_SHA" > "$DISCORD_SHA_MARKER"
-      else
-        echo "  ⚠️  Discord backup failed; other backups preserved"
-      fi
-    fi
-  fi
-fi
-
+wait_offsite_jobs
+rm -rf "$OFFSITE_LOG_DIR"
+exit 0

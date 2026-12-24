@@ -45,7 +45,8 @@ cmd_push() {
   [ -n "$file" ] || { echo "  ⚠️  usage: discord-backup.sh push <file>"; return 1; }
   [ -s "$file" ] || { echo "  💬 nothing to push ($file missing/empty)"; return 0; }
 
-  if ! tar -tf "$file" >/dev/null 2>&1; then
+  if [ "${STATE_ARCHIVE_VALIDATED:-0}" != "1" ] \
+     && ! tar -tf "$file" >/dev/null 2>&1; then
     echo "  ERROR: refusing to upload an invalid state archive: $file" >&2
     return 1
   fi
@@ -53,7 +54,11 @@ cmd_push() {
   local size base sha tmp parts total_parts
   size="$(stat -c%s "$file")"
   base="$(basename "$file")"
-  sha="$(sha256sum "$file" | cut -d' ' -f1)"
+  if [[ "${STATE_ARCHIVE_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+    sha="$STATE_ARCHIVE_SHA256"
+  else
+    sha="$(sha256sum "$file" | cut -d' ' -f1)"
+  fi
   tmp="$(mktemp -d)"
 
   if ! split -b "$CHUNK_BYTES" -d -a 3 "$file" "$tmp/chunk."; then

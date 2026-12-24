@@ -92,7 +92,8 @@ cmd_push() {
   [ -n "$file" ] || { echo "  usage: huggingface-backup.sh push <file>"; return 1; }
   [ -s "$file" ] || { echo "  nothing to push ($file missing/empty)"; return 0; }
 
-  if ! tar -tf "$file" >/dev/null 2>&1; then
+  if [ "${STATE_ARCHIVE_VALIDATED:-0}" != "1" ] \
+     && ! tar -tf "$file" >/dev/null 2>&1; then
     echo "  ERROR: refusing to upload an invalid state archive: $file" >&2
     return 1
   fi
@@ -253,7 +254,8 @@ if size_mb >= max_archive_mb and not allow_large:
 if size_mb >= warn_archive_mb:
     print(f"  WARNING: archive is {size_mb:.1f} MB (>= HF_WARN_ARCHIVE_MB={warn_archive_mb:.0f} MB) — check DB table growth", file=sys.stderr)
 
-sha = _sha256_file(file_path)
+precomputed_sha = (os.environ.get("STATE_ARCHIVE_SHA256") or "").strip()
+sha = precomputed_sha if re.fullmatch(r"[0-9a-f]{64}", precomputed_sha) else _sha256_file(file_path)
 to_delete = _compute_deletes(existing_files, daily_path)
 
 # Remote SHA dedup: even on a fresh runner with no local marker, skip creating

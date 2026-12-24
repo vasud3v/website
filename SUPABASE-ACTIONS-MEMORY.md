@@ -124,9 +124,25 @@ Second repo to port everything to: `C:\Users\basud\OneDrive\Desktop\Supabase-Act
   pushes. HF retention already tight: cmd_prune keeps 12 history files max
   (HF_MAX_HISTORY=12, HF_RETENTION_DAYS=1 in cmd_prune).
 
-### F9. Slow shutdown/restart — fixed earlier
+### F9. Slow shutdown/restart - fixed earlier
 - Stop Supabase services now 21s (was many minutes): stop -t timeouts,
   clean-stop postgres before tar.
+- 2026-12-24 shutdown parallelization (run #31 measured ~81s final step):
+  * snapshot-state.sh captures runtime settings / postgresql.auto.conf /
+    pgsodium key / Redis RDB+AOF in parallel with the DB dumps.
+  * CF KV stays sequential (cred rotation can repack); afterward GitHub
+    Release, Hugging Face, Discord, and mid-job Actions cache upload run
+    concurrently. HF/Discord reuse one shutdown validation + SHA instead of
+    each doing full `tar -tf` + `sha256sum`; keepalive ticks still validate
+    inside the push scripts only when a push is actually due.
+  * `CAPTURE_PGDATA=1` moved PGDATA capture into snapshot-state.sh after pack;
+    PGDATA tar overlaps offsite uploads, and `docker compose down --timeout 5`
+    runs after PGDATA as a background job overlapped with uploads. Workflow
+    still has its idempotent always() stop-services cleanup step.
+  * Workflow verifier extracts manifest/globals/toc.dat/state-ts in ONE tar
+    pass (state-ts is last archive member so the full stream is still read);
+    all structural/freshness/baseline checks remain fail-closed.
+  * Expected final step ~35-45s; verify against next completed session.
 
 =====================================================================
 ## 3. MEASURED TIMINGS (run 45252108992, commit 8a2b23c)
