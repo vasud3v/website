@@ -18,7 +18,7 @@ Second repo to port everything to: `C:\Users\basud\OneDrive\Desktop\Supabase-Act
     mail + edge functions -> `supabase/supabase-state.tar.zst` (~20MB after purge).
   * Each snapshot pushed to: GitHub Actions Cache (slot saves, throttled),
     Cloudflare KV (throttled 600s, sha-skip), GitHub Release `live-backup`,
-    Hugging Face private dataset (throttled 1800s = 30min), Discord webhook.
+    Hugging Face private dataset (throttled 43200s = 12h; shutdown push always), Discord webhook.
   * End of run (always()): final backup -> `actions/cache/save@v6` keys
     `supabase-db-live-<run_id>-<attempt>-final` AND new
     `supabase-pgdata-<run_id>-<attempt>-final` (PGDATA fast path).
@@ -119,10 +119,11 @@ Second repo to port everything to: `C:\Users\basud\OneDrive\Desktop\Supabase-Act
   * `chmod -R a+rwX` (writable => deletable) instead of a+rX
   * `sudo rm -rf "$DB_OLD" 2>/dev/null || rm -rf ... || true` belt-and-braces
     for both rm sites of db-backups.previous
-- HF push throttled to every 30 min (HF_PUSH_INTERVAL default 1800s) with
+- HF push throttled to every 12h (HF_PUSH_INTERVAL default 43200s), with
   sha-skip when archive unchanged; FORCE_PUSH=1 at shutdown still always
-  pushes. HF retention already tight: cmd_prune keeps 12 history files max
-  (HF_MAX_HISTORY=12, HF_RETENTION_DAYS=1 in cmd_prune).
+  pushes. HF is latest-only by default (HF_MAX_DAILY=0; cmd_prune removes
+  daily copies) and storage-cap squashes are cooldown-limited
+  (HF_SQUASH_COOLDOWN_HOURS=36).
 
 ### F9. Slow shutdown/restart - fixed earlier
 - Stop Supabase services now 21s (was many minutes): stop -t timeouts,
@@ -158,6 +159,10 @@ Second repo to port everything to: `C:\Users\basud\OneDrive\Desktop\Supabase-Act
   (`HF_SQUASH_COOLDOWN_HOURS`), commit-threshold squash still deterministic,
   and `HF_PUSH_INTERVAL=43200` (12h). One-time `prune --squash` removes the
   current daily copies; let HF GC drain up to 36h and verify with `list`.
+- Follow-up hardening: prune also refreshes the manifest `daily` pointer
+  when daily copies are removed, and non-shutdown pushes honor
+  `HF_PUSH_INTERVAL` via the remote manifest timestamp on fresh runners
+  (snapshot-state sets `HF_REMOTE_THROTTLE=1`; shutdown sets it to `0`).
 - Cleanup applied 2026-12-24T05:41Z: removed both `daily/` files and squashed;
   visible tree is now 249.25 MB (latest only, 1 commit), while usedStorage
   remains 4.63 GiB until HF's async GC finishes.
@@ -217,7 +222,7 @@ be67b99 storage fix: a+rwX + sudo rm + HF 30-min throttle  <- LATEST
 - Run 45255876825 (be67b99) was dispatched and stuck pending on runner
   provisioning at last check — verify it went LIVE, then verify:
   1) snapshots stay ~20MB (no growth across ticks) — F8 fix
-  2) HF pushes only every ~30 min — F8 fix
+  2) HF pushes only every ~12h (shutdown push aside) — F8 fix
   3) slot saves restorable next session (F7 fix) — check restore step log
      line "Cache restored from key: ...-slot-N"
   4) first PGDATA capture at session end -> next boot via fast path

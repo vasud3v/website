@@ -94,8 +94,8 @@ jobs:
 
       #  Restore state archive — from the HuggingFace off-site backup.
       # The GitHub Actions cache died with the iamoxyg3nnn-cloud account
-      # suspension (2026-12-15). The snapshot that was live every ~30 min all
-      # day is preserved on HF (apunlegendhai/supabase-backup, manifest
+      # suspension (2026-12-15). The snapshot that used to run every ~30 min
+      # all day is preserved on HF (apunlegendhai/supabase-backup, manifest
       # 2026-12-15T17:23:55Z = minutes before the suspension). This step
       # downloads the latest archive into $BACKUP_FILE; the existing
       # extraction + restore_db() machinery below handles it unchanged.
@@ -119,7 +119,8 @@ jobs:
           fi
           BASE="https://huggingface.co/datasets/$HF_REPO/resolve/main"
           # Stored NEXT TO the cache restore target, not on top of it: the
-          # Actions cache saves every ~90s while HF pushes every 30 min, so the
+          # Actions cache saves every ~90s while HF pushes every 12h
+          # (plus the shutdown push), so the
           # two must both land and let the freshness comparison pick.
           HF_OUT="${BACKUP_FILE}.hf"
           rm -f "$HF_OUT"
@@ -604,11 +605,11 @@ jobs:
             rm -f "$members_file"
           }
 
-          # Both the HuggingFace copy (30 min cadence + shutdown) and the
+          # Both the HuggingFace copy (12h cadence + shutdown) and the
           # Actions-cache copy (~90s cadence) can be on disk; the freshest
           # state-ts across every source wins. Previously the HF file was
           # written straight over BACKUP_FILE, which both skipped the cache
-          # restore and could roll back to a 30-minute-old snapshot.
+          # restore and could roll back to an interval-old snapshot.
           HF_TS=0
           if [ -f ./supabase-state.tar.zst.hf ]; then
             HF_TS="$(tar -xf ./supabase-state.tar.zst.hf -O state-ts 2>/dev/null | tr -dc '0-9' | head -1)"

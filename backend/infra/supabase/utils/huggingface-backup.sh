@@ -11,6 +11,7 @@
 # Config (read from supabase/.env, ../.env, or environment):
 #   HF_TOKEN                  - Hugging Face token with Write access
 #   HF_REPO                   - Private dataset repo (e.g. "user/supabase-backup")
+#   HF_PUSH_INTERVAL          - Min seconds between non-forced pushes (default: 43200 = 12h)
 #   HF_RETENTION_DAYS         - Max age in days for daily snapshots (default: 2)
 #   HF_MAX_DAILY              - Max daily snapshots kept; 0 = latest only (default: 0)
 #   HF_SQUASH_AT_COMMITS      - Auto-squash main history at this commit count (default: 6)
@@ -18,6 +19,7 @@
 #   HF_MAX_STORAGE_GB         - Storage warning / cooldown squash threshold when usedStorage >= N GB (default: 3)
 #   HF_WARN_ARCHIVE_MB        - Print loud warning when archive >= N MB (default: 400)
 #   HF_MAX_ARCHIVE_MB         - Refuse runaway bloat >= N MB unless HF_ALLOW_LARGE=1 (default: 1024)
+#   HF_REMOTE_THROTTLE=1      - Internal: skip push when remote manifest is newer than HF_PUSH_INTERVAL
 #
 # Usage:
 #   huggingface-backup.sh push <file>        # atomic commit: latest (+ optional daily) + prune + auto-squash
@@ -34,6 +36,7 @@ QUOTA_MARKER="$BASE_DIR/.hf-storage-full"
 
 HF_TOKEN="${HF_TOKEN:-}"
 HF_REPO="${HF_REPO:-}"
+HF_PUSH_INTERVAL="${HF_PUSH_INTERVAL:-}"
 HF_RETENTION_DAYS="${HF_RETENTION_DAYS:-}"
 HF_MAX_DAILY="${HF_MAX_DAILY:-}"
 HF_SQUASH_AT_COMMITS="${HF_SQUASH_AT_COMMITS:-}"
@@ -48,6 +51,7 @@ load_cfg() {
     [ -f "$env_file" ] || continue
     [ -n "$HF_TOKEN" ] || HF_TOKEN="$(grep -E '^HF_TOKEN=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
     [ -n "$HF_REPO" ] || HF_REPO="$(grep -E '^HF_REPO=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
+    [ -n "$HF_PUSH_INTERVAL" ] || HF_PUSH_INTERVAL="$(grep -E '^HF_PUSH_INTERVAL=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
     [ -n "$HF_RETENTION_DAYS" ] || HF_RETENTION_DAYS="$(grep -E '^HF_RETENTION_DAYS=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
     [ -n "$HF_MAX_DAILY" ] || HF_MAX_DAILY="$(grep -E '^HF_MAX_DAILY=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
     [ -n "$HF_SQUASH_AT_COMMITS" ] || HF_SQUASH_AT_COMMITS="$(grep -E '^HF_SQUASH_AT_COMMITS=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
@@ -56,6 +60,7 @@ load_cfg() {
     [ -n "$HF_WARN_ARCHIVE_MB" ] || HF_WARN_ARCHIVE_MB="$(grep -E '^HF_WARN_ARCHIVE_MB=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
     [ -n "$HF_MAX_ARCHIVE_MB" ] || HF_MAX_ARCHIVE_MB="$(grep -E '^HF_MAX_ARCHIVE_MB=' "$env_file" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
   done
+  HF_PUSH_INTERVAL="${HF_PUSH_INTERVAL:-43200}"
   HF_RETENTION_DAYS="${HF_RETENTION_DAYS:-2}"
   HF_MAX_DAILY="${HF_MAX_DAILY:-0}"
   HF_SQUASH_AT_COMMITS="${HF_SQUASH_AT_COMMITS:-6}"
@@ -63,7 +68,7 @@ load_cfg() {
   HF_MAX_STORAGE_GB="${HF_MAX_STORAGE_GB:-3}"
   HF_WARN_ARCHIVE_MB="${HF_WARN_ARCHIVE_MB:-400}"
   HF_MAX_ARCHIVE_MB="${HF_MAX_ARCHIVE_MB:-1024}"
-  export HF_TOKEN HF_REPO HF_RETENTION_DAYS HF_MAX_DAILY HF_SQUASH_AT_COMMITS HF_SQUASH_COOLDOWN_HOURS HF_MAX_STORAGE_GB HF_WARN_ARCHIVE_MB HF_MAX_ARCHIVE_MB QUOTA_MARKER
+  export HF_TOKEN HF_REPO HF_PUSH_INTERVAL HF_RETENTION_DAYS HF_MAX_DAILY HF_SQUASH_AT_COMMITS HF_SQUASH_COOLDOWN_HOURS HF_MAX_STORAGE_GB HF_WARN_ARCHIVE_MB HF_MAX_ARCHIVE_MB QUOTA_MARKER
 }
 
 cfg_ok() {
@@ -147,33 +152,31 @@ def _sha256_file(path):
 
 
 def _used_storage():
-    try:
-        info = api.dataset_info(repo_id=repo_id, expand=["usedStorage"])
-        val = getattr(info, "used_storage", None)
-        if val is None:
-            info = api.dataset_info(repo_id=repo_id)
+    for kwargs in ({"expand": ["usedStorage"]}, {}):
+        try:
+            info = api.dataset_info(repo_id=repo_id, **kwargs)
             val = getattr(info, "used_storage", None)
-        return int(val or 0)
-    except Exception:
-        return 0
+            if val is not None:
+                return int(val)
+        except Exception:
+            continue
+    return 0
 
 
 def _repo_commits():
     try:
         return list(api.list_repo_commits(repo_id=repo_id, repo_type="dataset"))
     except Exception:
-        return []
+        return None
 
 
-def _commit_count(limit=50):
-    return len(_repo_commits())
-
-
-def _recent_squash(min_hours):
+def _recent_squash(min_hours, commits=None):
     if min_hours <= 0:
         return False
+    if commits is None:
+        commits = _repo_commits() or []
     now = datetime.datetime.now(datetime.timezone.utc)
-    for c in _repo_commits():
+    for c in commits:
         title = (getattr(c, "title", None) or "").strip()
         if not title.startswith("Squash backup history"):
             continue
@@ -181,6 +184,11 @@ def _recent_squash(min_hours):
         if isinstance(created, str):
             try:
                 created = datetime.datetime.fromisoformat(created.replace("Z", "+00:00"))
+            except Exception:
+                continue
+        elif isinstance(created, (int, float)):
+            try:
+                created = datetime.datetime.fromtimestamp(created, datetime.timezone.utc)
             except Exception:
                 continue
         if not isinstance(created, datetime.datetime):
@@ -292,18 +300,50 @@ precomputed_sha = (os.environ.get("STATE_ARCHIVE_SHA256") or "").strip()
 sha = precomputed_sha if re.fullmatch(r"[0-9a-f]{64}", precomputed_sha) else _sha256_file(file_path)
 to_delete = _compute_deletes(existing_files, daily_path if add_daily else None)
 
-# Remote SHA dedup: even on a fresh runner with no local marker, skip creating
-# a commit or uploading bytes when HF latest/manifest.json already holds this exact SHA.
-if "latest/manifest.json" in existing_files and not add_daily and not to_delete and os.environ.get("HF_FORCE_SAME_SHA", "0") != "1":
+remote_manifest = None
+if "latest/manifest.json" in existing_files:
     try:
         mpath = hf_hub_download(repo_id=repo_id, filename="latest/manifest.json", repo_type="dataset", token=token, force_download=True)
-        remote_sha = (json.load(open(mpath)).get("sha256") or "").strip()
-        if remote_sha and remote_sha == sha:
-            print(f"  Hugging Face already has identical archive (SHA: {sha[:16]}...) — skipping commit")
-            sys.exit(0)
+        with open(mpath, encoding="utf-8") as mf:
+            parsed_manifest = json.load(mf)
+        if isinstance(parsed_manifest, dict):
+            remote_manifest = parsed_manifest
     except Exception:
         pass
 
+remote_daily = remote_manifest.get("daily") if remote_manifest else None
+manifest_stale = bool(remote_daily) and remote_daily not in existing_files
+
+# Cross-session throttle: local marker files do not survive fresh CI runners, so
+# non-shutdown pushes compare against the remote manifest timestamp instead.
+try:
+    remote_interval = max(0, int(float(os.environ.get("HF_PUSH_INTERVAL", "43200") or "43200")))
+except Exception:
+    remote_interval = 43200
+if (os.environ.get("HF_REMOTE_THROTTLE") == "1"
+        and remote_interval > 0
+        and remote_manifest is not None
+        and "latest/supabase-state.tar.zst" in existing_files
+        and not add_daily and not to_delete and not manifest_stale):
+    ts = remote_manifest.get("timestamp")
+    if isinstance(ts, (int, float)):
+        age = time.time() - float(ts)
+        if -300 <= age < remote_interval:
+            print(f"  Hugging Face push skipped — latest remote backup is {max(0.0, age) / 3600:.1f}h old (< {remote_interval / 3600:.1f}h interval); final shutdown push still runs")
+            sys.exit(0)
+
+# Remote SHA dedup: even on a fresh runner with no local marker, skip creating
+# a commit or uploading bytes when HF latest/manifest.json already holds this exact SHA.
+if (remote_manifest is not None
+        and "latest/supabase-state.tar.zst" in existing_files
+        and not add_daily and not to_delete and not manifest_stale
+        and os.environ.get("HF_FORCE_SAME_SHA", "0") != "1"):
+    remote_sha = (remote_manifest.get("sha256") or "").strip()
+    if remote_sha and remote_sha == sha:
+        print(f"  Hugging Face already has identical archive (SHA: {sha[:16]}...) — skipping commit")
+        sys.exit(0)
+
+manifest_daily_path = daily_path if (max_daily > 0 and (add_daily or daily_path in existing_files)) else None
 manifest = {
     "version": 1,
     "timestamp": int(now_dt.timestamp()),
@@ -311,7 +351,7 @@ manifest = {
     "size": file_size,
     "sha256": sha,
     "file": os.path.basename(file_path),
-    "daily": daily_path if add_daily else None,
+    "daily": manifest_daily_path,
 }
 manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
@@ -373,21 +413,26 @@ if not ok:
 # 5. Auto-squash using the POST-upload storage reading. usedStorage can lag for
 # up to 36h after a squash, so storage-triggered squashes are rate-limited by
 # cooldown; commit-count squashes are deterministic.
-commits_now = _commit_count()
 used_now = _used_storage()
-if commits_now > 1:
-    squash_reason = None
-    if commits_now >= squash_at:
-        squash_reason = f"{commits_now} commits, usedStorage={used_now / (1024**3):.2f} GiB"
-    elif used_now >= max_storage_bytes:
-        if _recent_squash(squash_cooldown_hours):
-            print(f"  INFO: skipping storage-triggered squash — recent squash is still within HF GC window ({squash_cooldown_hours:.0f}h); commits={commits_now}, usedStorage={used_now / (1024**3):.2f} GiB")
-        else:
-            squash_reason = f"{commits_now} commits, usedStorage={used_now / (1024**3):.2f} GiB"
-    if squash_reason:
-        _try_squash(squash_reason)
+commits_now = _repo_commits()
+if commits_now is None:
+    print("  WARNING: could not read HF commit history; skipping auto-squash", file=sys.stderr)
+    commit_count = 0
+else:
+    commit_count = len(commits_now)
+    if commit_count > 1:
+        squash_reason = None
+        if commit_count >= squash_at:
+            squash_reason = f"{commit_count} commits, usedStorage={used_now / (1024**3):.2f} GiB"
+        elif used_now >= max_storage_bytes:
+            if _recent_squash(squash_cooldown_hours, commits_now):
+                print(f"  INFO: skipping storage-triggered squash — recent squash is still within HF GC window ({squash_cooldown_hours:.0f}h); commits={commit_count}, usedStorage={used_now / (1024**3):.2f} GiB")
+            else:
+                squash_reason = f"{commit_count} commits, usedStorage={used_now / (1024**3):.2f} GiB"
+        if squash_reason:
+            _try_squash(squash_reason)
 
-print(f"  Hugging Face atomic backup complete (SHA: {sha[:16]}..., commits={commits_now}, deleted={len(to_delete)}, usedStorage={used_now / (1024**3):.2f} GiB)")
+print(f"  Hugging Face atomic backup complete (SHA: {sha[:16]}..., commits={commit_count}, deleted={len(to_delete)}, usedStorage={used_now / (1024**3):.2f} GiB)")
 ' "$file" || return 1
 
   return 0
@@ -490,8 +535,8 @@ cmd_prune() {
   ensure_hf_hub || return 0
 
   python3 -c '
-import datetime, os, re, sys
-from huggingface_hub import CommitOperationDelete, HfApi
+import datetime, json, os, re, sys, time
+from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi, hf_hub_download
 
 token = os.environ["HF_TOKEN"]
 repo_id = os.environ["HF_REPO"]
@@ -506,29 +551,31 @@ api = HfApi(token=token)
 
 
 def _used_storage():
-    try:
-        info = api.dataset_info(repo_id=repo_id, expand=["usedStorage"])
-        val = getattr(info, "used_storage", None)
-        if val is None:
-            info = api.dataset_info(repo_id=repo_id)
+    for kwargs in ({"expand": ["usedStorage"]}, {}):
+        try:
+            info = api.dataset_info(repo_id=repo_id, **kwargs)
             val = getattr(info, "used_storage", None)
-        return int(val or 0)
-    except Exception:
-        return 0
+            if val is not None:
+                return int(val)
+        except Exception:
+            continue
+    return 0
 
 
 def _repo_commits():
     try:
         return list(api.list_repo_commits(repo_id=repo_id, repo_type="dataset"))
     except Exception:
-        return []
+        return None
 
 
-def _recent_squash(min_hours):
+def _recent_squash(min_hours, commits=None):
     if min_hours <= 0:
         return False
+    if commits is None:
+        commits = _repo_commits() or []
     now = datetime.datetime.now(datetime.timezone.utc)
-    for c in _repo_commits():
+    for c in commits:
         title = (getattr(c, "title", None) or "").strip()
         if not title.startswith("Squash backup history"):
             continue
@@ -536,6 +583,11 @@ def _recent_squash(min_hours):
         if isinstance(created, str):
             try:
                 created = datetime.datetime.fromisoformat(created.replace("Z", "+00:00"))
+            except Exception:
+                continue
+        elif isinstance(created, (int, float)):
+            try:
+                created = datetime.datetime.fromtimestamp(created, datetime.timezone.utc)
             except Exception:
                 continue
         if not isinstance(created, datetime.datetime):
@@ -551,16 +603,18 @@ try:
     files = set(api.list_repo_files(repo_id=repo_id, repo_type="dataset"))
 except Exception as e:
     print(f"  WARNING: Hugging Face pruning list failed: {e}", file=sys.stderr)
-    sys.exit(0)
+    sys.exit(1)
 
 has_latest_zst = "latest/supabase-state.tar.zst" in files
 to_delete = set()
+preserved_safety = set()
 
 if has_latest_zst and "latest/supabase-state.tar.gz" in files:
     to_delete.add("latest/supabase-state.tar.gz")
 
+daily_all = sorted(f for f in files if f.startswith("daily/supabase-state-") and f.endswith(".tar.zst"))
 daily_parsed = []
-for f in files:
+for f in daily_all:
     m = re.search(r"daily/supabase-state-(\d{4}-\d{2}-\d{2})\.tar\.zst$", f)
     if m:
         try:
@@ -577,14 +631,17 @@ if hist_files:
         to_delete.update(hist_files)
     else:
         to_delete.update(hist_files[:-1])
+        preserved_safety.add(hist_files[-1])
 
 cutoff_date = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=retention_days - 1)).date()
 if max_daily <= 0:
     if has_latest_zst:
-        to_delete.update(f for _, f in daily_parsed)
-    elif daily_parsed:
+        to_delete.update(daily_all)
+    elif daily_all:
         # No latest archive yet: preserve the newest daily as a safety net.
-        to_delete.update(f for _, f in daily_parsed[:-1])
+        keep_daily = daily_parsed[-1][1] if daily_parsed else daily_all[-1]
+        preserved_safety.add(keep_daily)
+        to_delete.update(f for f in daily_all if f != keep_daily)
 elif len(daily_parsed) > 1:
     protected = daily_parsed[-1][1]
     for d, f in daily_parsed[:-1]:
@@ -597,64 +654,120 @@ elif len(daily_parsed) > 1:
                 to_delete.add(f)
 
 to_delete = sorted(f for f in to_delete if f in files)
-if to_delete:
-    print(f"  pruning {len(to_delete)} obsolete backup(s) from Hugging Face in 1 commit...")
-    ops = [CommitOperationDelete(path_in_repo=p) for p in to_delete]
-    api.create_commit(
-        repo_id=repo_id,
-        repo_type="dataset",
-        operations=ops,
-        commit_message=f"Prune {len(to_delete)} obsolete backup(s)",
-    )
+remaining = files - set(to_delete)
+
+# Keep latest/manifest.json daily pointer consistent after pruning.
+manifest_update = None
+if "latest/manifest.json" in files:
+    try:
+        mpath = hf_hub_download(repo_id=repo_id, filename="latest/manifest.json", repo_type="dataset", token=token, force_download=True)
+        with open(mpath, encoding="utf-8") as mf:
+            manifest = json.load(mf)
+        if isinstance(manifest, dict):
+            if max_daily > 0:
+                retained_daily = [f for _, f in daily_parsed if f in remaining]
+                new_daily = retained_daily[-1] if retained_daily else None
+            else:
+                new_daily = None
+            if manifest.get("daily") != new_daily:
+                manifest["daily"] = new_daily
+                manifest_update = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+    except Exception as e:
+        print(f"  WARNING: could not inspect latest/manifest.json for daily pointer cleanup: {e}", file=sys.stderr)
+
+ops = []
+if manifest_update is not None:
+    ops.append(CommitOperationAdd(path_in_repo="latest/manifest.json", path_or_fileobj=manifest_update))
+ops.extend(CommitOperationDelete(path_in_repo=p) for p in to_delete)
+
+if ops:
+    parts = []
+    msg_parts = []
+    if to_delete:
+        parts.append(f"prune {len(to_delete)} obsolete backup(s)")
+        msg_parts.append(f"Prune {len(to_delete)} obsolete backup(s)")
+    if manifest_update is not None:
+        parts.append("refresh manifest")
+        msg_parts.append("refresh manifest daily pointer")
+    join_parts = ", ".join(parts)
+    print(f"  Hugging Face maintenance: {join_parts} in 1 commit...")
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            api.create_commit(
+                repo_id=repo_id,
+                repo_type="dataset",
+                operations=ops,
+                commit_message=" + ".join(msg_parts),
+            )
+            last_err = None
+            break
+        except Exception as e:
+            last_err = e
+            if attempt < 3:
+                wait = 2 ** (2 * attempt - 1)  # 2s, 8s
+                print(f"  WARNING: cleanup commit attempt {attempt}/3 failed: {e}; retrying in {wait}s...", file=sys.stderr)
+                time.sleep(wait)
+    if last_err is not None:
+        print(f"  ERROR: cleanup commit failed after 3 attempts: {last_err}", file=sys.stderr)
+        sys.exit(1)
     for p in to_delete:
         print(f"    - deleted {p}")
+    if manifest_update is not None:
+        print("    ~ refreshed latest/manifest.json daily pointer")
 else:
-    print(f"  Hugging Face retention healthy ({len(daily_parsed)} daily, {len(hist_files)} legacy history)")
+    retention_mode = "latest-only" if max_daily <= 0 else f"{len(daily_parsed)}/{max_daily} daily"
+    print(f"  Hugging Face retention healthy ({retention_mode}, {len(hist_files)} legacy history)")
 
 expected_exact = {".gitattributes", "latest/supabase-state.tar.zst", "latest/manifest.json"}
-unexpected = sorted(
-    f for f in (files - set(to_delete))
-    if f not in expected_exact and not (max_daily > 0 and re.match(r"^daily/supabase-state-\d{4}-\d{2}-\d{2}\.tar\.zst$", f))
-)
+allowed = set(expected_exact) | preserved_safety
+if max_daily > 0:
+    allowed.update(f for _, f in daily_parsed if f in remaining)
+unexpected = sorted(f for f in remaining if f not in allowed)
 if unexpected:
     print(f"  WARNING: unexpected file(s) present in HF repo: {unexpected}", file=sys.stderr)
 
 commits_now = _repo_commits()
-commit_count = len(commits_now)
+commit_count = len(commits_now) if commits_now is not None else None
 used = _used_storage()
 
 should_squash = False
 reason = ""
 if force_squash:
-    should_squash = True
-    reason = "manual"
+    if commit_count is not None and commit_count <= 1:
+        print("  INFO: history already squashed (1 commit); nothing to squash")
+    else:
+        should_squash = True
+        reason = "manual"
+elif commits_now is None:
+    print("  WARNING: could not read HF commit history; skipping auto-squash", file=sys.stderr)
 elif commit_count > 1:
     if commit_count >= squash_at:
         should_squash = True
         reason = f"commits={commit_count}, usedStorage={used / (1024**3):.2f} GiB"
     elif used >= max_storage_bytes:
-        if _recent_squash(squash_cooldown_hours):
+        if _recent_squash(squash_cooldown_hours, commits_now):
             print(f"  INFO: skipping storage-triggered squash — recent squash is still within HF GC window ({squash_cooldown_hours:.0f}h); commits={commit_count}, usedStorage={used / (1024**3):.2f} GiB")
         else:
             should_squash = True
             reason = f"commits={commit_count}, usedStorage={used / (1024**3):.2f} GiB"
 
-if should_squash and commit_count <= 1:
-    print("  INFO: history already squashed (1 commit); nothing to squash")
-    should_squash = False
-
 if should_squash:
-    print(f"  squashing HF history ({reason})...")
-    api.super_squash_history(
-        repo_id=repo_id,
-        repo_type="dataset",
-        branch="main",
-        commit_message=f"Squash backup history ({reason})",
-    )
-    print("  HF history squashed to 1 commit")
-elif used >= max_storage_bytes and commit_count <= 1:
+    try:
+        print(f"  squashing HF history ({reason})...")
+        api.super_squash_history(
+            repo_id=repo_id,
+            repo_type="dataset",
+            branch="main",
+            commit_message=f"Squash backup history ({reason})",
+        )
+        print("  HF history squashed to 1 commit")
+    except Exception as e:
+        print(f"  ERROR: HF super_squash_history failed: {e}", file=sys.stderr)
+        sys.exit(1)
+elif used >= max_storage_bytes and commit_count is not None and commit_count <= 1:
     print(f"  INFO: history already squashed (1 commit); HF GC pending for usedStorage={used / (1024**3):.2f} GiB")
-' "$force_squash" || true
+' "$force_squash"
 }
 
 # ---------------------------------------------------------------------------
@@ -666,13 +779,16 @@ cmd_list() {
   fi
   ensure_hf_hub || return 1
   python3 -c '
-import os
+import os, sys
 from huggingface_hub import HfApi
 token = os.environ["HF_TOKEN"]
 repo_id = os.environ["HF_REPO"]
 api = HfApi(token=token)
 try:
-    info = api.dataset_info(repo_id=repo_id)
+    try:
+        info = api.dataset_info(repo_id=repo_id, expand=["usedStorage"])
+    except Exception:
+        info = api.dataset_info(repo_id=repo_id)
     used = int(getattr(info, "used_storage", None) or 0)
     commits = len(list(api.list_repo_commits(repo_id=repo_id, repo_type="dataset")))
     entries = list(api.list_repo_tree(repo_id=repo_id, repo_type="dataset", recursive=True))
@@ -683,7 +799,8 @@ try:
     for e in sorted(files, key=lambda x: x.path):
         print(f"    {e.size / (1024**2):8.2f} MB  {e.path}")
 except Exception as e:
-    print(f"  ERROR: {e}")
+    print(f"  ERROR: {e}", file=sys.stderr)
+    sys.exit(1)
 '
 }
 

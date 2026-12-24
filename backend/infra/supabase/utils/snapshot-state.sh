@@ -681,6 +681,8 @@ push_huggingface() {
   # HF_MAX_DAILY>0) and auto-squashes history so old LFS/Xet blobs never pile
   # up. FORCE_PUSH=1 at shutdown still pushes so every session ends cleanly
   # backed up on HF (the push script still deduplicates identical remote SHAs).
+  # Non-shutdown pushes set HF_REMOTE_THROTTLE=1 so the 12h interval is also
+  # honored on fresh runners where the local marker is missing.
   local HF_INTERVAL="${HF_PUSH_INTERVAL:-43200}"
   local HF_MARKER=./.hf_push_last
   local HF_SHA_MARKER=./.hf_push_sha
@@ -707,7 +709,11 @@ push_huggingface() {
         fi
       fi
       if [ "$DO_HF" = 1 ]; then
-        if bash utils/huggingface-backup.sh push "$ARCHIVE_FILE"; then
+        local HF_REMOTE_THROTTLE=0
+        if [ "${FORCE_PUSH:-0}" != "1" ]; then
+          HF_REMOTE_THROTTLE=1
+        fi
+        if env "HF_REMOTE_THROTTLE=$HF_REMOTE_THROTTLE" bash utils/huggingface-backup.sh push "$ARCHIVE_FILE"; then
           # Only a completed push counts as "pushed now": stamping before the
           # upload meant one failed attempt blocked the next one for the whole
           # interval.
