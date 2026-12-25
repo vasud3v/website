@@ -92,7 +92,7 @@ jobs:
           if ($arr.Count -eq 1 -and -not $json.StartsWith('[')) { $json = "[$json]" }
           $leader = $arr[0]
           $shards = "$($arr.Count)"
-          $workers = if ($arr.Count -gt 1) { '2' } else { '5' }
+          $workers = if ($arr.Count -gt 1) { '4' } else { '5' }
           $maxParallel = [math]::Max(8, $arr.Count)
           if ($maxParallel -gt 20) { $maxParallel = 20 }
           "nodes=$json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
