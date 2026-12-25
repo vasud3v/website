@@ -271,6 +271,21 @@ func cachedMewPocketPendingFilenames(client *database.Client) ([]string, error) 
 	return append([]string(nil), names...), nil
 }
 
+func evictMewPocketPriorityCache(name string) {
+	mewpocketPriorityCache.mu.Lock()
+	defer mewpocketPriorityCache.mu.Unlock()
+	if len(mewpocketPriorityCache.names) == 0 {
+		return
+	}
+	filtered := mewpocketPriorityCache.names[:0]
+	for _, n := range mewpocketPriorityCache.names {
+		if n != name {
+			filtered = append(filtered, n)
+		}
+	}
+	mewpocketPriorityCache.names = filtered
+}
+
 func claimMewPocketPriorityJob(client *database.Client, cfg *Config, idx int) *database.ProcessingJob {
 	if strings.TrimSpace(os.Getenv("MEWPOCKET_PRIORITY")) == "0" {
 		return nil
@@ -291,6 +306,7 @@ func claimMewPocketPriorityJob(client *database.Client, cfg *Config, idx int) *d
 			cfg.Logger.Warn("[%s/w%d] claim mewpocket priority %s: %v", cfg.NodeID, idx, name, cErr)
 			return nil
 		}
+		evictMewPocketPriorityCache(name)
 		if cand != nil {
 			cfg.Logger.Info("[%s/w%d] claiming MewPocket priority job: %s", cfg.NodeID, idx, name)
 			return cand
