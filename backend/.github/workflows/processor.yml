@@ -261,6 +261,7 @@ jobs:
           MEWPOCKET_ALBUM_SPRITE: ${{ secrets.MEWPOCKET_ALBUM_SPRITE }}
           MEWPOCKET_AUTO_CREATE_ALBUMS: '1'
           MEWPOCKET_DELETE_AFTER_FANOUT: '1'
+          MEWPOCKET_FORCE_DELETE_AFTER_FANOUT: '1'
           GOFILE_DELETE_AFTER_FANOUT: '0'
           # PeeStream is an upload-only cold-copy master (never deletes).
           PEESTREAM_API_KEY: ${{ secrets.PEESTREAM_API_KEY }}

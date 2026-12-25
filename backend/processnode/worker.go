@@ -1366,22 +1366,25 @@ func cleanupMewPocketMaster(job *database.ProcessingJob, localPath string, logf,
 		return
 	}
 	keepSole := strings.TrimSpace(os.Getenv("MEWPOCKET_KEEP_SOLE_MASTER")) == "1"
+	forceDelete := strings.TrimSpace(os.Getenv("MEWPOCKET_FORCE_DELETE_AFTER_FANOUT")) == "1"
 	name, soleMaster := mewPocketCleanupPlan(entries)
 	if name == "" {
 		return
 	}
-	// The transfer copy is the ONLY master: it may not be deleted until the
-	// recording has a master somewhere else. Promote it to Uploadg first (the
-	// file is local), and keep it when that cannot be done — a recording with
-	// eight playback links and no master cannot be re-distributed when a host
-	// dies. Deleting without promoting is what lost five masters on 2026-12-19.
+	// The transfer copy is the ONLY master: promote it to Uploadg when possible.
+	// By default we keep it if promotion fails so we never lose the last archive
+	// copy; set MEWPOCKET_FORCE_DELETE_AFTER_FANOUT=1 to always free MewPocket
+	// storage once playback fan-out has completed.
 	if soleMaster {
 		if keepSole {
 			logf("processing: %s kept on MewPocket (MEWPOCKET_KEEP_SOLE_MASTER=1 — it is the only master copy)", job.Filename)
 			return
 		}
 		if !promoteSoleMasterToArchive(job, localPath, "MewPocket", logf, warnf) {
-			return
+			if !forceDelete {
+				return
+			}
+			warnf("processing: %s deleting from MewPocket without a durable master (MEWPOCKET_FORCE_DELETE_AFTER_FANOUT=1)", job.Filename)
 		}
 	}
 	if err := uploader.DeleteMasterFile(name); err != nil {
