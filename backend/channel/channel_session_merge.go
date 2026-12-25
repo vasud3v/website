@@ -262,7 +262,7 @@ func mergeTwoFiles(a, b string) (string, error) {
 
 	args := []string{"-nostdin", "-y", "-fflags", "+genpts", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy"}
 	if outExt == ".mp4" {
-		args = append(args, "-movflags", "+faststart")
+		args = append(args, "-avoid_negative_ts", "make_zero", "-movflags", "+faststart")
 	}
 	args = append(args, tmpPath)
 

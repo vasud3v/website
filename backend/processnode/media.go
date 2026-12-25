@@ -549,7 +549,11 @@ func buildAudioFixArgs(in, out string, plan processingPlan, audioBitrate string,
 		"-c:v", "copy",
 	}
 	var af []string
-	af = append(af, "aresample=async=1:first_pts=0")
+	// Do NOT pass :first_pts=0 — video is stream-copied (keeps its original
+	// start_time), so pinning only audio to 0 pulls audio ahead of video on
+	// HLS/TS captures where audio arrives before the first keyframe.
+	// -avoid_negative_ts make_zero below shifts both streams together instead.
+	af = append(af, "aresample=async=1")
 	if loudnorm {
 		af = append(af, "loudnorm=I=-16:TP=-1.5:LRA=11")
 	}
@@ -559,6 +563,7 @@ func buildAudioFixArgs(in, out string, plan processingPlan, audioBitrate string,
 	args = append(args,
 		"-af", strings.Join(af, ","),
 		"-c:a", "aac",
+		"-ar", "48000",
 		"-b:a", audioBitrate,
 		"-movflags", "+faststart",
 		"-avoid_negative_ts", "make_zero",
@@ -622,7 +627,9 @@ func buildTranscodeArgs(in, out string, plan processingPlan, o transcodeOpts) []
 	// Audio: AAC stereo with async resample to fix timestamp/drift issues.
 	var af []string
 	if o.SyncRepair {
-		af = append(af, "aresample=async=1:first_pts=0")
+		// Preserve the real A/V start offset (shifted globally by
+		// -avoid_negative_ts make_zero) instead of pinning only audio to 0.
+		af = append(af, "aresample=async=1")
 	}
 	if o.Loudnorm {
 		af = append(af, "loudnorm=I=-16:TP=-1.5:LRA=11")
@@ -646,6 +653,7 @@ func buildTranscodeArgs(in, out string, plan processingPlan, o transcodeOpts) []
 	}
 	args = append(args,
 		"-c:a", "aac",
+		"-ar", "48000",
 		"-b:a", audioBitrate,
 		"-movflags", "+faststart+write_colr",
 		"-avoid_negative_ts", "make_zero",

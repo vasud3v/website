@@ -545,7 +545,7 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 	buildArgs := func(tolerant bool) []string {
 		args := []string{"-nostdin", "-y"}
 		if tolerant {
-			args = append(args, "-err_detect", "ignore_err", "-fflags", "+genpts+igndts")
+			args = append(args, "-err_detect", "ignore_err", "-fflags", "+genpts+discardcorrupt")
 		}
 		args = append(args, "-i", filename)
 		switch server.Config.FinalizeMode {
@@ -566,7 +566,7 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 			return nil // unsupported mode — handled before any command runs
 		}
 		if outExt == ".mp4" {
-			args = append(args, "-movflags", "+faststart")
+			args = append(args, "-avoid_negative_ts", "make_zero", "-movflags", "+faststart")
 		}
 		args = append(args, tempOutput)
 		return args
@@ -2248,11 +2248,12 @@ func mergeVideos(inputs []string, outputPath string) error {
 	// ── Phase 1: Fast stream-copy concat ────────────────────────────────
 	streamCopyOK := config.FFmpegCommandContext(ctx,
 		"-y",
+		"-fflags", "+genpts",
 		"-f", "concat",
 		"-safe", "0",
 		"-i", listFile.Name(),
 		"-c", "copy",
-		"-fflags", "+genpts+igndts",
+		"-avoid_negative_ts", "make_zero",
 		"-movflags", "+faststart",
 		outputPath,
 	).Run()
@@ -2264,10 +2265,10 @@ func mergeVideos(inputs []string, outputPath string) error {
 			tmpPath := outputPath + ".normalized.mp4"
 			if err := config.FFmpegCommandContext(ctx,
 				"-y",
-				"-fflags", "+genpts+igndts",
+				"-fflags", "+genpts",
 				"-i", outputPath,
 				"-c", "copy",
-				"-fflags", "+genpts",
+				"-avoid_negative_ts", "make_zero",
 				"-movflags", "+faststart",
 				tmpPath,
 			).Run(); err != nil {
@@ -2298,11 +2299,13 @@ func mergeVideos(inputs []string, outputPath string) error {
 		"-b:a", "128k",
 	}
 
-	// Force timestamps to start at zero on every segment boundary.
-	// The setpts/asetpts filters reset the timeline so there are no gaps.
+	// Preserve the real A/V offset while repairing drift/gaps: resetting video
+	// and audio STARTPTS independently pulled audio ahead of video whenever the
+	// two streams started at different offsets.
 	reEncodeArgs = append(reEncodeArgs,
-		"-vf", "setpts=PTS-STARTPTS",
-		"-af", "asetpts=PTS-STARTPTS",
+		"-af", "aresample=async=1",
+		"-ar", "48000",
+		"-avoid_negative_ts", "make_zero",
 		"-movflags", "+faststart",
 		outputPath,
 	)

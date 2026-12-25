@@ -109,10 +109,18 @@ func TestBuildTranscodeArgsQualityAndSync(t *testing.T) {
 	args := strings.Join(buildTranscodeArgs("in.mp4", "out.mp4", plan, transcodeOpts{
 		CRF: 18, Preset: "faster", AudioBitrate: "192k", SyncRepair: true,
 	}), " ")
-	for _, want := range []string{"libx264", "-crf 18", "-preset faster", "-profile:v high", "-pix_fmt yuv420p", "-color_range tv", "-colorspace bt709", "-color_primaries bt709", "-color_trc bt709", "aresample=async=1:first_pts=0", "-c:a aac", "-b:a 192k", "-movflags +faststart+write_colr"} {
+	for _, want := range []string{"libx264", "-crf 18", "-preset faster", "-profile:v high", "-pix_fmt yuv420p", "-color_range tv", "-colorspace bt709", "-color_primaries bt709", "-color_trc bt709", "aresample=async=1", "-c:a aac", "-b:a 192k", "-movflags +faststart+write_colr", "-avoid_negative_ts make_zero"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("transcode args missing %q: %s", want, args)
 		}
+	}
+	if strings.Contains(args, "first_pts=0") {
+		t.Errorf("transcode args must not pin audio to first_pts=0 (shifts audio ahead of video): %s", args)
+	}
+	// Audio-only fix must also avoid first_pts=0 because video is stream-copied.
+	afArgs := strings.Join(buildAudioFixArgs("in.mp4", "out.mp4", plan, "192k", false), " ")
+	if !strings.Contains(afArgs, "aresample=async=1") || strings.Contains(afArgs, "first_pts=0") {
+		t.Errorf("audio-fix args must use aresample=async=1 without first_pts=0: %s", afArgs)
 	}
 	if strings.Contains(args, "-level:v 4.1") {
 		t.Errorf("1440p transcode must not force -level:v 4.1: %s", args)
