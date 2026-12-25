@@ -1798,6 +1798,21 @@ func (c *Client) GetSetting(key string, result interface{}) error {
 	return json.Unmarshal(settings[0].Value, result)
 }
 
+// DeleteSetting removes an app setting row by key so subsequent
+// InsertSettingIfAbsent callers can re-acquire it atomically.
+func (c *Client) DeleteSetting(key string) error {
+	resp, err := c.requestWithRetry("DELETE", fmt.Sprintf("/app_settings?key=eq.%s", url.QueryEscape(key)), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
 // ============================================================================
 // TUNNELS
 // ============================================================================

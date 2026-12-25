@@ -220,7 +220,7 @@ func (u *MewPocketUploader) UploadWithProgress(filePath string, progress Progres
 							// (403 "You do not own that album.") or was deleted. Mint a
 							// fresh album for this kind, publish it fleet-wide so the
 							// next uploads stop retrying the dead short, and log it.
-							if recreated, rerr := u.createAlbumForKind(kind, "", link); rerr != nil {
+							if recreated, rerr := u.createAlbumForKindWithMode(kind, album, link, false); rerr != nil {
 								logMewPocketAlbumFailure(fmt.Errorf("%w (album %s unusable; replacement failed: %v)", aerr, album, rerr))
 							} else {
 								log.Printf("mewpocket: album %s unusable (%v) — replacement %s published", album, aerr, recreated)
@@ -1065,20 +1065,35 @@ func (u *MewPocketUploader) rotateAlbum(filePath, oldShort, fileURL string) (str
 }
 
 func (u *MewPocketUploader) createAlbumForKind(kind, oldShort, fileURL string) (string, error) {
+	return u.createAlbumForKindWithMode(kind, oldShort, fileURL, oldShort != "")
+}
+
+func (u *MewPocketUploader) createAlbumForKindWithMode(kind, oldShort, fileURL string, dated bool) (string, error) {
 	name := mewPocketNameFromURL(fileURL)
 	if name == "" {
 		return "", fmt.Errorf("mewpocket album: no file name")
 	}
+	// Fast path: check if another node already published a newer album short
+	// before contending for the creation claim.
+	if short := strings.TrimSpace(server.LoadMewPocketAlbum(kind)); short != "" && short != oldShort {
+		if aerr := u.addToAlbum(short, fileURL); aerr != nil {
+			return short, fmt.Errorf("mewpocket album: adopted %s but adding %s failed: %w", short, name, aerr)
+		}
+		return short, nil
+	}
+
 	// Coordinate with the other node(s): only one node mints the album for
 	// this kind; the others adopt the published short and add their own file
 	// there instead of creating a duplicate album (seen live 2026-12-22:
-	// node-6a and node-6b created two sprite albums 2s apart).
+	// node-6a and node-6b created two sprite albums 2s apart). Fail closed on
+	// claim errors: album grouping is best-effort and must never spawn
+	// duplicate albums during a transient Supabase blip.
 	acquired, cerr := server.ClaimMewPocketAlbum(kind)
 	if cerr != nil {
-		log.Printf("mewpocket: album claim failed (continuing): %v", cerr)
+		return "", fmt.Errorf("mewpocket createalbum: claim failed (skipping to avoid duplicate %s album): %w", kind, cerr)
 	}
 	if !acquired {
-		if short := waitForPublishedAlbum(kind, oldShort, 25*time.Second); short != "" {
+		if short := waitForPublishedAlbum(kind, oldShort, 60*time.Second); short != "" {
 			if aerr := u.addToAlbum(short, fileURL); aerr != nil {
 				return short, fmt.Errorf("mewpocket album: adopted %s but adding %s failed: %w", short, name, aerr)
 			}
@@ -1086,13 +1101,22 @@ func (u *MewPocketUploader) createAlbumForKind(kind, oldShort, fileURL string) (
 		}
 		acquired, cerr = server.ClaimMewPocketAlbum(kind)
 		if cerr != nil {
-			log.Printf("mewpocket: album claim retry failed (continuing): %v", cerr)
+			return "", fmt.Errorf("mewpocket createalbum: claim retry failed (skipping to avoid duplicate %s album): %w", kind, cerr)
 		}
 		if !acquired {
 			return "", fmt.Errorf("mewpocket createalbum: another node is still creating the %s album", kind)
 		}
 	}
 	defer server.ReleaseMewPocketAlbumClaim(kind)
+
+	// Double-check after acquiring the claim: the previous owner may have
+	// published the new album just before releasing.
+	if short := strings.TrimSpace(server.LoadMewPocketAlbum(kind)); short != "" && short != oldShort {
+		if aerr := u.addToAlbum(short, fileURL); aerr != nil {
+			return short, fmt.Errorf("mewpocket album: adopted %s after claim but adding %s failed: %w", short, name, aerr)
+		}
+		return short, nil
+	}
 
 	var title, desc string
 	switch kind {
@@ -1106,7 +1130,7 @@ func (u *MewPocketUploader) createAlbumForKind(kind, oldShort, fileURL string) (
 		title = "Chuglii Thumbnails"
 		desc = "Thumbnails for the chuglii fleet"
 	}
-	if oldShort != "" {
+	if dated && oldShort != "" {
 		if oldTitle := u.albumTitle(oldShort); oldTitle != "" {
 			title = oldTitle
 		}

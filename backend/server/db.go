@@ -2401,12 +2401,13 @@ func mewPocketAlbumClaimKey(kind string) string {
 
 // ClaimMewPocketAlbum coordinates album creation/rotation across fleet nodes.
 // It returns true when this node won the claim and should mint the album;
-// false means another node is already doing it, so the caller waits for the
-// published short and adds its file there instead of creating a duplicate
-// album (seen live 2026-12-22: node-6a and node-6b both created a
-// "Chuglii Sprites & Previews" album 2s apart). Claims older than two minutes
-// are treated as abandoned (crashed node) and may be taken over. Any Supabase
-// failure fails open (acquired=true) so uploads never depend on coordination.
+// false means another node is already doing it (or coordination failed), so
+// the caller adopts/waits instead of creating a duplicate album (seen live
+// 2026-12-22: node-6a and node-6b both created a "Chuglii Sprites & Previews"
+// album 2s apart). Claims older than two minutes are treated as abandoned
+// (crashed node) and may be taken over. Supabase errors fail closed so a DB
+// blip never causes a storm of duplicate albums (uploads themselves succeed
+// even when best-effort album grouping is skipped).
 func ClaimMewPocketAlbum(kind string) (bool, error) {
 	client := GetDBClient()
 	if client == nil {
@@ -2417,7 +2418,7 @@ func ClaimMewPocketAlbum(kind string) (bool, error) {
 	payload := map[string]any{"token": token, "at": time.Now().Unix()}
 	ok, err := client.InsertSettingIfAbsent(key, payload)
 	if err != nil {
-		return true, err
+		return false, err
 	}
 	if ok {
 		return true, nil
@@ -2427,32 +2428,37 @@ func ClaimMewPocketAlbum(kind string) (bool, error) {
 		At    int64  `json:"at"`
 	}
 	if gerr := client.GetSetting(key, &cur); gerr != nil {
-		return true, gerr
+		return false, gerr
 	}
 	if cur.Token != "" && time.Now().Unix()-cur.At <= 120 {
 		return false, nil
 	}
-	// Stale/abandoned claim: replace it, then confirm our token stuck.
+	// Stale/abandoned (or legacy cleared) claim: replace it, then strictly
+	// confirm our token stuck before claiming ownership.
 	if serr := client.SaveSetting(key, payload); serr != nil {
 		return false, serr
 	}
 	var after struct {
 		Token string `json:"token"`
 	}
-	if gerr := client.GetSetting(key, &after); gerr == nil && after.Token != token {
-		return false, nil
+	if gerr := client.GetSetting(key, &after); gerr != nil || after.Token != token {
+		return false, gerr
 	}
 	return true, nil
 }
 
-// ReleaseMewPocketAlbumClaim clears the creation claim so a later rotation or
-// migration can claim the kind again.
+// ReleaseMewPocketAlbumClaim deletes the claim row so the next rotation can
+// acquire it atomically via InsertSettingIfAbsent. Leaving an empty row behind
+// forced every subsequent rotation onto the non-atomic takeover path.
 func ReleaseMewPocketAlbumClaim(kind string) {
 	client := GetDBClient()
 	if client == nil {
 		return
 	}
-	_ = client.SaveSetting(mewPocketAlbumClaimKey(kind), map[string]any{"token": "", "at": 0})
+	key := mewPocketAlbumClaimKey(kind)
+	if err := client.DeleteSetting(key); err != nil {
+		_ = client.SaveSetting(key, map[string]any{"token": "", "at": 0})
+	}
 }
 
 // LoadMewPocketAlbum returns the published album short id for kind, or "".
