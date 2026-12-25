@@ -21,13 +21,13 @@
   "uxj838238:20050496": {
     "max_pages": 1976,
     "stall_count": 0,
-    "current_page": 1038,
+    "current_page": 1037,
     "remaining_pages": 1006
   },
   "uxj838238:20090496": {
     "max_pages": 2444,
     "stall_count": 0,
-    "current_page": 303,
+    "current_page": 302,
     "remaining_pages": 2176
   },
   "uxj838238:20100496": {
@@ -238,5 +238,5 @@
     "max_pages": 50,
     "current_page": 1
   },
-  "timestamp": "2026-12-25 10:20:59"
+  "timestamp": "2026-12-25 19:49:26"
 }

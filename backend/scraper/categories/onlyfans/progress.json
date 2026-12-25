@@ -17,8 +17,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:13:11.474935+00:00",
-      "finished_at": "2026-12-25T10:13:11.991657+00:00"
+      "started_at": "2026-12-25T20:23:46.456820+00:00",
+      "finished_at": "2026-12-25T20:23:47.215121+00:00"
     },
     "sheeshfans": {
       "site": "sheeshfans",
@@ -36,8 +36,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:13:09.738946+00:00",
-      "finished_at": "2026-12-25T10:13:09.824871+00:00"
+      "started_at": "2026-12-25T20:23:43.821851+00:00",
+      "finished_at": "2026-12-25T20:23:44.170446+00:00"
     },
     "borntobefuck": {
       "site": "borntobefuck",
@@ -55,8 +55,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:13:13.208115+00:00",
-      "finished_at": "2026-12-25T10:13:13.688131+00:00"
+      "started_at": "2026-12-25T20:23:48.947326+00:00",
+      "finished_at": "2026-12-25T20:23:49.817691+00:00"
     },
     "influencersgonewild": {
       "site": "influencersgonewild",
@@ -74,8 +74,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:13:06.976853+00:00",
-      "finished_at": "2026-12-25T10:13:08.823843+00:00"
+      "started_at": "2026-12-25T20:23:39.998691+00:00",
+      "finished_at": "2026-12-25T20:23:41.892225+00:00"
     }
   },
   "started_at": "2026-11-23T18:25:28.119231+00:00",
@@ -88,8 +88,8 @@
   ],
   "pages_per_site": 1,
   "dry_run": true,
-  "updated_at": "2026-12-25T10:13:13.834461+00:00",
-  "finished_at": "2026-12-25T10:13:13Z",
+  "updated_at": "2026-12-25T20:23:50.306457+00:00",
+  "finished_at": "2026-12-25T20:23:50Z",
   "totals": {
     "upserted": 0
   },

@@ -5,6 +5,25 @@
       "category": "madouer:1",
       "mode": "resume",
       "status": "completed",
+      "start_page": 344,
+      "end_page": 344,
+      "current_page": 343,
+      "pages_crawled": 1,
+      "items_found": 36,
+      "items_new": 0,
+      "skipped_known": 36,
+      "skipped_dead": 0,
+      "skipped_unresolved": 0,
+      "upserted": 0,
+      "errors": 0,
+      "last_error": null,
+      "started_at": "2026-12-25T19:52:08.499722+00:00",
+      "finished_at": "2026-12-25T19:52:13.404746+00:00"
+    },
+    "madouer:3": {
+      "category": "madouer:3",
+      "mode": "resume",
+      "status": "completed",
       "start_page": 343,
       "end_page": 343,
       "current_page": 342,
@@ -17,27 +36,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:42:40.634395+00:00",
-      "finished_at": "2026-12-25T09:42:42.279796+00:00"
-    },
-    "madouer:3": {
-      "category": "madouer:3",
-      "mode": "resume",
-      "status": "completed",
-      "start_page": 342,
-      "end_page": 342,
-      "current_page": 341,
-      "pages_crawled": 1,
-      "items_found": 36,
-      "items_new": 0,
-      "skipped_known": 36,
-      "skipped_dead": 0,
-      "skipped_unresolved": 0,
-      "upserted": 0,
-      "errors": 0,
-      "last_error": null,
-      "started_at": "2026-12-25T09:42:46.149056+00:00",
-      "finished_at": "2026-12-25T09:42:48.072354+00:00"
+      "started_at": "2026-12-25T19:52:17.965485+00:00",
+      "finished_at": "2026-12-25T19:52:22.934048+00:00"
     },
     "madouer:4": {
       "category": "madouer:4",
@@ -48,23 +48,23 @@
       "current_page": 1,
       "pages_crawled": 1,
       "items_found": 36,
-      "items_new": 0,
-      "skipped_known": 34,
+      "items_new": 24,
+      "skipped_known": 12,
       "skipped_dead": 0,
-      "skipped_unresolved": 2,
-      "upserted": 0,
+      "skipped_unresolved": 0,
+      "upserted": 24,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:42:48.288375+00:00",
-      "finished_at": "2026-12-25T09:42:52.435429+00:00"
+      "started_at": "2026-12-25T19:52:23.510937+00:00",
+      "finished_at": "2026-12-25T19:52:57.307196+00:00"
     },
     "madouer:5": {
       "category": "madouer:5",
       "mode": "resume",
       "status": "completed",
-      "start_page": 340,
-      "end_page": 340,
-      "current_page": 339,
+      "start_page": 341,
+      "end_page": 341,
+      "current_page": 340,
       "pages_crawled": 1,
       "items_found": 36,
       "items_new": 0,
@@ -74,8 +74,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:42:54.390889+00:00",
-      "finished_at": "2026-12-25T09:42:57.025793+00:00"
+      "started_at": "2026-12-25T19:53:55.257801+00:00",
+      "finished_at": "2026-12-25T19:53:59.605266+00:00"
     },
     "madouer:6": {
       "category": "madouer:6",
@@ -93,8 +93,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:42:57.235116+00:00",
-      "finished_at": "2026-12-25T09:42:59.235402+00:00"
+      "started_at": "2026-12-25T19:54:00.211853+00:00",
+      "finished_at": "2026-12-25T19:54:02.065573+00:00"
     },
     "madouer:7": {
       "category": "madouer:7",
@@ -112,8 +112,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:42:59.416592+00:00",
-      "finished_at": "2026-12-25T09:43:00.211558+00:00"
+      "started_at": "2026-12-25T19:54:02.707796+00:00",
+      "finished_at": "2026-12-25T19:54:05.632647+00:00"
     },
     "madouer:8": {
       "category": "madouer:8",
@@ -131,8 +131,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:00.432472+00:00",
-      "finished_at": "2026-12-25T09:43:01.350649+00:00"
+      "started_at": "2026-12-25T19:54:06.151230+00:00",
+      "finished_at": "2026-12-25T19:54:09.656698+00:00"
     },
     "madouer:9": {
       "category": "madouer:9",
@@ -150,8 +150,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:01.540928+00:00",
-      "finished_at": "2026-12-25T09:43:03.353247+00:00"
+      "started_at": "2026-12-25T19:54:10.527752+00:00",
+      "finished_at": "2026-12-25T19:54:13.432355+00:00"
     },
     "madouer:10": {
       "category": "madouer:10",
@@ -169,8 +169,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:03.584777+00:00",
-      "finished_at": "2026-12-25T09:43:05.136390+00:00"
+      "started_at": "2026-12-25T19:54:13.992799+00:00",
+      "finished_at": "2026-12-25T19:54:16.028771+00:00"
     },
     "madouer:11": {
       "category": "madouer:11",
@@ -188,8 +188,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:05.341667+00:00",
-      "finished_at": "2026-12-25T09:43:06.944009+00:00"
+      "started_at": "2026-12-25T19:54:16.569992+00:00",
+      "finished_at": "2026-12-25T19:54:17.567085+00:00"
     },
     "madouer:12": {
       "category": "madouer:12",
@@ -207,8 +207,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:07.123810+00:00",
-      "finished_at": "2026-12-25T09:43:07.935012+00:00"
+      "started_at": "2026-12-25T19:54:18.214886+00:00",
+      "finished_at": "2026-12-25T19:54:20.567026+00:00"
     },
     "madouer:13": {
       "category": "madouer:13",
@@ -226,8 +226,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:08.131895+00:00",
-      "finished_at": "2026-12-25T09:43:09.496507+00:00"
+      "started_at": "2026-12-25T19:54:21.183995+00:00",
+      "finished_at": "2026-12-25T19:54:22.212837+00:00"
     },
     "madouer:14": {
       "category": "madouer:14",
@@ -245,8 +245,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:09.686254+00:00",
-      "finished_at": "2026-12-25T09:43:11.624657+00:00"
+      "started_at": "2026-12-25T19:54:22.776344+00:00",
+      "finished_at": "2026-12-25T19:54:25.169388+00:00"
     },
     "madouer:15": {
       "category": "madouer:15",
@@ -264,8 +264,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:11.801231+00:00",
-      "finished_at": "2026-12-25T09:43:13.687986+00:00"
+      "started_at": "2026-12-25T19:54:25.873692+00:00",
+      "finished_at": "2026-12-25T19:54:28.686379+00:00"
     },
     "madouer:16": {
       "category": "madouer:16",
@@ -283,8 +283,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:14.799725+00:00",
-      "finished_at": "2026-12-25T09:43:15.735096+00:00"
+      "started_at": "2026-12-25T19:54:29.122323+00:00",
+      "finished_at": "2026-12-25T19:54:31.450579+00:00"
     },
     "madouer:17": {
       "category": "madouer:17",
@@ -302,8 +302,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:15.930719+00:00",
-      "finished_at": "2026-12-25T09:43:17.494756+00:00"
+      "started_at": "2026-12-25T19:54:31.944975+00:00",
+      "finished_at": "2026-12-25T19:54:34.393700+00:00"
     },
     "madouer:18": {
       "category": "madouer:18",
@@ -321,16 +321,16 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:17.677601+00:00",
-      "finished_at": "2026-12-25T09:43:19.430882+00:00"
+      "started_at": "2026-12-25T19:54:34.821356+00:00",
+      "finished_at": "2026-12-25T19:54:36.567021+00:00"
     },
     "madouer:22": {
       "category": "madouer:22",
       "mode": "resume",
       "status": "completed",
-      "start_page": 314,
-      "end_page": 314,
-      "current_page": 313,
+      "start_page": 315,
+      "end_page": 315,
+      "current_page": 314,
       "pages_crawled": 1,
       "items_found": 36,
       "items_new": 0,
@@ -340,8 +340,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:20.974557+00:00",
-      "finished_at": "2026-12-25T09:43:22.629390+00:00"
+      "started_at": "2026-12-25T19:54:40.699648+00:00",
+      "finished_at": "2026-12-25T19:54:45.194669+00:00"
     },
     "madouer:31": {
       "category": "madouer:31",
@@ -359,8 +359,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:22.813840+00:00",
-      "finished_at": "2026-12-25T09:43:50.790248+00:00"
+      "started_at": "2026-12-25T19:54:45.818436+00:00",
+      "finished_at": "2026-12-25T19:55:19.430675+00:00"
     },
     "madouer:32": {
       "category": "madouer:32",
@@ -378,8 +378,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:43:50.995784+00:00",
-      "finished_at": "2026-12-25T09:44:12.828478+00:00"
+      "started_at": "2026-12-25T19:55:19.869243+00:00",
+      "finished_at": "2026-12-25T19:55:43.698079+00:00"
     },
     "dasj91:aifl": {
       "category": "dasj91:aifl",
@@ -397,8 +397,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:13.031488+00:00",
-      "finished_at": "2026-12-25T09:44:14.591756+00:00"
+      "started_at": "2026-12-25T19:55:44.339091+00:00",
+      "finished_at": "2026-12-25T19:55:46.223323+00:00"
     },
     "dasj91:jxth": {
       "category": "dasj91:jxth",
@@ -416,8 +416,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:18.608050+00:00",
-      "finished_at": "2026-12-25T09:44:19.916290+00:00"
+      "started_at": "2026-12-25T19:55:49.181712+00:00",
+      "finished_at": "2026-12-25T19:55:51.019949+00:00"
     },
     "dasj91:ldcz": {
       "category": "dasj91:ldcz",
@@ -435,8 +435,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:20.130583+00:00",
-      "finished_at": "2026-12-25T09:44:21.682089+00:00"
+      "started_at": "2026-12-25T19:55:51.539050+00:00",
+      "finished_at": "2026-12-25T19:55:53.315187+00:00"
     },
     "dasj91:qwys": {
       "category": "dasj91:qwys",
@@ -454,8 +454,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:21.896475+00:00",
-      "finished_at": "2026-12-25T09:44:23.493662+00:00"
+      "started_at": "2026-12-25T19:55:53.870116+00:00",
+      "finished_at": "2026-12-25T19:55:55.328162+00:00"
     },
     "dasj91:rmbg": {
       "category": "dasj91:rmbg",
@@ -473,8 +473,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:16.592323+00:00",
-      "finished_at": "2026-12-25T09:44:18.402892+00:00"
+      "started_at": "2026-12-25T19:55:46.811762+00:00",
+      "finished_at": "2026-12-25T19:55:48.424783+00:00"
     },
     "madouhd:cate3": {
       "category": "madouhd:cate3",
@@ -492,8 +492,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:23.697354+00:00",
-      "finished_at": "2026-12-25T09:44:30.261521+00:00"
+      "started_at": "2026-12-25T19:55:56.016423+00:00",
+      "finished_at": "2026-12-25T19:56:04.903070+00:00"
     },
     "madouhd:cate4": {
       "category": "madouhd:cate4",
@@ -511,8 +511,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:30.478014+00:00",
-      "finished_at": "2026-12-25T09:44:33.133405+00:00"
+      "started_at": "2026-12-25T19:56:05.438667+00:00",
+      "finished_at": "2026-12-25T19:56:21.439923+00:00"
     },
     "madouhd:cate5": {
       "category": "madouhd:cate5",
@@ -530,8 +530,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:33.374547+00:00",
-      "finished_at": "2026-12-25T09:44:37.145632+00:00"
+      "started_at": "2026-12-25T19:56:22.199269+00:00",
+      "finished_at": "2026-12-25T19:56:31.774078+00:00"
     },
     "madouhd:cate6": {
       "category": "madouhd:cate6",
@@ -549,8 +549,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:37.363367+00:00",
-      "finished_at": "2026-12-25T09:44:39.995524+00:00"
+      "started_at": "2026-12-25T19:56:32.193405+00:00",
+      "finished_at": "2026-12-25T19:57:15.306504+00:00"
     },
     "madouhd:cate8": {
       "category": "madouhd:cate8",
@@ -568,27 +568,27 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:40.206307+00:00",
-      "finished_at": "2026-12-25T09:44:43.234665+00:00"
+      "started_at": "2026-12-25T19:57:15.816840+00:00",
+      "finished_at": "2026-12-25T19:57:20.335363+00:00"
     },
     "madouhd:cate9": {
       "category": "madouhd:cate9",
       "mode": "new_only",
-      "status": "completed",
+      "status": "incomplete",
       "start_page": 1,
       "end_page": 1,
       "current_page": 0,
-      "pages_crawled": 1,
-      "items_found": 20,
+      "pages_crawled": 0,
+      "items_found": 0,
       "items_new": 0,
-      "skipped_known": 20,
+      "skipped_known": 0,
       "skipped_dead": 0,
       "skipped_unresolved": 0,
       "upserted": 0,
-      "errors": 0,
+      "errors": 1,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:14.941662+00:00",
-      "finished_at": "2026-12-25T09:46:19.335710+00:00"
+      "started_at": "2026-12-25T20:04:09.066231+00:00",
+      "finished_at": "2026-12-25T20:05:30.501004+00:00"
     },
     "madouhd:cate11": {
       "category": "madouhd:cate11",
@@ -606,8 +606,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:43.397526+00:00",
-      "finished_at": "2026-12-25T09:44:46.455475+00:00"
+      "started_at": "2026-12-25T19:57:21.074597+00:00",
+      "finished_at": "2026-12-25T19:58:27.438135+00:00"
     },
     "madouhd:cate12": {
       "category": "madouhd:cate12",
@@ -625,8 +625,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:47.557837+00:00",
-      "finished_at": "2026-12-25T09:44:50.253094+00:00"
+      "started_at": "2026-12-25T19:58:28.239118+00:00",
+      "finished_at": "2026-12-25T19:59:20.373037+00:00"
     },
     "madouhd:cate13": {
       "category": "madouhd:cate13",
@@ -644,8 +644,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:50.486660+00:00",
-      "finished_at": "2026-12-25T09:44:53.075423+00:00"
+      "started_at": "2026-12-25T19:59:21.322327+00:00",
+      "finished_at": "2026-12-25T19:59:45.457530+00:00"
     },
     "madouhd:cate14": {
       "category": "madouhd:cate14",
@@ -663,8 +663,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:53.266119+00:00",
-      "finished_at": "2026-12-25T09:44:57.937923+00:00"
+      "started_at": "2026-12-25T19:59:46.027094+00:00",
+      "finished_at": "2026-12-25T19:59:52.754081+00:00"
     },
     "madouhd:cate15": {
       "category": "madouhd:cate15",
@@ -682,8 +682,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:44:58.110120+00:00",
-      "finished_at": "2026-12-25T09:45:01.284106+00:00"
+      "started_at": "2026-12-25T19:59:53.163083+00:00",
+      "finished_at": "2026-12-25T20:00:18.024136+00:00"
     },
     "madouhd:cate17": {
       "category": "madouhd:cate17",
@@ -701,8 +701,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:01.497716+00:00",
-      "finished_at": "2026-12-25T09:45:04.564151+00:00"
+      "started_at": "2026-12-25T20:00:18.576112+00:00",
+      "finished_at": "2026-12-25T20:00:22.135525+00:00"
     },
     "madouhd:cate18": {
       "category": "madouhd:cate18",
@@ -720,8 +720,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:04.760882+00:00",
-      "finished_at": "2026-12-25T09:45:07.844783+00:00"
+      "started_at": "2026-12-25T20:00:22.866614+00:00",
+      "finished_at": "2026-12-25T20:00:49.074284+00:00"
     },
     "madouhd:cate19": {
       "category": "madouhd:cate19",
@@ -739,8 +739,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:08.099885+00:00",
-      "finished_at": "2026-12-25T09:45:11.161703+00:00"
+      "started_at": "2026-12-25T20:00:49.709735+00:00",
+      "finished_at": "2026-12-25T20:01:05.441473+00:00"
     },
     "madouhd:cate20": {
       "category": "madouhd:cate20",
@@ -758,8 +758,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:11.391382+00:00",
-      "finished_at": "2026-12-25T09:45:15.423972+00:00"
+      "started_at": "2026-12-25T20:01:06.282871+00:00",
+      "finished_at": "2026-12-25T20:01:16.726177+00:00"
     },
     "madouhd:cate21": {
       "category": "madouhd:cate21",
@@ -777,8 +777,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:15.635369+00:00",
-      "finished_at": "2026-12-25T09:45:20.172535+00:00"
+      "started_at": "2026-12-25T20:01:17.183160+00:00",
+      "finished_at": "2026-12-25T20:01:25.183475+00:00"
     },
     "madouhd:cate22": {
       "category": "madouhd:cate22",
@@ -796,8 +796,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:20.359380+00:00",
-      "finished_at": "2026-12-25T09:45:23.254355+00:00"
+      "started_at": "2026-12-25T20:01:26.184884+00:00",
+      "finished_at": "2026-12-25T20:01:33.461895+00:00"
     },
     "madouhd:cate23": {
       "category": "madouhd:cate23",
@@ -815,8 +815,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:23.454685+00:00",
-      "finished_at": "2026-12-25T09:45:31.955606+00:00"
+      "started_at": "2026-12-25T20:01:34.025582+00:00",
+      "finished_at": "2026-12-25T20:01:47.146077+00:00"
     },
     "madouhd:cate24": {
       "category": "madouhd:cate24",
@@ -834,8 +834,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:32.122426+00:00",
-      "finished_at": "2026-12-25T09:45:38.894718+00:00"
+      "started_at": "2026-12-25T20:01:47.749155+00:00",
+      "finished_at": "2026-12-25T20:01:55.331577+00:00"
     },
     "madouhd:cate26": {
       "category": "madouhd:cate26",
@@ -853,8 +853,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:39.102193+00:00",
-      "finished_at": "2026-12-25T09:45:41.911854+00:00"
+      "started_at": "2026-12-25T20:01:56.139344+00:00",
+      "finished_at": "2026-12-25T20:02:33.042079+00:00"
     },
     "madouhd:cate27": {
       "category": "madouhd:cate27",
@@ -872,8 +872,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:21.435801+00:00",
-      "finished_at": "2026-12-25T09:46:24.351998+00:00"
+      "started_at": "2026-12-25T20:05:31.242331+00:00",
+      "finished_at": "2026-12-25T20:05:38.437264+00:00"
     },
     "madouhd:cate28": {
       "category": "madouhd:cate28",
@@ -891,8 +891,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:45:42.121134+00:00",
-      "finished_at": "2026-12-25T09:46:05.176640+00:00"
+      "started_at": "2026-12-25T20:02:33.726757+00:00",
+      "finished_at": "2026-12-25T20:02:39.164184+00:00"
     },
     "madouhd:cate29": {
       "category": "madouhd:cate29",
@@ -910,8 +910,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:05.374530+00:00",
-      "finished_at": "2026-12-25T09:46:08.456008+00:00"
+      "started_at": "2026-12-25T20:02:39.807483+00:00",
+      "finished_at": "2026-12-25T20:03:08.874075+00:00"
     },
     "madouhd:cate30": {
       "category": "madouhd:cate30",
@@ -929,8 +929,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:08.679153+00:00",
-      "finished_at": "2026-12-25T09:46:11.673602+00:00"
+      "started_at": "2026-12-25T20:03:09.303575+00:00",
+      "finished_at": "2026-12-25T20:04:02.595718+00:00"
     },
     "madouhd:cate31": {
       "category": "madouhd:cate31",
@@ -948,8 +948,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:11.915778+00:00",
-      "finished_at": "2026-12-25T09:46:14.755110+00:00"
+      "started_at": "2026-12-25T20:04:03.200131+00:00",
+      "finished_at": "2026-12-25T20:04:08.539945+00:00"
     },
     "madouhd:cate35": {
       "category": "madouhd:cate35",
@@ -967,8 +967,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:05:51.407142+00:00",
-      "finished_at": "2026-12-25T10:05:59.329406+00:00"
+      "started_at": "2026-12-25T20:16:27.016233+00:00",
+      "finished_at": "2026-12-25T20:16:32.829849+00:00"
     },
     "madouhd:cate36": {
       "category": "madouhd:cate36",
@@ -986,8 +986,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:42.179566+00:00",
-      "finished_at": "2026-12-25T09:46:45.162255+00:00"
+      "started_at": "2026-12-25T20:07:35.522648+00:00",
+      "finished_at": "2026-12-25T20:07:41.198241+00:00"
     },
     "madouhd:cate37": {
       "category": "madouhd:cate37",
@@ -1005,8 +1005,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:45.394104+00:00",
-      "finished_at": "2026-12-25T09:46:48.354175+00:00"
+      "started_at": "2026-12-25T20:07:41.843703+00:00",
+      "finished_at": "2026-12-25T20:07:57.251648+00:00"
     },
     "madouhd:cate38": {
       "category": "madouhd:cate38",
@@ -1024,8 +1024,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:48.548624+00:00",
-      "finished_at": "2026-12-25T09:46:51.431914+00:00"
+      "started_at": "2026-12-25T20:07:57.754614+00:00",
+      "finished_at": "2026-12-25T20:08:23.827121+00:00"
     },
     "madouhd:cate39": {
       "category": "madouhd:cate39",
@@ -1043,8 +1043,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:51.661354+00:00",
-      "finished_at": "2026-12-25T09:46:54.630313+00:00"
+      "started_at": "2026-12-25T20:08:24.468113+00:00",
+      "finished_at": "2026-12-25T20:08:48.830084+00:00"
     },
     "madouhd:cate40": {
       "category": "madouhd:cate40",
@@ -1062,8 +1062,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:55.526063+00:00",
-      "finished_at": "2026-12-25T09:46:58.517745+00:00"
+      "started_at": "2026-12-25T20:08:49.428866+00:00",
+      "finished_at": "2026-12-25T20:09:16.506969+00:00"
     },
     "madouhd:cate41": {
       "category": "madouhd:cate41",
@@ -1081,8 +1081,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:58.722036+00:00",
-      "finished_at": "2026-12-25T09:47:01.767755+00:00"
+      "started_at": "2026-12-25T20:09:17.072366+00:00",
+      "finished_at": "2026-12-25T20:09:22.923559+00:00"
     },
     "madouhd:cate42": {
       "category": "madouhd:cate42",
@@ -1100,8 +1100,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:01.951809+00:00",
-      "finished_at": "2026-12-25T09:47:04.834948+00:00"
+      "started_at": "2026-12-25T20:09:23.675575+00:00",
+      "finished_at": "2026-12-25T20:09:46.234292+00:00"
     },
     "madouhd:cate43": {
       "category": "madouhd:cate43",
@@ -1119,8 +1119,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:05.045083+00:00",
-      "finished_at": "2026-12-25T09:47:08.923269+00:00"
+      "started_at": "2026-12-25T20:09:46.746709+00:00",
+      "finished_at": "2026-12-25T20:09:48.893284+00:00"
     },
     "madouhd:cate44": {
       "category": "madouhd:cate44",
@@ -1138,8 +1138,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:09.114280+00:00",
-      "finished_at": "2026-12-25T09:47:12.264185+00:00"
+      "started_at": "2026-12-25T20:09:49.436773+00:00",
+      "finished_at": "2026-12-25T20:09:51.542993+00:00"
     },
     "madouhd:cate45": {
       "category": "madouhd:cate45",
@@ -1157,8 +1157,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:12.462473+00:00",
-      "finished_at": "2026-12-25T09:47:15.475055+00:00"
+      "started_at": "2026-12-25T20:09:52.113471+00:00",
+      "finished_at": "2026-12-25T20:09:54.652256+00:00"
     },
     "madouhd:cate46": {
       "category": "madouhd:cate46",
@@ -1176,8 +1176,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:15.705301+00:00",
-      "finished_at": "2026-12-25T09:47:18.691937+00:00"
+      "started_at": "2026-12-25T20:09:55.660093+00:00",
+      "finished_at": "2026-12-25T20:09:58.522935+00:00"
     },
     "madouhd:cate47": {
       "category": "madouhd:cate47",
@@ -1195,8 +1195,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:18.924391+00:00",
-      "finished_at": "2026-12-25T09:47:21.965613+00:00"
+      "started_at": "2026-12-25T20:09:59.202584+00:00",
+      "finished_at": "2026-12-25T20:10:04.054929+00:00"
     },
     "madouhd:cate48": {
       "category": "madouhd:cate48",
@@ -1214,8 +1214,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:22.408517+00:00",
-      "finished_at": "2026-12-25T09:47:25.453022+00:00"
+      "started_at": "2026-12-25T20:10:04.680571+00:00",
+      "finished_at": "2026-12-25T20:10:10.644953+00:00"
     },
     "madouhd:cate49": {
       "category": "madouhd:cate49",
@@ -1233,8 +1233,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:25.640730+00:00",
-      "finished_at": "2026-12-25T09:47:28.580508+00:00"
+      "started_at": "2026-12-25T20:10:11.139206+00:00",
+      "finished_at": "2026-12-25T20:10:15.114333+00:00"
     },
     "madouhd:cate50": {
       "category": "madouhd:cate50",
@@ -1252,8 +1252,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:28.782122+00:00",
-      "finished_at": "2026-12-25T09:47:34.609224+00:00"
+      "started_at": "2026-12-25T20:10:15.648922+00:00",
+      "finished_at": "2026-12-25T20:10:18.409742+00:00"
     },
     "madouhd:cate51": {
       "category": "madouhd:cate51",
@@ -1271,8 +1271,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:34.795525+00:00",
-      "finished_at": "2026-12-25T09:47:44.588801+00:00"
+      "started_at": "2026-12-25T20:10:19.045589+00:00",
+      "finished_at": "2026-12-25T20:10:23.200455+00:00"
     },
     "madouhd:cate52": {
       "category": "madouhd:cate52",
@@ -1290,8 +1290,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:44.819277+00:00",
-      "finished_at": "2026-12-25T09:47:47.697941+00:00"
+      "started_at": "2026-12-25T20:10:23.844756+00:00",
+      "finished_at": "2026-12-25T20:10:26.862686+00:00"
     },
     "madouhd:cate53": {
       "category": "madouhd:cate53",
@@ -1309,8 +1309,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:47.963266+00:00",
-      "finished_at": "2026-12-25T09:47:51.236019+00:00"
+      "started_at": "2026-12-25T20:10:27.639111+00:00",
+      "finished_at": "2026-12-25T20:10:32.735786+00:00"
     },
     "madouhd:cate55": {
       "category": "madouhd:cate55",
@@ -1328,8 +1328,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:51.424503+00:00",
-      "finished_at": "2026-12-25T09:47:54.408994+00:00"
+      "started_at": "2026-12-25T20:10:33.175884+00:00",
+      "finished_at": "2026-12-25T20:10:36.130369+00:00"
     },
     "madouhd:cate56": {
       "category": "madouhd:cate56",
@@ -1347,8 +1347,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:54.607248+00:00",
-      "finished_at": "2026-12-25T09:47:57.501452+00:00"
+      "started_at": "2026-12-25T20:10:37.062039+00:00",
+      "finished_at": "2026-12-25T20:10:39.588121+00:00"
     },
     "madouhd:cate57": {
       "category": "madouhd:cate57",
@@ -1366,8 +1366,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:59.097922+00:00",
-      "finished_at": "2026-12-25T09:47:59.699663+00:00"
+      "started_at": "2026-12-25T20:10:40.023719+00:00",
+      "finished_at": "2026-12-25T20:10:42.832662+00:00"
     },
     "madouhd:cate58": {
       "category": "madouhd:cate58",
@@ -1385,8 +1385,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:47:59.895390+00:00",
-      "finished_at": "2026-12-25T09:48:02.777734+00:00"
+      "started_at": "2026-12-25T20:10:43.279199+00:00",
+      "finished_at": "2026-12-25T20:10:45.878408+00:00"
     },
     "madouhd:cate59": {
       "category": "madouhd:cate59",
@@ -1404,8 +1404,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:02.989314+00:00",
-      "finished_at": "2026-12-25T09:48:05.969324+00:00"
+      "started_at": "2026-12-25T20:10:46.370920+00:00",
+      "finished_at": "2026-12-25T20:10:49.472364+00:00"
     },
     "madouhd:cate60": {
       "category": "madouhd:cate60",
@@ -1423,8 +1423,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:06.146924+00:00",
-      "finished_at": "2026-12-25T09:48:09.033494+00:00"
+      "started_at": "2026-12-25T20:10:49.920943+00:00",
+      "finished_at": "2026-12-25T20:10:52.357176+00:00"
     },
     "madouhd:cate61": {
       "category": "madouhd:cate61",
@@ -1442,8 +1442,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:09.223897+00:00",
-      "finished_at": "2026-12-25T09:48:12.238499+00:00"
+      "started_at": "2026-12-25T20:10:52.924388+00:00",
+      "finished_at": "2026-12-25T20:10:55.153164+00:00"
     },
     "madouhd:cate62": {
       "category": "madouhd:cate62",
@@ -1461,8 +1461,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:12.465641+00:00",
-      "finished_at": "2026-12-25T09:48:15.472499+00:00"
+      "started_at": "2026-12-25T20:10:55.743101+00:00",
+      "finished_at": "2026-12-25T20:10:58.492693+00:00"
     },
     "madouhd:cate63": {
       "category": "madouhd:cate63",
@@ -1480,8 +1480,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:15.714116+00:00",
-      "finished_at": "2026-12-25T09:48:18.642712+00:00"
+      "started_at": "2026-12-25T20:10:59.017891+00:00",
+      "finished_at": "2026-12-25T20:11:01.914598+00:00"
     },
     "madouhd:cate64": {
       "category": "madouhd:cate64",
@@ -1499,8 +1499,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:18.865505+00:00",
-      "finished_at": "2026-12-25T09:48:21.888199+00:00"
+      "started_at": "2026-12-25T20:11:02.543403+00:00",
+      "finished_at": "2026-12-25T20:11:04.850489+00:00"
     },
     "madouhd:cate65": {
       "category": "madouhd:cate65",
@@ -1518,8 +1518,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:22.087172+00:00",
-      "finished_at": "2026-12-25T09:48:24.991838+00:00"
+      "started_at": "2026-12-25T20:11:05.479017+00:00",
+      "finished_at": "2026-12-25T20:11:07.789647+00:00"
     },
     "madouhd:cate66": {
       "category": "madouhd:cate66",
@@ -1537,8 +1537,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:25.180773+00:00",
-      "finished_at": "2026-12-25T09:48:28.252514+00:00"
+      "started_at": "2026-12-25T20:11:08.476336+00:00",
+      "finished_at": "2026-12-25T20:11:10.851289+00:00"
     },
     "madouhd:cate68": {
       "category": "madouhd:cate68",
@@ -1556,8 +1556,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:28.637010+00:00",
-      "finished_at": "2026-12-25T09:48:31.848317+00:00"
+      "started_at": "2026-12-25T20:11:11.437866+00:00",
+      "finished_at": "2026-12-25T20:11:13.717761+00:00"
     },
     "madouhd:cate69": {
       "category": "madouhd:cate69",
@@ -1575,8 +1575,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:32.031058+00:00",
-      "finished_at": "2026-12-25T09:48:36.904604+00:00"
+      "started_at": "2026-12-25T20:11:14.618324+00:00",
+      "finished_at": "2026-12-25T20:11:16.692035+00:00"
     },
     "madouhd:cate70": {
       "category": "madouhd:cate70",
@@ -1594,8 +1594,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:37.092745+00:00",
-      "finished_at": "2026-12-25T09:48:47.404559+00:00"
+      "started_at": "2026-12-25T20:11:17.419930+00:00",
+      "finished_at": "2026-12-25T20:11:19.693342+00:00"
     },
     "madouhd:cate71": {
       "category": "madouhd:cate71",
@@ -1613,8 +1613,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:24.572447+00:00",
-      "finished_at": "2026-12-25T09:46:27.777100+00:00"
+      "started_at": "2026-12-25T20:05:39.323100+00:00",
+      "finished_at": "2026-12-25T20:06:11.012109+00:00"
     },
     "madouhd:cate72": {
       "category": "madouhd:cate72",
@@ -1632,8 +1632,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:28.044073+00:00",
-      "finished_at": "2026-12-25T09:46:38.204050+00:00"
+      "started_at": "2026-12-25T20:06:11.835674+00:00",
+      "finished_at": "2026-12-25T20:06:50.017354+00:00"
     },
     "madouhd:cate73": {
       "category": "madouhd:cate73",
@@ -1651,8 +1651,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:47.621715+00:00",
-      "finished_at": "2026-12-25T09:48:50.477733+00:00"
+      "started_at": "2026-12-25T20:11:20.209512+00:00",
+      "finished_at": "2026-12-25T20:11:22.825276+00:00"
     },
     "madouhd:cate74": {
       "category": "madouhd:cate74",
@@ -1670,8 +1670,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:50.693261+00:00",
-      "finished_at": "2026-12-25T09:48:56.742452+00:00"
+      "started_at": "2026-12-25T20:11:23.397715+00:00",
+      "finished_at": "2026-12-25T20:11:27.521123+00:00"
     },
     "madouhd:cate75": {
       "category": "madouhd:cate75",
@@ -1689,8 +1689,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:48:56.931012+00:00",
-      "finished_at": "2026-12-25T09:48:59.974709+00:00"
+      "started_at": "2026-12-25T20:11:28.374292+00:00",
+      "finished_at": "2026-12-25T20:11:33.225979+00:00"
     },
     "madouhd:cate76": {
       "category": "madouhd:cate76",
@@ -1708,8 +1708,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:01.833361+00:00",
-      "finished_at": "2026-12-25T09:49:05.715501+00:00"
+      "started_at": "2026-12-25T20:11:33.916928+00:00",
+      "finished_at": "2026-12-25T20:11:38.129111+00:00"
     },
     "madouhd:cate77": {
       "category": "madouhd:cate77",
@@ -1727,8 +1727,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:05.917046+00:00",
-      "finished_at": "2026-12-25T09:49:09.137455+00:00"
+      "started_at": "2026-12-25T20:11:38.806401+00:00",
+      "finished_at": "2026-12-25T20:11:41.729792+00:00"
     },
     "madouhd:cate79": {
       "category": "madouhd:cate79",
@@ -1746,8 +1746,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:09.336091+00:00",
-      "finished_at": "2026-12-25T09:49:12.296716+00:00"
+      "started_at": "2026-12-25T20:11:42.350356+00:00",
+      "finished_at": "2026-12-25T20:11:45.160883+00:00"
     },
     "madouhd:cate80": {
       "category": "madouhd:cate80",
@@ -1765,8 +1765,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:12.497557+00:00",
-      "finished_at": "2026-12-25T09:49:15.594893+00:00"
+      "started_at": "2026-12-25T20:11:45.777292+00:00",
+      "finished_at": "2026-12-25T20:11:48.348819+00:00"
     },
     "madouhd:cate81": {
       "category": "madouhd:cate81",
@@ -1784,8 +1784,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:15.779469+00:00",
-      "finished_at": "2026-12-25T09:49:18.754917+00:00"
+      "started_at": "2026-12-25T20:11:49.031355+00:00",
+      "finished_at": "2026-12-25T20:11:51.232702+00:00"
     },
     "madouhd:cate82": {
       "category": "madouhd:cate82",
@@ -1803,8 +1803,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:19.009213+00:00",
-      "finished_at": "2026-12-25T09:49:21.961887+00:00"
+      "started_at": "2026-12-25T20:11:51.686175+00:00",
+      "finished_at": "2026-12-25T20:11:53.728991+00:00"
     },
     "madouhd:cate83": {
       "category": "madouhd:cate83",
@@ -1822,8 +1822,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:22.166844+00:00",
-      "finished_at": "2026-12-25T09:49:25.428141+00:00"
+      "started_at": "2026-12-25T20:11:54.173078+00:00",
+      "finished_at": "2026-12-25T20:11:56.278696+00:00"
     },
     "madouhd:cate84": {
       "category": "madouhd:cate84",
@@ -1841,8 +1841,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:25.630032+00:00",
-      "finished_at": "2026-12-25T09:49:28.645038+00:00"
+      "started_at": "2026-12-25T20:11:56.749694+00:00",
+      "finished_at": "2026-12-25T20:11:58.921797+00:00"
     },
     "madouhd:cate85": {
       "category": "madouhd:cate85",
@@ -1860,8 +1860,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:28.845221+00:00",
-      "finished_at": "2026-12-25T09:49:31.832324+00:00"
+      "started_at": "2026-12-25T20:11:59.348891+00:00",
+      "finished_at": "2026-12-25T20:12:01.439334+00:00"
     },
     "madouhd:cate86": {
       "category": "madouhd:cate86",
@@ -1879,8 +1879,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:32.540482+00:00",
-      "finished_at": "2026-12-25T09:49:42.817443+00:00"
+      "started_at": "2026-12-25T20:12:01.863709+00:00",
+      "finished_at": "2026-12-25T20:12:03.933127+00:00"
     },
     "madouhd:cate87": {
       "category": "madouhd:cate87",
@@ -1898,8 +1898,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:43.004311+00:00",
-      "finished_at": "2026-12-25T09:49:47.967247+00:00"
+      "started_at": "2026-12-25T20:12:04.424061+00:00",
+      "finished_at": "2026-12-25T20:12:06.684691+00:00"
     },
     "madouhd:cate88": {
       "category": "madouhd:cate88",
@@ -1917,8 +1917,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:48.144796+00:00",
-      "finished_at": "2026-12-25T09:49:51.103692+00:00"
+      "started_at": "2026-12-25T20:12:07.419468+00:00",
+      "finished_at": "2026-12-25T20:12:09.740134+00:00"
     },
     "madouhd:cate89": {
       "category": "madouhd:cate89",
@@ -1936,8 +1936,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:51.285432+00:00",
-      "finished_at": "2026-12-25T09:49:54.272174+00:00"
+      "started_at": "2026-12-25T20:12:10.215843+00:00",
+      "finished_at": "2026-12-25T20:12:12.454264+00:00"
     },
     "madouhd:cate90": {
       "category": "madouhd:cate90",
@@ -1955,8 +1955,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:54.475705+00:00",
-      "finished_at": "2026-12-25T09:49:57.548349+00:00"
+      "started_at": "2026-12-25T20:12:13.002547+00:00",
+      "finished_at": "2026-12-25T20:12:15.406922+00:00"
     },
     "madouhd:cate91": {
       "category": "madouhd:cate91",
@@ -1974,8 +1974,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:49:57.731617+00:00",
-      "finished_at": "2026-12-25T09:50:00.636279+00:00"
+      "started_at": "2026-12-25T20:12:15.918414+00:00",
+      "finished_at": "2026-12-25T20:12:18.000927+00:00"
     },
     "madouhd:cate92": {
       "category": "madouhd:cate92",
@@ -1993,8 +1993,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:00.857276+00:00",
-      "finished_at": "2026-12-25T09:50:03.732388+00:00"
+      "started_at": "2026-12-25T20:12:18.502950+00:00",
+      "finished_at": "2026-12-25T20:12:21.467304+00:00"
     },
     "madouhd:cate93": {
       "category": "madouhd:cate93",
@@ -2012,8 +2012,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:05.592066+00:00",
-      "finished_at": "2026-12-25T09:50:08.530780+00:00"
+      "started_at": "2026-12-25T20:12:22.348313+00:00",
+      "finished_at": "2026-12-25T20:12:25.368651+00:00"
     },
     "madouhd:cate94": {
       "category": "madouhd:cate94",
@@ -2031,8 +2031,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:08.726357+00:00",
-      "finished_at": "2026-12-25T09:50:11.988482+00:00"
+      "started_at": "2026-12-25T20:12:25.844542+00:00",
+      "finished_at": "2026-12-25T20:12:30.923245+00:00"
     },
     "madouhd:cate95": {
       "category": "madouhd:cate95",
@@ -2050,8 +2050,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:12.155116+00:00",
-      "finished_at": "2026-12-25T09:50:15.133014+00:00"
+      "started_at": "2026-12-25T20:12:31.372299+00:00",
+      "finished_at": "2026-12-25T20:12:39.406912+00:00"
     },
     "madouhd:cate97": {
       "category": "madouhd:cate97",
@@ -2069,8 +2069,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:15.319864+00:00",
-      "finished_at": "2026-12-25T09:50:18.540086+00:00"
+      "started_at": "2026-12-25T20:12:39.915646+00:00",
+      "finished_at": "2026-12-25T20:12:45.378005+00:00"
     },
     "madouhd:cate98": {
       "category": "madouhd:cate98",
@@ -2088,8 +2088,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:18.711177+00:00",
-      "finished_at": "2026-12-25T09:50:21.560820+00:00"
+      "started_at": "2026-12-25T20:12:45.933339+00:00",
+      "finished_at": "2026-12-25T20:12:51.146269+00:00"
     },
     "madouhd:cate99": {
       "category": "madouhd:cate99",
@@ -2107,8 +2107,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:21.743599+00:00",
-      "finished_at": "2026-12-25T09:50:24.631604+00:00"
+      "started_at": "2026-12-25T20:12:52.185929+00:00",
+      "finished_at": "2026-12-25T20:12:55.246746+00:00"
     },
     "madouhd:cate101": {
       "category": "madouhd:cate101",
@@ -2126,8 +2126,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:24.836299+00:00",
-      "finished_at": "2026-12-25T09:50:28.055200+00:00"
+      "started_at": "2026-12-25T20:12:55.795262+00:00",
+      "finished_at": "2026-12-25T20:12:58.892298+00:00"
     },
     "madouhd:cate102": {
       "category": "madouhd:cate102",
@@ -2145,8 +2145,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:28.265122+00:00",
-      "finished_at": "2026-12-25T09:50:31.281619+00:00"
+      "started_at": "2026-12-25T20:12:59.946989+00:00",
+      "finished_at": "2026-12-25T20:13:02.692894+00:00"
     },
     "madouhd:cate103": {
       "category": "madouhd:cate103",
@@ -2164,8 +2164,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:31.481262+00:00",
-      "finished_at": "2026-12-25T09:50:34.490245+00:00"
+      "started_at": "2026-12-25T20:13:03.277009+00:00",
+      "finished_at": "2026-12-25T20:13:06.776194+00:00"
     },
     "madouhd:cate104": {
       "category": "madouhd:cate104",
@@ -2183,8 +2183,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:34.670472+00:00",
-      "finished_at": "2026-12-25T09:50:38.799513+00:00"
+      "started_at": "2026-12-25T20:13:07.304429+00:00",
+      "finished_at": "2026-12-25T20:13:12.000879+00:00"
     },
     "madouhd:cate105": {
       "category": "madouhd:cate105",
@@ -2202,8 +2202,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:38.993887+00:00",
-      "finished_at": "2026-12-25T09:50:45.929360+00:00"
+      "started_at": "2026-12-25T20:13:12.677424+00:00",
+      "finished_at": "2026-12-25T20:13:14.964458+00:00"
     },
     "madouhd:cate106": {
       "category": "madouhd:cate106",
@@ -2221,8 +2221,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:46.118012+00:00",
-      "finished_at": "2026-12-25T09:50:49.202564+00:00"
+      "started_at": "2026-12-25T20:13:15.624364+00:00",
+      "finished_at": "2026-12-25T20:13:17.859173+00:00"
     },
     "madouhd:cate107": {
       "category": "madouhd:cate107",
@@ -2240,8 +2240,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:49.388270+00:00",
-      "finished_at": "2026-12-25T09:50:52.504784+00:00"
+      "started_at": "2026-12-25T20:13:18.406074+00:00",
+      "finished_at": "2026-12-25T20:13:20.629371+00:00"
     },
     "madouhd:cate108": {
       "category": "madouhd:cate108",
@@ -2259,8 +2259,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:52.710618+00:00",
-      "finished_at": "2026-12-25T09:50:55.665393+00:00"
+      "started_at": "2026-12-25T20:13:21.263673+00:00",
+      "finished_at": "2026-12-25T20:13:23.560382+00:00"
     },
     "madouhd:cate109": {
       "category": "madouhd:cate109",
@@ -2278,8 +2278,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:55.867986+00:00",
-      "finished_at": "2026-12-25T09:50:58.920714+00:00"
+      "started_at": "2026-12-25T20:13:24.234293+00:00",
+      "finished_at": "2026-12-25T20:13:26.546957+00:00"
     },
     "madouhd:cate110": {
       "category": "madouhd:cate110",
@@ -2297,8 +2297,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:50:59.148849+00:00",
-      "finished_at": "2026-12-25T09:51:02.113201+00:00"
+      "started_at": "2026-12-25T20:13:27.376894+00:00",
+      "finished_at": "2026-12-25T20:13:29.611709+00:00"
     },
     "madouhd:cate111": {
       "category": "madouhd:cate111",
@@ -2316,8 +2316,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:02.308631+00:00",
-      "finished_at": "2026-12-25T09:51:05.300339+00:00"
+      "started_at": "2026-12-25T20:13:30.217452+00:00",
+      "finished_at": "2026-12-25T20:13:32.483716+00:00"
     },
     "madouhd:cate113": {
       "category": "madouhd:cate113",
@@ -2335,8 +2335,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:05.488321+00:00",
-      "finished_at": "2026-12-25T09:51:08.381599+00:00"
+      "started_at": "2026-12-25T20:13:33.012025+00:00",
+      "finished_at": "2026-12-25T20:13:35.099732+00:00"
     },
     "madouhd:cate114": {
       "category": "madouhd:cate114",
@@ -2354,8 +2354,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:08.629774+00:00",
-      "finished_at": "2026-12-25T09:51:11.631865+00:00"
+      "started_at": "2026-12-25T20:13:35.631305+00:00",
+      "finished_at": "2026-12-25T20:13:37.703118+00:00"
     },
     "madouhd:cate115": {
       "category": "madouhd:cate115",
@@ -2373,8 +2373,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:11.822912+00:00",
-      "finished_at": "2026-12-25T09:51:14.858315+00:00"
+      "started_at": "2026-12-25T20:13:38.164863+00:00",
+      "finished_at": "2026-12-25T20:13:40.225868+00:00"
     },
     "madouhd:cate116": {
       "category": "madouhd:cate116",
@@ -2392,8 +2392,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:15.329863+00:00",
-      "finished_at": "2026-12-25T09:51:18.202358+00:00"
+      "started_at": "2026-12-25T20:13:40.667066+00:00",
+      "finished_at": "2026-12-25T20:13:42.739358+00:00"
     },
     "madouhd:cate117": {
       "category": "madouhd:cate117",
@@ -2411,8 +2411,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:18.387645+00:00",
-      "finished_at": "2026-12-25T09:51:21.329194+00:00"
+      "started_at": "2026-12-25T20:13:43.155955+00:00",
+      "finished_at": "2026-12-25T20:13:45.376714+00:00"
     },
     "madouhd:cate118": {
       "category": "madouhd:cate118",
@@ -2430,8 +2430,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:21.521695+00:00",
-      "finished_at": "2026-12-25T09:51:24.495677+00:00"
+      "started_at": "2026-12-25T20:13:46.034973+00:00",
+      "finished_at": "2026-12-25T20:13:48.110710+00:00"
     },
     "madouhd:cate119": {
       "category": "madouhd:cate119",
@@ -2449,8 +2449,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:24.700066+00:00",
-      "finished_at": "2026-12-25T09:51:27.651095+00:00"
+      "started_at": "2026-12-25T20:13:48.650918+00:00",
+      "finished_at": "2026-12-25T20:13:50.895469+00:00"
     },
     "madouhd:cate120": {
       "category": "madouhd:cate120",
@@ -2468,8 +2468,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:27.862189+00:00",
-      "finished_at": "2026-12-25T09:51:30.742385+00:00"
+      "started_at": "2026-12-25T20:13:51.547988+00:00",
+      "finished_at": "2026-12-25T20:13:54.061192+00:00"
     },
     "madouhd:cate121": {
       "category": "madouhd:cate121",
@@ -2487,8 +2487,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:30.941007+00:00",
-      "finished_at": "2026-12-25T09:51:34.581575+00:00"
+      "started_at": "2026-12-25T20:13:54.664898+00:00",
+      "finished_at": "2026-12-25T20:13:56.747895+00:00"
     },
     "madouhd:cate122": {
       "category": "madouhd:cate122",
@@ -2506,8 +2506,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:34.778211+00:00",
-      "finished_at": "2026-12-25T09:51:38.501399+00:00"
+      "started_at": "2026-12-25T20:13:57.396747+00:00",
+      "finished_at": "2026-12-25T20:13:59.636459+00:00"
     },
     "madouhd:cate123": {
       "category": "madouhd:cate123",
@@ -2525,8 +2525,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:39.120473+00:00",
-      "finished_at": "2026-12-25T09:51:43.470169+00:00"
+      "started_at": "2026-12-25T20:14:00.166185+00:00",
+      "finished_at": "2026-12-25T20:14:02.485146+00:00"
     },
     "madouhd:cate124": {
       "category": "madouhd:cate124",
@@ -2544,8 +2544,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:43.660211+00:00",
-      "finished_at": "2026-12-25T09:51:46.335904+00:00"
+      "started_at": "2026-12-25T20:14:02.927316+00:00",
+      "finished_at": "2026-12-25T20:14:05.021066+00:00"
     },
     "madouhd:cate125": {
       "category": "madouhd:cate125",
@@ -2563,8 +2563,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:46.543548+00:00",
-      "finished_at": "2026-12-25T09:51:49.388042+00:00"
+      "started_at": "2026-12-25T20:14:05.453115+00:00",
+      "finished_at": "2026-12-25T20:14:07.657779+00:00"
     },
     "madouhd:cate126": {
       "category": "madouhd:cate126",
@@ -2582,8 +2582,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:49.588771+00:00",
-      "finished_at": "2026-12-25T09:51:52.018859+00:00"
+      "started_at": "2026-12-25T20:14:08.106055+00:00",
+      "finished_at": "2026-12-25T20:14:10.302735+00:00"
     },
     "madouhd:cate127": {
       "category": "madouhd:cate127",
@@ -2601,8 +2601,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:52.221325+00:00",
-      "finished_at": "2026-12-25T09:51:54.801108+00:00"
+      "started_at": "2026-12-25T20:14:10.825087+00:00",
+      "finished_at": "2026-12-25T20:14:13.227900+00:00"
     },
     "madouhd:cate128": {
       "category": "madouhd:cate128",
@@ -2620,8 +2620,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:55.024152+00:00",
-      "finished_at": "2026-12-25T09:51:57.392161+00:00"
+      "started_at": "2026-12-25T20:14:13.678454+00:00",
+      "finished_at": "2026-12-25T20:14:15.822292+00:00"
     },
     "madouhd:cate129": {
       "category": "madouhd:cate129",
@@ -2639,8 +2639,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:51:57.619323+00:00",
-      "finished_at": "2026-12-25T09:52:01.101348+00:00"
+      "started_at": "2026-12-25T20:14:16.258199+00:00",
+      "finished_at": "2026-12-25T20:14:18.420196+00:00"
     },
     "madouhd:cate131": {
       "category": "madouhd:cate131",
@@ -2658,8 +2658,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:01.639751+00:00",
-      "finished_at": "2026-12-25T09:52:04.048543+00:00"
+      "started_at": "2026-12-25T20:14:18.968267+00:00",
+      "finished_at": "2026-12-25T20:14:21.154304+00:00"
     },
     "madouhd:cate132": {
       "category": "madouhd:cate132",
@@ -2677,8 +2677,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:04.242781+00:00",
-      "finished_at": "2026-12-25T09:52:06.697364+00:00"
+      "started_at": "2026-12-25T20:14:21.712496+00:00",
+      "finished_at": "2026-12-25T20:14:24.102402+00:00"
     },
     "madouhd:cate133": {
       "category": "madouhd:cate133",
@@ -2696,8 +2696,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:06.867184+00:00",
-      "finished_at": "2026-12-25T09:52:10.035470+00:00"
+      "started_at": "2026-12-25T20:14:24.648318+00:00",
+      "finished_at": "2026-12-25T20:14:26.833139+00:00"
     },
     "madouhd:cate134": {
       "category": "madouhd:cate134",
@@ -2715,8 +2715,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:10.239515+00:00",
-      "finished_at": "2026-12-25T09:52:12.781704+00:00"
+      "started_at": "2026-12-25T20:14:27.721289+00:00",
+      "finished_at": "2026-12-25T20:14:29.960117+00:00"
     },
     "madouhd:cate135": {
       "category": "madouhd:cate135",
@@ -2734,8 +2734,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:12.979875+00:00",
-      "finished_at": "2026-12-25T09:52:17.676223+00:00"
+      "started_at": "2026-12-25T20:14:30.523474+00:00",
+      "finished_at": "2026-12-25T20:14:32.604257+00:00"
     },
     "madouhd:cate136": {
       "category": "madouhd:cate136",
@@ -2753,8 +2753,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:17.861476+00:00",
-      "finished_at": "2026-12-25T09:52:20.286490+00:00"
+      "started_at": "2026-12-25T20:14:33.096724+00:00",
+      "finished_at": "2026-12-25T20:14:35.196510+00:00"
     },
     "madouhd:cate137": {
       "category": "madouhd:cate137",
@@ -2772,8 +2772,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:20.460558+00:00",
-      "finished_at": "2026-12-25T09:52:45.399087+00:00"
+      "started_at": "2026-12-25T20:14:35.644748+00:00",
+      "finished_at": "2026-12-25T20:14:37.674510+00:00"
     },
     "madouhd:cate138": {
       "category": "madouhd:cate138",
@@ -2791,27 +2791,27 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:45.574760+00:00",
-      "finished_at": "2026-12-25T09:52:58.806998+00:00"
+      "started_at": "2026-12-25T20:14:38.108238+00:00",
+      "finished_at": "2026-12-25T20:14:40.322593+00:00"
     },
     "madouhd:cate139": {
       "category": "madouhd:cate139",
       "mode": "new_only",
-      "status": "incomplete",
+      "status": "completed",
       "start_page": 1,
       "end_page": 1,
       "current_page": 0,
-      "pages_crawled": 0,
-      "items_found": 0,
+      "pages_crawled": 1,
+      "items_found": 20,
       "items_new": 0,
-      "skipped_known": 0,
+      "skipped_known": 20,
       "skipped_dead": 0,
       "skipped_unresolved": 0,
       "upserted": 0,
-      "errors": 1,
+      "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:52:59.013937+00:00",
-      "finished_at": "2026-12-25T09:54:19.632195+00:00"
+      "started_at": "2026-12-25T20:14:40.768667+00:00",
+      "finished_at": "2026-12-25T20:14:42.937191+00:00"
     },
     "madouhd:cate141": {
       "category": "madouhd:cate141",
@@ -2829,8 +2829,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:54:44.441976+00:00",
-      "finished_at": "2026-12-25T09:55:26.759049+00:00"
+      "started_at": "2026-12-25T20:14:46.035467+00:00",
+      "finished_at": "2026-12-25T20:14:48.805172+00:00"
     },
     "madouhd:cate142": {
       "category": "madouhd:cate142",
@@ -2848,8 +2848,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:55:57.010091+00:00",
-      "finished_at": "2026-12-25T09:56:43.261814+00:00"
+      "started_at": "2026-12-25T20:14:52.303143+00:00",
+      "finished_at": "2026-12-25T20:14:54.912953+00:00"
     },
     "madouhd:cate143": {
       "category": "madouhd:cate143",
@@ -2867,8 +2867,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:56:43.505063+00:00",
-      "finished_at": "2026-12-25T09:57:06.973767+00:00"
+      "started_at": "2026-12-25T20:14:55.638452+00:00",
+      "finished_at": "2026-12-25T20:14:57.806853+00:00"
     },
     "madouhd:cate144": {
       "category": "madouhd:cate144",
@@ -2886,8 +2886,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:57:07.174844+00:00",
-      "finished_at": "2026-12-25T09:57:33.564132+00:00"
+      "started_at": "2026-12-25T20:14:58.371159+00:00",
+      "finished_at": "2026-12-25T20:15:00.708715+00:00"
     },
     "madouhd:cate145": {
       "category": "madouhd:cate145",
@@ -2905,8 +2905,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:57:33.800141+00:00",
-      "finished_at": "2026-12-25T09:58:29.215065+00:00"
+      "started_at": "2026-12-25T20:15:01.404720+00:00",
+      "finished_at": "2026-12-25T20:15:03.637578+00:00"
     },
     "madouhd:cate146": {
       "category": "madouhd:cate146",
@@ -2924,8 +2924,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:58:29.423888+00:00",
-      "finished_at": "2026-12-25T09:58:52.319109+00:00"
+      "started_at": "2026-12-25T20:15:04.282532+00:00",
+      "finished_at": "2026-12-25T20:15:06.852491+00:00"
     },
     "madouhd:cate147": {
       "category": "madouhd:cate147",
@@ -2943,8 +2943,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:58:52.522408+00:00",
-      "finished_at": "2026-12-25T09:58:55.664238+00:00"
+      "started_at": "2026-12-25T20:15:07.367929+00:00",
+      "finished_at": "2026-12-25T20:15:09.441463+00:00"
     },
     "madouhd:cate148": {
       "category": "madouhd:cate148",
@@ -2962,8 +2962,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:58:55.873036+00:00",
-      "finished_at": "2026-12-25T09:58:59.020594+00:00"
+      "started_at": "2026-12-25T20:15:10.304404+00:00",
+      "finished_at": "2026-12-25T20:15:12.693963+00:00"
     },
     "madouhd:cate149": {
       "category": "madouhd:cate149",
@@ -2981,8 +2981,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:02.868654+00:00",
-      "finished_at": "2026-12-25T09:59:06.977129+00:00"
+      "started_at": "2026-12-25T20:15:15.437071+00:00",
+      "finished_at": "2026-12-25T20:15:17.817086+00:00"
     },
     "madouhd:cate150": {
       "category": "madouhd:cate150",
@@ -3000,8 +3000,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:07.190896+00:00",
-      "finished_at": "2026-12-25T09:59:10.237721+00:00"
+      "started_at": "2026-12-25T20:15:18.243440+00:00",
+      "finished_at": "2026-12-25T20:15:20.276881+00:00"
     },
     "madouhd:cate153": {
       "category": "madouhd:cate153",
@@ -3019,8 +3019,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:10.446074+00:00",
-      "finished_at": "2026-12-25T09:59:13.533076+00:00"
+      "started_at": "2026-12-25T20:15:20.774044+00:00",
+      "finished_at": "2026-12-25T20:15:22.820675+00:00"
     },
     "madouhd:cate154": {
       "category": "madouhd:cate154",
@@ -3038,8 +3038,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:13.779776+00:00",
-      "finished_at": "2026-12-25T09:59:22.822325+00:00"
+      "started_at": "2026-12-25T20:15:23.269522+00:00",
+      "finished_at": "2026-12-25T20:15:25.744113+00:00"
     },
     "madouhd:cate155": {
       "category": "madouhd:cate155",
@@ -3057,8 +3057,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:24.351125+00:00",
-      "finished_at": "2026-12-25T09:59:33.427174+00:00"
+      "started_at": "2026-12-25T20:15:26.162798+00:00",
+      "finished_at": "2026-12-25T20:15:28.864463+00:00"
     },
     "madouhd:cate156": {
       "category": "madouhd:cate156",
@@ -3076,8 +3076,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:33.630702+00:00",
-      "finished_at": "2026-12-25T09:59:44.241363+00:00"
+      "started_at": "2026-12-25T20:15:29.315513+00:00",
+      "finished_at": "2026-12-25T20:15:32.204087+00:00"
     },
     "madouhd:cate157": {
       "category": "madouhd:cate157",
@@ -3095,8 +3095,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:44.465651+00:00",
-      "finished_at": "2026-12-25T09:59:47.435191+00:00"
+      "started_at": "2026-12-25T20:15:32.726429+00:00",
+      "finished_at": "2026-12-25T20:15:35.794311+00:00"
     },
     "madouhd:cate158": {
       "category": "madouhd:cate158",
@@ -3114,8 +3114,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:47.643063+00:00",
-      "finished_at": "2026-12-25T09:59:51.963083+00:00"
+      "started_at": "2026-12-25T20:15:36.447739+00:00",
+      "finished_at": "2026-12-25T20:15:38.686131+00:00"
     },
     "madouhd:cate159": {
       "category": "madouhd:cate159",
@@ -3133,8 +3133,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:53.843910+00:00",
-      "finished_at": "2026-12-25T09:59:57.334294+00:00"
+      "started_at": "2026-12-25T20:15:39.217925+00:00",
+      "finished_at": "2026-12-25T20:15:41.297113+00:00"
     },
     "madouhd:cate160": {
       "category": "madouhd:cate160",
@@ -3152,8 +3152,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:59:57.528037+00:00",
-      "finished_at": "2026-12-25T10:00:23.571940+00:00"
+      "started_at": "2026-12-25T20:15:41.836114+00:00",
+      "finished_at": "2026-12-25T20:15:44.019902+00:00"
     },
     "madouhd:cate161": {
       "category": "madouhd:cate161",
@@ -3171,13 +3171,13 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:00:23.818916+00:00",
-      "finished_at": "2026-12-25T10:00:27.776306+00:00"
+      "started_at": "2026-12-25T20:15:44.767245+00:00",
+      "finished_at": "2026-12-25T20:15:47.016518+00:00"
     },
     "madouhd:cate162": {
       "category": "madouhd:cate162",
       "mode": "new_only",
-      "status": "incomplete",
+      "status": "completed",
       "start_page": 1,
       "end_page": 1,
       "current_page": 0,
@@ -3188,10 +3188,10 @@
       "skipped_dead": 0,
       "skipped_unresolved": 0,
       "upserted": 0,
-      "errors": 1,
+      "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:00:27.997912+00:00",
-      "finished_at": "2026-12-25T10:01:29.919293+00:00"
+      "started_at": "2026-12-25T20:15:47.440336+00:00",
+      "finished_at": "2026-12-25T20:15:49.225132+00:00"
     },
     "madouhd:cate164": {
       "category": "madouhd:cate164",
@@ -3209,8 +3209,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:01:30.166726+00:00",
-      "finished_at": "2026-12-25T10:01:34.818999+00:00"
+      "started_at": "2026-12-25T20:15:49.659440+00:00",
+      "finished_at": "2026-12-25T20:15:52.195468+00:00"
     },
     "madouhd:cate166": {
       "category": "madouhd:cate166",
@@ -3228,8 +3228,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:01:35.031289+00:00",
-      "finished_at": "2026-12-25T10:01:37.230214+00:00"
+      "started_at": "2026-12-25T20:15:52.722060+00:00",
+      "finished_at": "2026-12-25T20:15:55.086439+00:00"
     },
     "madouhd:cate167": {
       "category": "madouhd:cate167",
@@ -3247,8 +3247,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:01:38.891017+00:00",
-      "finished_at": "2026-12-25T10:01:42.461638+00:00"
+      "started_at": "2026-12-25T20:15:55.696854+00:00",
+      "finished_at": "2026-12-25T20:15:58.043387+00:00"
     },
     "madouhd:cate168": {
       "category": "madouhd:cate168",
@@ -3266,8 +3266,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:01:42.675978+00:00",
-      "finished_at": "2026-12-25T10:01:52.237108+00:00"
+      "started_at": "2026-12-25T20:15:58.569855+00:00",
+      "finished_at": "2026-12-25T20:16:01.714818+00:00"
     },
     "madouhd:cate170": {
       "category": "madouhd:cate170",
@@ -3285,8 +3285,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:01:52.415950+00:00",
-      "finished_at": "2026-12-25T10:02:57.437307+00:00"
+      "started_at": "2026-12-25T20:16:02.589098+00:00",
+      "finished_at": "2026-12-25T20:16:07.633372+00:00"
     },
     "madouhd:cate171": {
       "category": "madouhd:cate171",
@@ -3304,8 +3304,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:02:57.652582+00:00",
-      "finished_at": "2026-12-25T10:03:02.992666+00:00"
+      "started_at": "2026-12-25T20:16:08.118643+00:00",
+      "finished_at": "2026-12-25T20:16:13.014141+00:00"
     },
     "madouhd:cate172": {
       "category": "madouhd:cate172",
@@ -3323,8 +3323,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:03:03.200855+00:00",
-      "finished_at": "2026-12-25T10:03:09.972716+00:00"
+      "started_at": "2026-12-25T20:16:13.454224+00:00",
+      "finished_at": "2026-12-25T20:16:17.383377+00:00"
     },
     "madouhd:cate173": {
       "category": "madouhd:cate173",
@@ -3342,13 +3342,13 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T09:46:38.427627+00:00",
-      "finished_at": "2026-12-25T09:46:41.943754+00:00"
+      "started_at": "2026-12-25T20:06:50.578823+00:00",
+      "finished_at": "2026-12-25T20:07:34.890155+00:00"
     },
     "madouhd:cate174": {
       "category": "madouhd:cate174",
       "mode": "new_only",
-      "status": "incomplete",
+      "status": "completed",
       "start_page": 1,
       "end_page": 1,
       "current_page": 0,
@@ -3359,19 +3359,19 @@
       "skipped_dead": 0,
       "skipped_unresolved": 0,
       "upserted": 0,
-      "errors": 1,
+      "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-25T10:03:10.245063+00:00",
-      "finished_at": "2026-12-25T10:04:30.695835+00:00"
+      "started_at": "2026-12-25T20:16:17.895247+00:00",
+      "finished_at": "2026-12-25T20:16:20.440426+00:00"
     }
   },
   "started_at": "2026-11-25T20:02:09.623153+00:00",
-  "updated_at": "2026-12-25T10:05:59.533567+00:00",
+  "updated_at": "2026-12-25T20:16:33.307400+00:00",
   "mode": "head_and_backfill",
   "totals": {
-    "upserted": 0
+    "upserted": 53
   },
-  "finished_at": "2026-12-25T10:05:59Z",
+  "finished_at": "2026-12-25T20:16:33Z",
   "failed_sites": [],
   "degraded_sites": [],
   "categories_requested": [
