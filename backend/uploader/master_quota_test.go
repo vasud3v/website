@@ -73,7 +73,8 @@ func TestPrimaryAndEmergencyMasterHosts(t *testing.T) {
 	t.Setenv("MEWPOCKET_MAX_FILE", "8gb")
 
 	m := NewMastersUploader()
-	primary := m.PrimaryHostsForSize(1 << 30)
+	// 50 MiB fits under Yukisbox's default 95 MiB Cloudflare proxy cap.
+	primary := m.PrimaryHostsForSize(50 << 20)
 	want := []string{"Uploadg", "GoFileMaster", "AnonDrop", "Yukisbox"}
 	if len(primary) != len(want) {
 		t.Fatalf("primary hosts = %v, want %v", primary, want)
@@ -92,10 +93,12 @@ func TestPrimaryAndEmergencyMasterHosts(t *testing.T) {
 	if len(fb) != 1 || fb[0] != EmergencyFallbackMasterHost {
 		t.Fatalf("emergency fallback = %v, want [MewPocket]", fb)
 	}
-	// Files over Yukisbox's 2 GB cap skip Yukisbox in the primary fan-out.
-	big := m.PrimaryHostsForSize(4 << 30)
-	if len(big) != 3 || big[0] != "Uploadg" || big[1] != "GoFileMaster" || big[2] != "AnonDrop" {
-		t.Fatalf("4 GiB primary hosts = %v", big)
+	// Files over Yukisbox's default 95 MiB proxy cap skip Yukisbox in the primary fan-out.
+	for _, sz := range []int64{1 << 30, 4 << 30} {
+		big := m.PrimaryHostsForSize(sz)
+		if len(big) != 3 || big[0] != "Uploadg" || big[1] != "GoFileMaster" || big[2] != "AnonDrop" {
+			t.Fatalf("%d-byte primary hosts = %v", sz, big)
+		}
 	}
 }
 

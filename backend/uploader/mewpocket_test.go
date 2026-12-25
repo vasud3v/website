@@ -516,7 +516,8 @@ func TestArchiveWavesKeepExactlyOneCopy(t *testing.T) {
 	m := NewMastersUploader()
 
 	// Fixed priority: Uploadg first, then GoFileMaster, then AnonDrop, then MewPocket last.
-	waves := m.ArchiveWaves(1<<30, false)
+	// 50 MiB fits under Yukisbox's default 95 MiB Cloudflare proxy cap.
+	waves := m.ArchiveWaves(50<<20, false)
 	want := []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket", "Yukisbox"}
 	if len(waves) != len(want) {
 		t.Fatalf("normal waves = %v, want one wave per host %v", waves, want)
@@ -529,7 +530,7 @@ func TestArchiveWavesKeepExactlyOneCopy(t *testing.T) {
 
 	// Uploadg download-quota outage no longer swaps the priority: Uploadg ->
 	// GoFileMaster -> AnonDrop -> MewPocket stays fixed.
-	waves = m.ArchiveWaves(1<<30, true)
+	waves = m.ArchiveWaves(50<<20, true)
 	outage := []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket", "Yukisbox"}
 	if len(waves) != len(outage) {
 		t.Fatalf("outage waves = %v, want %v", waves, outage)
@@ -537,6 +538,18 @@ func TestArchiveWavesKeepExactlyOneCopy(t *testing.T) {
 	for i, h := range outage {
 		if waves[i][0] != h {
 			t.Fatalf("outage wave %d = %v, want [%s]", i, waves[i], h)
+		}
+	}
+
+	// Above Yukisbox's default 95 MiB proxy cap it is skipped.
+	bigWaves := m.ArchiveWaves(1<<30, false)
+	wantNoYukis := []string{"Uploadg", "GoFileMaster", "AnonDrop", "MewPocket"}
+	if len(bigWaves) != len(wantNoYukis) {
+		t.Fatalf("1 GiB waves = %v, want %v", bigWaves, wantNoYukis)
+	}
+	for i, h := range wantNoYukis {
+		if bigWaves[i][0] != h {
+			t.Fatalf("1 GiB wave %d = %v, want [%s]", i, bigWaves[i], h)
 		}
 	}
 

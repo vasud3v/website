@@ -451,12 +451,14 @@ pack_archive() {
   tar_log="$(mktemp)"
   # zstd -T0 -3: ~5x faster than gzip with a BETTER ratio; the end-of-run
   # Actions cache save already uses zstd, so this also removes a transcode.
-  tar_args=(--warning=no-file-changed --use-compress-program='zstd -T0 -3' -cf ./supabase-state.tar.zst.new -C .)
+  tar_args=(--warning=no-file-changed --use-compress-program='zstd -T0 -3' -cf ./supabase-state.tar.zst.new -C "$PWD")
   tar_args+=("${archive_files[@]}")
   if [ -n "$inbucket_stage" ]; then
     tar_args+=(-C "$inbucket_stage" volumes/inbucket/data)
   fi
-  tar_args+=(-C . state-ts)
+  # GNU tar resolves -C relative to the previous -C; use $PWD so state-ts is
+  # read from the workspace root even after switching into $inbucket_stage.
+  tar_args+=(-C "$PWD" state-ts)
   if tar "${tar_args[@]}" 2>"$tar_log" && \
      mv -f ./supabase-state.tar.zst.new ./supabase-state.tar.zst; then
     SIZE=$(du -h ./supabase-state.tar.zst | cut -f1)
