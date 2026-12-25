@@ -26,7 +26,8 @@ const (
 	// nodes each running the default 16-way fan-out against one account
 	// guarantees buffer exhaustion at every session-end burst. Each node
 	// keeping 2 in flight + the tus-create retry/backoff spreads the load.
-	defaultUploadgConcurrency = 2
+	defaultUploadgConcurrency    = 2
+	defaultUploadgMaxConcurrency = 6
 	// defaultMewPocketConcurrency caps parallel uploads per node to our own
 	// MewPocket hub so 5 recorders + node-6 cannot overwhelm it simultaneously.
 	defaultMewPocketConcurrency    = 6
@@ -34,6 +35,21 @@ const (
 	defaultAnonDropConcurrency     = 4
 	defaultYukisboxConcurrency     = 2
 )
+
+// effectiveUploadgConcurrency scales the per-node Uploadg slot limit with the
+// number of configured Uploadg accounts (floor 2, cap 6). A fixed cap of 2
+// forced extra accounts to sit idle while queued recordings timed out with
+// "slot busy" even during a 15-minute wait.
+func effectiveUploadgConcurrency(tokenCount int) int {
+	c := tokenCount
+	if c < defaultUploadgConcurrency {
+		c = defaultUploadgConcurrency
+	}
+	if c > defaultUploadgMaxConcurrency {
+		c = defaultUploadgMaxConcurrency
+	}
+	return c
+}
 
 // scaledCap divides a fleet-wide master-host cap across PROCESSOR_SHARD_COUNT
 // matrix shards (rounded up, min 1) so running 2-4 parallel processor nodes
@@ -74,8 +90,8 @@ var (
 		"AnonMP4":    make(chan struct{}, scaledCap(defaultHostConcurrency)),
 		"VikingFile": make(chan struct{}, scaledCap(defaultHostConcurrency)),
 		"AsiaStream": make(chan struct{}, scaledCap(5)),
-		// Master-archive tier (see defaultUploadgConcurrency above; scaled by PROCESSOR_SHARD_COUNT).
-		"Uploadg":      make(chan struct{}, scaledCap(defaultUploadgConcurrency)),
+		// Master-archive tier (scaled by Uploadg account count and PROCESSOR_SHARD_COUNT).
+		"Uploadg":      make(chan struct{}, scaledCap(effectiveUploadgConcurrency(UploadgTokenCount()))),
 		"GoFileMaster": make(chan struct{}, scaledCap(defaultGoFileMasterConcurrency)),
 		"AnonDrop":     make(chan struct{}, scaledCap(defaultAnonDropConcurrency)),
 		"Yukisbox":     make(chan struct{}, scaledCap(defaultYukisboxConcurrency)),
@@ -154,9 +170,9 @@ func SetHostConcurrency(perHost int) {
 	for h := range hostSems {
 		hostSems[h] = make(chan struct{}, perHost)
 	}
-	// Uploadg keeps its own tiny fleet-contention cap — retuning the generic
-	// hosts must not undo it (see defaultUploadgConcurrency).
-	hostSems["Uploadg"] = make(chan struct{}, defaultUploadgConcurrency)
+	// Uploadg scales with configured accounts (floor 2, cap 6) — retuning the
+	// generic hosts must not clobber it.
+	hostSems["Uploadg"] = make(chan struct{}, scaledCap(effectiveUploadgConcurrency(UploadgTokenCount())))
 }
 
 // SetHostConcurrencyTiered replaces the per-host upload semaphores with
@@ -180,6 +196,6 @@ func SetHostConcurrencyTiered(goFile, other int) {
 			hostSems[h] = make(chan struct{}, other)
 		}
 	}
-	// Uploadg keeps its own tiny fleet-contention cap (see above).
-	hostSems["Uploadg"] = make(chan struct{}, defaultUploadgConcurrency)
+	// Uploadg scales with configured accounts (floor 2, cap 6).
+	hostSems["Uploadg"] = make(chan struct{}, scaledCap(effectiveUploadgConcurrency(UploadgTokenCount())))
 }

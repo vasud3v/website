@@ -173,3 +173,16 @@ func TestYukisboxDeleteRequiresUserhash(t *testing.T) {
 		t.Fatalf("expected missing-userhash error, got %v", err)
 	}
 }
+
+func TestYukisboxDefaultProxyCap(t *testing.T) {
+	oldCap := yukisboxObservedCap.Swap(0)
+	t.Cleanup(func() { yukisboxObservedCap.Store(oldCap) })
+	t.Setenv("YUKISBOX_MAX_FILE_BYTES", "")
+	if got := yukisboxEffectiveMax(); got != yukisboxDefaultProxyCap {
+		t.Fatalf("yukisboxEffectiveMax() = %d, want default proxy cap %d", got, yukisboxDefaultProxyCap)
+	}
+	t.Setenv("YUKISBOX_MAX_FILE_BYTES", "500000000")
+	if got := yukisboxEffectiveMax(); got != 500000000 {
+		t.Fatalf("yukisboxEffectiveMax() override = %d, want 500000000", got)
+	}
+}

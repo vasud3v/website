@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -23,12 +24,13 @@ import (
 const YukisboxHost = "Yukisbox"
 
 const (
-	// Yukisbox's published maximum upload size is 2 GB (2,048 MB).
-	// Note: the API sits behind Cloudflare, whose request-body cap can
-	// reject larger multipart POSTs with HTTP 413 "Payload Too Large" before
-	// they reach the origin; UploadWithProgress classifies that 413 as a
-	// per-file skip (never a host probation failure).
-	yukisboxMaxFileSize int64 = 2 * 1024 * 1024 * 1024
+	// Yukisbox's published maximum upload size is 2 GB (2,048 MB), but its API
+	// sits behind Cloudflare whose free/pro proxy rejects request bodies over
+	// 100 MB with HTTP 413 "Payload Too Large". Starting at 95 MB avoids a
+	// guaranteed wasted upload on every process restart; set
+	// YUKISBOX_MAX_FILE_BYTES to raise or lower it.
+	yukisboxMaxFileSize     int64 = 2 * 1024 * 1024 * 1024
+	yukisboxDefaultProxyCap int64 = 95 << 20
 
 	yukisboxUploadTimeout = 180 * time.Minute
 )
@@ -42,7 +44,15 @@ var yukisboxObservedCap atomic.Int64
 
 // yukisboxEffectiveMax returns the per-file ceiling currently in force.
 func yukisboxEffectiveMax() int64 {
-	lim := yukisboxMaxFileSize
+	lim := yukisboxDefaultProxyCap
+	if raw := strings.TrimSpace(os.Getenv("YUKISBOX_MAX_FILE_BYTES")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			lim = v
+		}
+	}
+	if lim > yukisboxMaxFileSize {
+		lim = yukisboxMaxFileSize
+	}
 	if c := yukisboxObservedCap.Load(); c > 0 && c < lim {
 		lim = c
 	}

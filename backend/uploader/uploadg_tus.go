@@ -2,6 +2,7 @@ package uploader
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -31,6 +32,53 @@ const uploadgDirectLimit = 90 << 20
 // each request far below Cloudflare's 100 MB body cap while limiting the
 // number of requests.
 const uploadgTUSChunkSize = 32 << 20
+
+// uploadgFinalizeRetryBase scales the retry backoff for POST /tus/entries on
+// transient origin/proxy failures (Cloudflare 524, 502/503/504, 429). Tests
+// override this to keep unit tests fast.
+var uploadgFinalizeRetryBase = 15 * time.Second
+
+func isRetryableFinalizeStatus(code int) bool {
+	if code == http.StatusTooManyRequests || code == http.StatusInternalServerError ||
+		code == http.StatusBadGateway || code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout {
+		return true
+	}
+	// Cloudflare origin/timeout errors (520..524, esp. 524 while finalizing a multi-GB file).
+	return code >= 520 && code <= 524
+}
+
+func (u *UploadgUploader) tusFinalizeWithRetry(uploadKey, token string) (*http.Response, error) {
+	body, _ := json.Marshal(map[string]string{"uploadKey": uploadKey})
+	var lastErr error
+	const maxAttempts = 4
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if attempt > 1 {
+			// Linear/capped wait: 15s, 30s, 60s (gives origin ~2+ min extra to finish hashing).
+			wait := uploadgFinalizeRetryBase * time.Duration(1<<uint(attempt-2))
+			if wait > 90*time.Second {
+				wait = 90 * time.Second
+			}
+			time.Sleep(wait)
+		}
+		er, err := u.authedJSON("POST", "/tus/entries", string(body), token)
+		if err != nil {
+			lastErr = fmt.Errorf("finalize tus upload: %w", err)
+			continue
+		}
+		if er.StatusCode == http.StatusOK || er.StatusCode == http.StatusCreated {
+			return er, nil
+		}
+		b, _ := io.ReadAll(io.LimitReader(er.Body, 8192))
+		io.Copy(io.Discard, er.Body)
+		er.Body.Close()
+		lastErr = fmt.Errorf("finalize tus upload failed with status %d: %s", er.StatusCode, string(b))
+		if !isRetryableFinalizeStatus(er.StatusCode) {
+			return nil, lastErr
+		}
+	}
+	return nil, lastErr
+}
 
 // tusMetadata encodes the Upload-Metadata header value (comma-separated
 // "key base64(value)" pairs), matching uploadg.com's own web client.
@@ -131,17 +179,15 @@ func (u *UploadgUploader) uploadTUS(filePath string, fileSize int64, token strin
 	}
 
 	// Materialize the Drive entry from the completed TUS session.
+	// Retry transient 524/5xx/429 errors: on multi-GB files Uploadg's origin
+	// can exceed Cloudflare's 100s timeout while hashing/moving the file, and
+	// failing immediately would DELETE a completely uploaded session.
 	uploadKey := loc[strings.LastIndex(loc, "/")+1:]
-	body, _ := json.Marshal(map[string]string{"uploadKey": uploadKey})
-	er, err := u.authedJSON("POST", "/tus/entries", string(body), token)
+	er, err := u.tusFinalizeWithRetry(uploadKey, token)
 	if err != nil {
-		return "", fmt.Errorf("finalize tus upload: %w", err)
+		return "", err
 	}
 	defer er.Body.Close()
-	if er.StatusCode != http.StatusOK && er.StatusCode != http.StatusCreated {
-		b, _ := io.ReadAll(io.LimitReader(er.Body, 8192))
-		return "", fmt.Errorf("finalize tus upload failed with status %d: %s", er.StatusCode, string(b))
-	}
 	var up struct {
 		FileEntry struct {
 			ID       int64  `json:"id"`
@@ -179,7 +225,7 @@ func (u *UploadgUploader) uploadTUS(filePath string, fileSize int64, token strin
 // buffer frees on the scale of other uploads finishing, not milliseconds.
 func tusCreateWithRetry(u *UploadgUploader, createReq *http.Request) (*http.Response, error) {
 	var lastErr error
-	for attempt := 1; attempt <= 4; attempt++ {
+	for attempt := 1; attempt <= 6; attempt++ {
 		if attempt > 1 {
 			time.Sleep(time.Duration(math.Min(float64(5*attempt*attempt), 120)) * time.Second)
 		}
@@ -250,9 +296,9 @@ func (u *UploadgUploader) tusPatchChunk(loc string, chunk []byte, offset int64, 
 			lastErr = fmt.Errorf("tus patch at %d: %w", offset, err)
 			continue
 		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
 		if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
 			if got := resp.Header.Get("Upload-Offset"); got != "" {
 				if next, perr := strconv.ParseInt(got, 10, 64); perr == nil && next != offset+int64(len(chunk)) {
 					return fmt.Errorf("tus patch: server offset %d, expected %d", next, offset+int64(len(chunk)))
@@ -260,11 +306,12 @@ func (u *UploadgUploader) tusPatchChunk(loc string, chunk []byte, offset int64, 
 			}
 			return nil
 		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
 		if resp.StatusCode == http.StatusTooManyRequests {
 			lastErr = fmt.Errorf("uploadg: rate limited (HTTP 429)")
 			continue
 		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		lastErr = fmt.Errorf("tus patch failed with status %d: %s", resp.StatusCode, string(b))
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			return lastErr // non-retryable client error
@@ -278,9 +325,13 @@ func (u *UploadgUploader) tusPatchChunk(loc string, chunk []byte, offset int64, 
 
 // tusCancelUpload DELETEs an unfinished TUS session so the server frees the
 // pending resumable upload buffer it reserves. Best-effort: the upload already
-// failed, so a delete error must not mask the original failure.
+// failed, so a delete error must not mask the original failure. Bounded with a
+// short timeout so a hung DELETE cannot hold an Uploadg semaphore slot for the
+// client's 120-minute transfer timeout.
 func (u *UploadgUploader) tusCancelUpload(loc, token string) {
-	req, err := http.NewRequest("DELETE", loc, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "DELETE", loc, nil)
 	if err != nil {
 		return
 	}
@@ -297,7 +348,9 @@ func (u *UploadgUploader) tusCancelUpload(loc, token string) {
 
 // tusHeadOffset asks the TUS server for the current Upload-Offset.
 func (u *UploadgUploader) tusHeadOffset(loc, token string) (int64, error) {
-	req, err := http.NewRequest("HEAD", loc, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "HEAD", loc, nil)
 	if err != nil {
 		return 0, err
 	}

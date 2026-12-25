@@ -37,3 +37,23 @@ func TestAcquireHostSemWithinHonoursLongWait(t *testing.T) {
 		t.Fatalf("acquired too early (%s) — the wait must actually block", elapsed)
 	}
 }
+
+func TestEffectiveUploadgConcurrency(t *testing.T) {
+	cases := []struct {
+		tokens int
+		want   int
+	}{
+		{0, 2},
+		{1, 2},
+		{2, 2},
+		{4, 4},
+		{6, 6},
+		{8, 6},
+		{20, 6},
+	}
+	for _, tc := range cases {
+		if got := effectiveUploadgConcurrency(tc.tokens); got != tc.want {
+			t.Errorf("effectiveUploadgConcurrency(%d) = %d, want %d", tc.tokens, got, tc.want)
+		}
+	}
+}
