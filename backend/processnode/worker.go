@@ -246,6 +246,59 @@ func cachedReadableMasterFilenames(client *database.Client) ([]string, error) {
 	return append([]string(nil), names...), nil
 }
 
+var mewpocketPriorityCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	names []string
+}
+
+func cachedMewPocketPendingFilenames(client *database.Client) ([]string, error) {
+	mewpocketPriorityCache.mu.Lock()
+	defer mewpocketPriorityCache.mu.Unlock()
+	ttl := readableCandidatesTTL
+	if len(mewpocketPriorityCache.names) == 0 {
+		ttl = readableCandidatesEmptyTTL
+	}
+	if !mewpocketPriorityCache.at.IsZero() && time.Since(mewpocketPriorityCache.at) < ttl {
+		return append([]string(nil), mewpocketPriorityCache.names...), nil
+	}
+	names, err := client.MewPocketPendingFilenames(100)
+	if err != nil {
+		return nil, err
+	}
+	mewpocketPriorityCache.at = time.Now()
+	mewpocketPriorityCache.names = append([]string(nil), names...)
+	return append([]string(nil), names...), nil
+}
+
+func claimMewPocketPriorityJob(client *database.Client, cfg *Config, idx int) *database.ProcessingJob {
+	if strings.TrimSpace(os.Getenv("MEWPOCKET_PRIORITY")) == "0" {
+		return nil
+	}
+	names, err := cachedMewPocketPendingFilenames(client)
+	if err != nil {
+		cfg.Logger.Warn("[%s/w%d] mewpocket priority scan: %v", cfg.NodeID, idx, err)
+		return nil
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	start := (idx*7 + int(time.Now().UnixNano()&0xff)) % len(names)
+	for i := 0; i < len(names); i++ {
+		name := names[(start+i)%len(names)]
+		cand, cErr := client.ClaimProcessingJobByName(cfg.NodeID, name)
+		if cErr != nil {
+			cfg.Logger.Warn("[%s/w%d] claim mewpocket priority %s: %v", cfg.NodeID, idx, name, cErr)
+			return nil
+		}
+		if cand != nil {
+			cfg.Logger.Info("[%s/w%d] claiming MewPocket priority job: %s", cfg.NodeID, idx, name)
+			return cand
+		}
+	}
+	return nil
+}
+
 // workerLoop claims and processes jobs until the session context ends.
 func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx int) {
 	// quotaLoggedUntil dedupes the outage warning: it was emitted every poll
@@ -294,7 +347,12 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 		// releases it again every poll (the 31s claim/release churn + WARN spam
 		// observed live on node-6b during the 13:44–14:14Z outage).
 		var job *database.ProcessingJob
-		if quotaOutage {
+		// Always prioritize pending MewPocket videos first so limited MewPocket
+		// storage is processed, fanned out, and freed ahead of the backlog.
+		job = claimMewPocketPriorityJob(client, cfg, idx)
+		if job != nil {
+			// Claimed a MewPocket priority job above — skip normal claim.
+		} else if quotaOutage {
 			if names, nErr := cachedReadableMasterFilenames(client); nErr == nil && len(names) > 0 {
 				// Offset start position across workers/nodes so sibling shards
 				// do not all race on row 0 in lockstep.

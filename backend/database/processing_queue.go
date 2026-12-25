@@ -500,6 +500,64 @@ func (c *Client) ReadableMasterFilenames(limit int) ([]string, error) {
 	return out, nil
 }
 
+// MewPocketPendingFilenames returns pending processing_queue filenames that
+// still have an active MewPocket master copy (oldest first), so processors can
+// drain and free limited MewPocket storage ahead of the general backlog.
+func (c *Client) MewPocketPendingFilenames(limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	const journalBatch = 50
+	type row struct {
+		Filename string `json:"filename"`
+	}
+	var jrows []row
+	jpath := fmt.Sprintf("/upload_journal?select=filename&host=eq.MewPocket&status=eq.success&order=created_at.asc&limit=%d", limit*3)
+	if err := c.get(jpath, &jrows); err != nil {
+		return nil, fmt.Errorf("mewpocket journal scan: %w", err)
+	}
+	if len(jrows) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(jrows))
+	names := make([]string, 0, len(jrows))
+	for _, r := range jrows {
+		n := strings.TrimSpace(r.Filename)
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		names = append(names, n)
+	}
+	pending := make(map[string]bool)
+	for start := 0; start < len(names); start += journalBatch {
+		end := start + journalBatch
+		if end > len(names) {
+			end = len(names)
+		}
+		var qrows []row
+		qpath := "/processing_queue?select=filename&status=eq.pending&filename=in.(" + joinEscaped(names[start:end]) + ")"
+		if err := c.get(qpath, &qrows); err != nil {
+			return nil, fmt.Errorf("mewpocket pending filter: %w", err)
+		}
+		for _, r := range qrows {
+			if n := strings.TrimSpace(r.Filename); n != "" {
+				pending[n] = true
+			}
+		}
+	}
+	out := make([]string, 0, limit)
+	for _, n := range names {
+		if pending[n] {
+			out = append(out, n)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 // ClaimProcessingJobByName claims one pending job by filename. Returns (nil, nil)
 // when that recording is not queued (already processed, or never queued).
 func (c *Client) ClaimProcessingJobByName(nodeID, filename string) (*ProcessingJob, error) {
