@@ -107,6 +107,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let unsub: (() => void) | null = null;
 
+    // Skip downloading the 208 KB Supabase SDK on mount for anonymous visitors
+    // who have no persisted session and aren't landing on an auth callback URL.
+    const hasAuthCallback =
+      typeof window !== "undefined" &&
+      (window.location.pathname.startsWith("/auth/callback") ||
+        /[#?&](access_token|refresh_token|code)=/.test(
+          window.location.hash + window.location.search,
+        ));
+    let hasStoredSession = false;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("sb-") && k.endsWith("-auth-token")) {
+          hasStoredSession = true;
+          break;
+        }
+      }
+    } catch {
+      // Storage unavailable — fall through to lazy load.
+    }
+
+    if (!hasStoredSession && !hasAuthCallback) {
+      setLoading(false);
+      return;
+    }
+
     getSupabase()
       .then((sb) => {
         sb.auth

@@ -204,6 +204,43 @@ export function AdsProvider({ children }: { children: ReactNode }) {
       if (alive) setStatus((s) => (s === "pending" ? "file" : s));
     }, 5000);
 
+    const isAdminPath =
+      typeof window !== "undefined" &&
+      window.location.pathname.startsWith("/admin");
+
+    if (!isAdminPath) {
+      // Public visitors: load ad creatives + placement config once from our
+      // edge-cached endpoint instead of downloading the 208 KB Supabase SDK
+      // and opening a persistent Realtime WebSocket on every page view.
+      fetch(resolveApiPath("/api/ads/config"), { signal: AbortSignal.timeout(5000) })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { rows?: unknown; settings?: unknown } | null) => {
+          if (!alive || !d) {
+            if (alive) setStatus((s) => (s === "pending" ? "file" : s));
+            return;
+          }
+          if (d.settings && typeof d.settings === "object") {
+            setSettings(mergeAdSettings(d.settings as Partial<AdSettings>));
+          }
+          if (Array.isArray(d.rows)) {
+            setRows(filterAdRows(d.rows));
+            setStatus("database");
+          } else {
+            setStatus((s) => (s === "pending" ? "file" : s));
+          }
+        })
+        .catch(() => {
+          if (alive) setStatus((s) => (s === "pending" ? "file" : s));
+        });
+
+      return () => {
+        alive = false;
+        window.clearTimeout(fallbackTimer);
+      };
+    }
+
+    // Admin route: keep direct Supabase reads + Realtime subscription so edits
+    // in Admin -> Ads propagate live.
     loadSettings().catch((err) => {
       console.warn(
         "[ads] ad_settings unavailable, using defaults:",
@@ -217,8 +254,6 @@ export function AdsProvider({ children }: { children: ReactNode }) {
         if (!alive) return;
         const sb = sbRef.current;
         if (!sb) return;
-        // Any change on either table → refetch → every mounted ad slot and
-        // every placement gate re-renders with the new state instantly.
         channel = sb
           .channel(`ads-${Math.random().toString(36).slice(2, 8)}`)
           .on(
@@ -244,7 +279,6 @@ export function AdsProvider({ children }: { children: ReactNode }) {
             }
           });
       } catch (err) {
-        // Table missing, RLS denial, offline, SDK failure → ads/*.txt files.
         console.warn(
           "[ads] Supabase unavailable, using ads/*.txt fallback:",
           err instanceof Error ? err.message : err,

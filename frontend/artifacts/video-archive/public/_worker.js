@@ -6941,7 +6941,32 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
 
   // GET /api/ads/stripcash
   if (path === "/api/ads/stripcash") {
-    return jsonResponse({ enabled: true, fallback: true });
+    return jsonResponse({ enabled: true, fallback: true }, 200, {
+      "Cache-Control": "public, s-maxage=600, stale-while-revalidate=1200",
+    });
+  }
+
+  // GET /api/ads/config — single edge-cached payload so anonymous visitors
+  // never have to load the 208 KB Supabase SDK or open a Realtime WebSocket.
+  if (path === "/api/ads/config") {
+    try {
+      const [rowsRes, settingsRes] = await Promise.all([
+        fetch(`${supabaseUrl}/rest/v1/ad_creatives?select=*`, { headers: postgrestHeaders }),
+        fetch(`${supabaseUrl}/rest/v1/ad_settings?select=config&id=eq.1&limit=1`, { headers: postgrestHeaders }),
+      ]);
+      const rows = rowsRes.ok ? await rowsRes.json() : null;
+      const settingsArr = settingsRes.ok ? await settingsRes.json() : [];
+      const settings = Array.isArray(settingsArr) && settingsArr[0]?.config ? settingsArr[0].config : {};
+      return jsonResponse(
+        { rows: Array.isArray(rows) ? rows : null, settings },
+        200,
+        { "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600" },
+      );
+    } catch {
+      return jsonResponse({ rows: null, settings: {} }, 200, {
+        "Cache-Control": "public, s-maxage=60",
+      });
+    }
   }
 
   // GET /api/premium/config
