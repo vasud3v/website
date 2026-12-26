@@ -8272,7 +8272,7 @@ async function handleLiveResolve(request, env, url, ctx) {
     // No remux yet — resolve the upstream feed (same extraction the site's
     // own player uses) and let the edge media proxy handle it.
     const page = await fetch(
-      `https://h4gaz3.jpzydpzm.cc/video/${id}/`,
+      `https://h4gaz3.cfmjqzxi.cc/video/${id}/`,
       { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36", Referer: "https://www.google.com/" }, redirect: "follow" },
     );
     if (!page.ok) throw new Error(`upstream ${page.status}`);
