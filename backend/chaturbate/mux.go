@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"sort"
 )
@@ -429,27 +430,32 @@ func extractInitTimescale(initBytes []byte) uint32 {
 }
 
 // computeAlignedMinTimes converts each track's minimum tfdt into a single
-// shared origin (the earliest track start time in seconds) so subtracting
-// baseMediaDecodeTime never erases a real A/V offset. Falls back to the
-// original per-track minimums if any track lacks a valid timescale.
+// shared origin (the earliest track start time) using exact rational math
+// so subtracting baseMediaDecodeTime never erases a real A/V offset or loses
+// precision on large 64-bit timestamps. Falls back to the original per-track
+// minimums if any track lacks a valid timescale.
 func computeAlignedMinTimes(minTimes map[uint32]uint64, timescales map[uint32]uint32) map[uint32]uint64 {
 	if len(minTimes) < 2 {
 		return minTimes
 	}
-	globalMinSec := -1.0
+	var globalMin *big.Rat
 	for id, mt := range minTimes {
 		ts := timescales[id]
 		if ts == 0 {
 			return minTimes
 		}
-		sec := float64(mt) / float64(ts)
-		if globalMinSec < 0 || sec < globalMinSec {
-			globalMinSec = sec
+		sec := new(big.Rat).SetFrac(
+			new(big.Int).SetUint64(mt),
+			new(big.Int).SetUint64(uint64(ts)),
+		)
+		if globalMin == nil || sec.Cmp(globalMin) < 0 {
+			globalMin = sec
 		}
 	}
 	aligned := make(map[uint32]uint64, len(minTimes))
 	for id, mt := range minTimes {
-		base := uint64(globalMinSec * float64(timescales[id]))
+		scaled := new(big.Rat).Mul(globalMin, new(big.Rat).SetUint64(uint64(timescales[id])))
+		base := new(big.Int).Quo(scaled.Num(), scaled.Denom()).Uint64()
 		if base > mt {
 			base = mt
 		}

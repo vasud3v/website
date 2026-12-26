@@ -1261,6 +1261,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			for i := 0; i < maxLen; i++ {
 				var chunk []byte
 				var chunkDuration float64
+				var vBytes, aBytes []byte
 
 				if i < len(newVideoSegs) {
 					vseg := newVideoSegs[i]
@@ -1278,11 +1279,9 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 							if t, ok := extractMoofFirstTfdt(segBytes); ok {
 								videoTimeBase = t
 								videoBaseSet = true
-								alignBases()
 							}
 						}
-						segBytes = shiftSegmentTfdt(segBytes, 1, videoTimeBase)
-						chunk = append(chunk, segBytes...)
+						vBytes = segBytes
 						chunkDuration = vseg.duration
 					} else if !errors.Is(err, internal.ErrNotFound) {
 						fmt.Printf("[WARN] video seg download failed: %s\n", oneLineErr(err))
@@ -1311,16 +1310,23 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 							if t, ok := extractMoofFirstTfdt(segBytes); ok {
 								audioTimeBase = t
 								audioBaseSet = true
-								alignBases()
 								if server.Config.Debug {
 									fmt.Printf("[DEBUG] muxed: audio base=%d\n", audioTimeBase)
 								}
 							}
 						}
-						segBytes = rewriteAudioMoofTrackID(segBytes)
-						segBytes = shiftSegmentTfdt(segBytes, 2, audioTimeBase)
-						chunk = append(chunk, segBytes...)
+						aBytes = rewriteAudioMoofTrackID(segBytes)
 					}
+				}
+				// Align BOTH tracks to the shared earliest start time BEFORE
+				// shifting even segment 0, so segment 0 never gets shifted by
+				// an unaligned per-track base.
+				alignBases()
+				if len(vBytes) > 0 {
+					chunk = append(chunk, shiftSegmentTfdt(vBytes, 1, videoTimeBase)...)
+				}
+				if len(aBytes) > 0 {
+					chunk = append(chunk, shiftSegmentTfdt(aBytes, 2, audioTimeBase)...)
 				}
 				if len(chunk) > 0 {
 					if err := handler(chunk, chunkDuration); err != nil {
