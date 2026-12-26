@@ -79,6 +79,7 @@ export function HlsVideoPlayer({
   // no audio — the upstream simply lost it).
   const stallRef = useRef({ lastTime: 0, lastProgressAt: 0, jumps: 0, stage: 0 });
   const watchdogRef = useRef<number | null>(null);
+  const userUnmutedRef = useRef(false);
 
   const destroyHls = useCallback(() => {
     if (hlsRef.current) {
@@ -100,6 +101,10 @@ export function HlsVideoPlayer({
     setLevels([]);
     setActiveLevel(AUTO);
     setManifestLive(false);
+    const onVolumeChange = () => {
+      if (!video.muted && video.volume > 0) userUnmutedRef.current = true;
+    };
+    video.addEventListener("volumechange", onVolumeChange);
 
     const tryNextCandidate = (keepTime: boolean) => {
       const next = candidateIdxRef.current + 1;
@@ -147,16 +152,20 @@ export function HlsVideoPlayer({
         enableWorker: true,
         lowLatencyMode: false,
         backBufferLength: 90,
-        // The upstream segment CDN is slow (~0.15 MB/s measured), so buffer
-        // aggressively ahead: 90s guaranteed, up to 120MB / 600s. Segments are
-        // low-bitrate (~0.5 Mbps), so this is only a few MB of memory and it
-        // rides out origin stalls that would otherwise rebuffer.
-        maxBufferLength: 90,
-        maxMaxBufferLength: 600,
-        maxBufferSize: 120 * 1000 * 1000,
-        // Start fetching the first fragment while the manifest is still
-        // parsing — shaves ~one round-trip off time-to-first-frame.
-        startFragPrefetch: true,
+        // Cap ahead buffer at 30-120s instead of 90-600s so playback starts
+        // quickly and doesn't saturate a slow origin downloading 18+ segments
+        // simultaneously.
+        maxBufferLength: 30,
+        maxMaxBufferLength: 120,
+        maxBufferSize: 60 * 1000 * 1000,
+        // Tolerate small audio/video timestamp gaps instead of stalling.
+        maxBufferHole: 0.5,
+        nudgeOffset: 0.2,
+        nudgeMaxRetry: 5,
+        // Do NOT prefetch segment 0 on live streams: live joins at a
+        // wall-clock offset, so prefetching segment 0 wastes origin bandwidth
+        // and delays the first frame at the actual live position.
+        startFragPrefetch: !live,
         // Live manifests report duration=Infinity instead of the sliding
         // window length, so the UI can tell live from VOD.
         liveDurationInfinity: true,
@@ -408,9 +417,16 @@ export function HlsVideoPlayer({
           }
         }
         if (autoPlay) {
-          video.play().catch(() => {
-            video.muted = true;
-            video.play().catch(() => {});
+          video.play().catch((err: unknown) => {
+            const name = (err as { name?: string } | null)?.name;
+            // Only fall back to muted autoplay when the browser actually
+            // blocks unmuted autoplay (NotAllowedError) on initial load.
+            // Never silently re-mute after a stall/reconnect or if the user
+            // explicitly unmuted.
+            if (name === "NotAllowedError" && resumeAt === 0 && !userUnmutedRef.current) {
+              video.muted = true;
+              video.play().catch(() => {});
+            }
           });
         }
       });
@@ -456,6 +472,7 @@ export function HlsVideoPlayer({
     loadCandidate(0, 0);
 
     return () => {
+      video.removeEventListener("volumechange", onVolumeChange);
       if (watchdogRef.current !== null) window.clearInterval(watchdogRef.current);
       destroyHls();
     };
