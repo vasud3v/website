@@ -268,6 +268,16 @@ export function proxyUrl(url: string | null | undefined): string | null {
     url = parsed.toString();
   }
 
+  // uncut-x.com stores double-encoded path segments (%2520 -> %20 -> 200 OK).
+  if (parsed.hostname === "uncut-x.com" || parsed.hostname.endsWith(".uncut-x.com")) {
+    const collapsed = url.replace(/%25([0-9a-fA-F]{2})/g, "%$1");
+    if (collapsed !== url) url = collapsed;
+  }
+
+  // Cloudflare Workers cannot fetch raw IP:port origins (e.g. madouer's
+  // 23.225.11.173:8443), which 302/fail through /api/media; load them directly.
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(parsed.hostname)) return url;
+
   // Some hosts refuse proxied/server fetches entirely — load them directly.
   if (isNoProxyHost(parsed.hostname)) return url;
 
