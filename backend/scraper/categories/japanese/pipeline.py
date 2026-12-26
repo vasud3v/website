@@ -587,8 +587,9 @@ def scrape_listing_page(session: requests.Session, page_num: int = 1, category: 
     print(f"[*] Fetching Listing: {url}")
     cards = []
     current_proxy = None
+    tried_proxies: set[str] = set()
 
-    for attempt in range(3):
+    for attempt in range(4):
         try:
             kwargs = {"timeout": 15}
             if current_proxy:
@@ -600,6 +601,8 @@ def scrape_listing_page(session: requests.Session, page_num: int = 1, category: 
                 _looks_like_cf_challenge(res.text)
             )
             if res.status_code == 200 and not is_cf_challenge:
+                if current_proxy:
+                    GLOBAL_PROXY_POOL.report_success(current_proxy, url)
                 soup = BeautifulSoup(res.text, "html.parser")
                 cards = soup.select(".post")
                 p_info = f" (via proxy {current_proxy})" if current_proxy else " (direct)"
@@ -619,12 +622,17 @@ def scrape_listing_page(session: requests.Session, page_num: int = 1, category: 
                     print(f"    Found {len(cards)} video cards (via Scrapling bypass)")
                     break
 
-                # 2. Secondary fallback: Check configured proxies
+                # 2. Secondary fallback: auto-harvest & rotate validated free proxies
                 if current_proxy:
-                    GLOBAL_PROXY_POOL.report_failure(current_proxy)
-                current_proxy = os.getenv("PROXY_URL") or os.getenv("RESIDENTIAL_PROXY")
+                    GLOBAL_PROXY_POOL.report_failure(current_proxy, url)
+                    tried_proxies.add(current_proxy)
+                GLOBAL_PROXY_POOL.ensure_for_host(url)
+                current_proxy = GLOBAL_PROXY_POOL.get_proxy(
+                    url, rotate=bool(tried_proxies), exclude=tried_proxies
+                )
                 if current_proxy:
-                    print(f"    [!] Retrying with configured proxy: {current_proxy}...")
+                    tried_proxies.add(current_proxy)
+                    print(f"    [!] Retrying with proxy: {current_proxy}...")
                     session = create_session(impersonate="chrome124")
                 elif time.time() < CF_RATE_LIMITED_UNTIL:
                     return None
@@ -637,7 +645,10 @@ def scrape_listing_page(session: requests.Session, page_num: int = 1, category: 
                 print(f"    [!] HTTP error {res.status_code} on {url}")
                 return None
         except Exception as e:
-            print(f"    [!] Connection glitch ({e}). Engaging Scrapling...")
+            print(f"    [!] Connection glitch ({e}). Rotating proxy / Scrapling...")
+            if current_proxy:
+                GLOBAL_PROXY_POOL.report_failure(current_proxy, url)
+                tried_proxies.add(current_proxy)
             scrapling_html = fetch_with_scrapling(url, session=session)
             if scrapling_html and not _looks_like_cf_challenge(scrapling_html):
                 soup = BeautifulSoup(scrapling_html, "html.parser")
@@ -645,9 +656,16 @@ def scrape_listing_page(session: requests.Session, page_num: int = 1, category: 
                 print(f"    Found {len(cards)} video cards (via Scrapling bypass)")
                 break
 
+            GLOBAL_PROXY_POOL.ensure_for_host(url)
+            current_proxy = GLOBAL_PROXY_POOL.get_proxy(
+                url, rotate=bool(tried_proxies), exclude=tried_proxies
+            )
             if current_proxy:
-                GLOBAL_PROXY_POOL.report_failure(current_proxy)
-            current_proxy = os.getenv("PROXY_URL") or os.getenv("RESIDENTIAL_PROXY")
+                tried_proxies.add(current_proxy)
+                print(f"    [!] Retrying with proxy: {current_proxy}...")
+                session = create_session(impersonate="chrome124")
+            elif time.time() < CF_RATE_LIMITED_UNTIL:
+                return None
             time.sleep(1.5)
     else:
         print(f"    [!] Could not bypass Cloudflare protection for {url} after retries.")
