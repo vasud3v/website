@@ -4120,7 +4120,7 @@ async function handleApi(request, env, url, ctx) {
       const isMediaStream =
         !!rangeHeader || isPlaylist || /\.(ts|m4s|mp4)(\?|$)/i.test(targetObj.pathname);
 
-      // 91dasj / 911tanhua cover CDNs serve AES-encrypted blobs; the resizer
+      // 91dasj / 911tanhua / 91porna cover CDNs serve AES-encrypted blobs; the resizer
       // cannot decode those, so they are always passed through untouched.
       const isAesCoverHost =
         targetObj.hostname === "biacea.cn" ||
@@ -4128,7 +4128,11 @@ async function handleApi(request, env, url, ctx) {
         targetObj.hostname === "vojggi.cn" ||
         targetObj.hostname.endsWith(".vojggi.cn") ||
         targetObj.hostname === "adjykj.com" ||
-        targetObj.hostname.endsWith(".adjykj.com");
+        targetObj.hostname.endsWith(".adjykj.com") ||
+        targetObj.hostname === "bnghgs.cn" ||
+        targetObj.hostname.endsWith(".bnghgs.cn") ||
+        targetObj.hostname === "hfdqcn.cn" ||
+        targetObj.hostname.endsWith(".hfdqcn.cn");
 
       // Resize only static rasters. Animated previews (the hover UX) must keep
       // their animation, SVG is already resolution-independent, and streams are

@@ -38,13 +38,9 @@ const NO_PROXY_HOSTS: string[] = [
   // Loading directly avoids the server proxy 502 for expired URLs.
   "iili.io",
   "freeimage.host",
-  // 91porna / 911tanhua thumbnail CDN: serves unsigned images with no Referer
-  // requirements (verified 2026-12-23). Loading direct skips the /api/media
-  // image-resize round trip whose cold ~1.5-2s transform, multiplied by 24
-  // concurrent grid images, trips the card error fallback to placeholders on
-  // first visit (measured: whole feeds placeholder on cold cache, 0 on warm).
-  "hfdqcn.cn",
-  "bnghgs.cn",
+  // 91porna / 911tanhua thumbnail CDN (hfdqcn.cn -> bnghgs.cn): serves
+  // AES-128-CBC encrypted image blobs with Content-Type: image/jpeg, so it
+  // MUST route through /api/media (isAesCoverHost) for WebCrypto decryption.
   "buumal.com",
   "img.buumal.com",
   // OnlyFans leak sources: protect against hotlink blocks by loading direct with no-referrer
@@ -275,16 +271,18 @@ export function proxyUrl(url: string | null | undefined): string | null {
   if (isAlreadyProxied(url)) return url;
 
   const base = getApiBaseUrl();
-  // pic.biacea.cn / pic.vojggi.cn / adjykj.com (91dasj & 911tanhua covers): the edge cached
-  // pre-decrypt (encrypted) responses under these URLs — bump the cache key so the
-  // decrypting worker code runs cleanly.
+  // pic.biacea.cn / pic.vojggi.cn / adjykj.com / bnghgs.cn (91dasj, 911tanhua,
+  // 91porna covers): the edge cached pre-decrypt (encrypted) responses under
+  // these URLs — bump the cache key so the decrypting worker code runs cleanly.
   const bust =
     parsed.hostname === "biacea.cn" ||
     parsed.hostname.endsWith(".biacea.cn") ||
     parsed.hostname === "vojggi.cn" ||
     parsed.hostname.endsWith(".vojggi.cn") ||
     parsed.hostname === "adjykj.com" ||
-    parsed.hostname.endsWith(".adjykj.com")
+    parsed.hostname.endsWith(".adjykj.com") ||
+    parsed.hostname === "bnghgs.cn" ||
+    parsed.hostname.endsWith(".bnghgs.cn")
       ? "&rv=2"
       : "";
   const path = `${PROXY_PATH}?url=${encodeURIComponent(url)}${bust}`;
