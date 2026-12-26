@@ -49,7 +49,7 @@ def fetch_pending(limit: int, site: str = "madouer") -> List[Dict[str, Any]]:
                     "p_category": None,
                     "p_tag": None,
                     "p_search": None,
-                    "p_sort": "oldest",
+                    "p_sort": "newest",
                     "p_limit": batch,
                     "p_offset": offset,
                 },
