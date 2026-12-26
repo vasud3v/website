@@ -1902,6 +1902,40 @@ def run_continuous_daemon(
             log(f"    [Heartbeat] Next scan in {remaining_sec}s... Daemon active & healthy.")
             time.sleep(min(heartbeat_interval, remaining_sec))
 
+def run_translation_backfills(limit: int = 2000) -> None:
+    """Run newest-first English title catch-up backfills inside the scraper.
+
+    Keeps translation recovery self-contained (works locally and in CI without
+    requiring separate workflow steps). Failures are logged and isolated so they
+    never block the scraper handoff.
+    """
+    import subprocess
+
+    jobs = [
+        ("chinese", CURRENT_DIR / "categories" / "chinese" / "translate_backfill.py", 6),
+        ("fangsung", CURRENT_DIR / "categories" / "fangsung" / "translate_backfill.py", 6),
+        ("studios", CURRENT_DIR / "categories" / "studios" / "translate_backfill.py", 4),
+        ("tanhua911", CURRENT_DIR / "categories" / "tanhua911" / "translate_backfill.py", 4),
+    ]
+    for name, script, max_mins in jobs:
+        if not script.exists():
+            log(f"  [!] [{name}] translate_backfill not found: {script}")
+            continue
+        log(f"\n[*] [{name}] Running newest-first translation catch-up (max {max_mins}m)...")
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-X", "utf8", str(script), "--limit", str(limit), "--max-minutes", str(max_mins)],
+                timeout=(max_mins + 1) * 60,
+                check=False,
+            )
+            if proc.returncode != 0:
+                log(f"  [!] [{name}] translate_backfill exited with code {proc.returncode}")
+        except subprocess.TimeoutExpired:
+            log(f"  [!] [{name}] translate_backfill timed out after {max_mins + 1}m")
+        except Exception as e:
+            log(f"  [!] [{name}] translate_backfill error: {e}")
+
+
 # ─── CLI Entrypoint ──────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -1992,6 +2026,7 @@ if __name__ == "__main__":
             deep_chunk_pages=args.deep_chunk_pages,
             feeds=feed_filter,
         )
+        run_translation_backfills()
     else:
         run_unified_sync_cycle(
             check_head=args.check_head,
