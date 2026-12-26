@@ -28,7 +28,9 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install -q requests pycryptodome curl_cffi
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q requests pycryptodome curl_cffi
 
       - name: Sync live catalogue
         working-directory: backend

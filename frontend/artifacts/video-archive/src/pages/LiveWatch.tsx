@@ -69,6 +69,14 @@ export function LiveWatch() {
   const swapTimeRef = useRef<number | undefined>(undefined);
   // Cloudflare edge cache status of the proxied playlist (Edge vs Origin).
   const [netInfo, setNetInfo] = useState<{ where: string; ms: number | null } | null>(null);
+  // Rotate live frame thumbnails while the tab is visible.
+  const [thumbTick, setThumbTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (document.visibilityState === "visible") setThumbTick((n) => n + 1);
+    }, 120_000);
+    return () => window.clearInterval(t);
+  }, []);
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ["live-resolve", id],
@@ -276,7 +284,7 @@ export function LiveWatch() {
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
                 {recommendedStreams.map((item) => {
                   const thumb = item.has_frame
-                    ? `/api/live/live-thumb/${item.id}${item.thumbnail_url ? `?fallback=${encodeURIComponent(`/api/live/thumb?url=${encodeURIComponent(item.thumbnail_url)}&w=640`)}` : ""}`
+                    ? `/api/live/live-thumb/${item.id}?tick=${thumbTick}`
                     : item.thumbnail_url
                       ? `/api/live/thumb?url=${encodeURIComponent(item.thumbnail_url)}&w=640`
                       : "";
