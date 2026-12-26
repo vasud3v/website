@@ -229,6 +229,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       # Kill stale processes + export runner paths used by the cache/tooling steps.
       - name: Init

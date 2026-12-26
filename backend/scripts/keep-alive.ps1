@@ -855,4 +855,15 @@ if (Test-Path $uploadFlag) { Remove-Item $uploadFlag -Force }
 # vanished tunnel (Error 1033) during the handoff; the next run re-upserts with
 # its fresh URL. Same cleanup the dark-run bailout path performs.
 Clear-NodeStatus -NodeId $myNodeId -Status "offline"
+# Stop child processes INSIDE this already-running pwsh session before exiting:
+# leaving chaturbate-dvr/cloudflared alive caused Windows desktop-heap/handle
+# exhaustion (exit code -1073741502 STATUS_DLL_INIT_FAILED) on every subsequent
+# step including Post Run actions/checkout@v5 (runs #42 node-7 and #43 node-8).
+Get-Process chaturbate-dvr,cloudflared,ffmpeg,ffprobe -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+for ($w = 0; $w -lt 10; $w++) {
+  $left = @(Get-Process chaturbate-dvr,cloudflared -ErrorAction SilentlyContinue)
+  if ($left.Count -eq 0) { break }
+  Start-Sleep -Milliseconds 500
+}
+Remove-Item "$repoDir\tunnel-url.txt" -Force -ErrorAction SilentlyContinue
 Write-Host "(OK) Handoff complete — the workflow schedule-next job dispatches the next recorder batch."
