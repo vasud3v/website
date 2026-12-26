@@ -45,6 +45,8 @@ export function detectHostLabel(url: string): string {
     if (hostname.includes("seek") || hostname.includes("embedseek") || hostname.includes("seeks.cloud")) return "SeekStreaming";
     if (hostname.includes("upns")) return "UPNshare";
     if (hostname.includes("anonmp4")) return "AnonMP4";
+    if (hostname === "anondrop.net" || hostname.endsWith(".anondrop.net")) return "AnonDrop";
+    if (hostname === "mew-pocket.de5.net" || hostname.endsWith(".mew-pocket.de5.net")) return "MewPocket";
     if (hostname.includes("fileditch")) return "FileDitch";
     if (hostname.includes("streamain")) return "Streamain";
     if (hostname.includes("udrop")) return "UDrop";
@@ -252,6 +254,20 @@ export function normalizeVideoServerUrl(rawUrl: string): string {
   return url;
 }
 
+export function isDirectMasterPlayerHost(url: string): boolean {
+  try {
+    const { hostname } = new URL(url);
+    return (
+      hostname === "anondrop.net" ||
+      hostname.endsWith(".anondrop.net") ||
+      hostname === "mew-pocket.de5.net" ||
+      hostname.endsWith(".mew-pocket.de5.net")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function deriveServers(
   embedUrl?: string | null,
   links?: Record<string, string> | null,
@@ -260,16 +276,27 @@ export function deriveServers(
   const seen = new Set<string>();
   const seenHosts = new Set<string>();
 
+  const toServer = (label: string, rawUrl: string): VideoServer => {
+    if (isDirectMasterPlayerHost(rawUrl)) {
+      return {
+        label,
+        src: `/api/player?url=${encodeURIComponent(rawUrl)}`,
+        type: "iframe",
+      };
+    }
+    return {
+      label,
+      src: rawUrl,
+      type: isEmbedUrl(rawUrl) ? "iframe" : "link",
+    };
+  };
+
   if (links) {
     for (const [label, src] of Object.entries(links)) {
       const safeSrc = safeExternalUrl(src);
       if (safeSrc) {
         const url = normalizeVideoServerUrl(safeSrc);
-        if (isEmbedUrl(url)) {
-          servers.push({ label, src: url, type: "iframe" });
-        } else {
-          servers.push({ label, src: url, type: "link" });
-        }
+        servers.push(toServer(label, url));
         seen.add(url);
         try { seenHosts.add(new URL(url).hostname); } catch {}
       }
@@ -282,11 +309,7 @@ export function deriveServers(
     let hostDuplicate = false;
     try { hostDuplicate = seenHosts.has(new URL(safeEmbedUrl).hostname); } catch {}
     if (!hostDuplicate) {
-      servers.push({
-        label: detectHostLabel(safeEmbedUrl),
-        src: safeEmbedUrl,
-        type: isEmbedUrl(safeEmbedUrl) ? "iframe" : "link",
-      });
+      servers.push(toServer(detectHostLabel(safeEmbedUrl), safeEmbedUrl));
       seen.add(safeEmbedUrl);
     }
   }

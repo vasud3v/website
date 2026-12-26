@@ -196,6 +196,7 @@ def create_session(impersonate: str = "chrome124") -> requests.Session:
 # Cloudflare Concurrency Lock & Rate Limit Protection
 CF_SOLVE_LOCK = threading.Lock()
 CF_RATE_LIMITED_UNTIL: float = 0.0
+CF_FAIL_STREAK: int = 0
 LAST_CF_SOLVE_TIME: float = 0.0
 
 def ensure_valid_cf_session(session: requests.Session) -> bool:
@@ -235,7 +236,7 @@ def fetch_with_scrapling(url: str, session: Optional[requests.Session] = None) -
     Solves challenges automatically, extracts raw HTML, and synchronizes/caches cookies.
     Protected by rate-limit cooldown and automatic cleanup.
     """
-    global CF_RATE_LIMITED_UNTIL, LAST_CF_SOLVE_TIME
+    global CF_RATE_LIMITED_UNTIL, CF_FAIL_STREAK, LAST_CF_SOLVE_TIME
 
     if time.time() < CF_RATE_LIMITED_UNTIL:
         print(f"    [!] Skipping Scrapling: Rate limit cooldown active ({int(CF_RATE_LIMITED_UNTIL - time.time())}s remaining).")
@@ -249,14 +250,16 @@ def fetch_with_scrapling(url: str, session: Optional[requests.Session] = None) -
             solve_cloudflare=True,
             headless=True,
             network_idle=True,
-            timeout=45000
+            timeout=30000
         )
         if response and response.status == 429:
-            CF_RATE_LIMITED_UNTIL = time.time() + 60.0
-            print("    [!] Scrapling received HTTP 429 (Rate Limit). Cooling down for 60s.")
+            CF_FAIL_STREAK += 1
+            CF_RATE_LIMITED_UNTIL = time.time() + min(600.0, 60.0 * CF_FAIL_STREAK)
+            print("    [!] Scrapling received HTTP 429 (Rate Limit). Cooling down.")
             return None
 
         if response and response.status == 200:
+            CF_FAIL_STREAK = 0
             # 1. Extract raw HTML string from bytes body
             raw_body = response.body
             encoding = getattr(response, "encoding", "utf-8") or "utf-8"
@@ -289,10 +292,16 @@ def fetch_with_scrapling(url: str, session: Optional[requests.Session] = None) -
             return html
         else:
             status = response.status if response else "None"
-            print(f"    [!] Scrapling fetch returned status: {status}")
+            CF_FAIL_STREAK += 1
+            cool = min(600.0, 120.0 * CF_FAIL_STREAK)
+            CF_RATE_LIMITED_UNTIL = time.time() + cool
+            print(f"    [!] Scrapling fetch returned status: {status}. Cooling down for {int(cool)}s.")
             return None
     except Exception as e:
-        print(f"    [!] Scrapling StealthyFetcher error: {e}")
+        CF_FAIL_STREAK += 1
+        cool = min(600.0, 120.0 * CF_FAIL_STREAK)
+        CF_RATE_LIMITED_UNTIL = time.time() + cool
+        print(f"    [!] Scrapling StealthyFetcher error: {e}. Cooling down for {int(cool)}s.")
         return None
 
 def warm_up_session(session: requests.Session) -> bool:
@@ -617,6 +626,8 @@ def scrape_listing_page(session: requests.Session, page_num: int = 1, category: 
                 if current_proxy:
                     print(f"    [!] Retrying with configured proxy: {current_proxy}...")
                     session = create_session(impersonate="chrome124")
+                elif time.time() < CF_RATE_LIMITED_UNTIL:
+                    return None
                 time.sleep(1.5)
             elif res.status_code in (404, 410):
                 # Confirmed end-of-category / removed page.

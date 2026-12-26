@@ -342,6 +342,8 @@ func (p *Pipeline) stageQueueForProcessing(ch *Channel) error {
 		return fmt.Errorf("save recording metadata: %w", err)
 	}
 
+	publishEmbeddableMasterLinks(ch, p.FileHash, filename)
+
 	client := server.GetDBClient()
 	if client == nil {
 		return fmt.Errorf("Supabase not configured")
@@ -382,4 +384,52 @@ func (p *Pipeline) stageRecordCleanup(ch *Channel) error {
 // (which lives outside this package and uploads through the same hosts).
 func EmbedURLForLink(host, link string) string {
 	return embedURLFromLink(host, link)
+}
+
+// publishEmbeddableMasterLinks exposes live AnonDrop and MewPocket master
+// copies in upload_links so viewers can play from them via /api/player before
+// (or alongside) playback fan-out. Any host marked "deleted" in the journal is
+// skipped, and cleanupMewPocketMaster / cleanupAnonDropMaster delete the row
+// when the underlying file is reclaimed.
+func publishEmbeddableMasterLinks(ch *Channel, fileHash, filename string) {
+	if fileHash == "" || filename == "" {
+		return
+	}
+	entries, err := server.LoadJournalByHash(fileHash)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	deleted := map[string]bool{}
+	links := map[string]string{}
+	for _, e := range entries {
+		switch e.Host {
+		case uploader.AnonDropHost, "MewPocket":
+		default:
+			continue
+		}
+		if e.Status == "deleted" {
+			deleted[e.Host] = true
+			continue
+		}
+		if e.Status == "success" && e.Link != "" && links[e.Host] == "" {
+			links[e.Host] = e.Link
+		}
+	}
+	if len(links) == 0 {
+		return
+	}
+	recID, err := server.GetRecordingID(filename)
+	if err != nil || recID == "" {
+		return
+	}
+	for host, link := range links {
+		if deleted[host] {
+			continue
+		}
+		if err := server.SaveUploadLinkByIDWithFilename(recID, host, link, filename); err != nil {
+			ch.Warn("master: failed to publish %s playback link for %s: %v", host, filename, err)
+			continue
+		}
+		ch.Info("master: published %s link for %s", host, filename)
+	}
 }

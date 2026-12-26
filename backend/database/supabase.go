@@ -1436,6 +1436,12 @@ func (c *Client) DeleteUploadLinksByRecordingID(recordingID string) error {
 	return c.delete(fmt.Sprintf("/upload_links?recording_id=eq.%s", url.QueryEscape(recordingID)))
 }
 
+// DeleteUploadLink removes the upload link for a single (recording_id, host) pair.
+func (c *Client) DeleteUploadLink(recordingID, host string) error {
+	return c.delete(fmt.Sprintf("/upload_links?recording_id=eq.%s&host=eq.%s",
+		url.QueryEscape(recordingID), url.QueryEscape(host)))
+}
+
 // DeleteUploadLinksByHost removes every upload link recorded for one host.  Used
 // by the upload-link write-path canary (server.VerifyUploadLinkWritePath) to
 // remove its probe row — and, because it filters on the host rather than the

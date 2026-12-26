@@ -1498,6 +1498,9 @@ func cleanupMewPocketMaster(job *database.ProcessingJob, localPath string, logf,
 	if jerr := server.SaveJournalEntry(job.FileHash, job.Filename, "MewPocket", "deleted", "", 0, "removed after fan-out"); jerr != nil {
 		warnf("processing: could not mark the MewPocket copy of %s as deleted: %v", job.Filename, jerr)
 	}
+	if derr := server.DeleteUploadLinkByFilename(job.Filename, "MewPocket"); derr != nil {
+		warnf("processing: could not remove MewPocket upload_link for %s: %v", job.Filename, derr)
+	}
 	logf("processing: %s deleted from MewPocket (fan-out complete, master freed)", job.Filename)
 }
 
@@ -1742,6 +1745,9 @@ func cleanupAnonDropMaster(job *database.ProcessingJob, localPath string, logf, 
 	}
 	if jerr := server.SaveJournalEntry(job.FileHash, job.Filename, uploader.AnonDropHost, "deleted", "", 0, "removed after fan-out"); jerr != nil {
 		warnf("processing: could not mark the AnonDrop copy of %s as deleted: %v", job.Filename, jerr)
+	}
+	if derr := server.DeleteUploadLinkByFilename(job.Filename, uploader.AnonDropHost); derr != nil {
+		warnf("processing: could not remove AnonDrop upload_link for %s: %v", job.Filename, derr)
 	}
 	logf("processing: %s deleted from AnonDrop (fan-out complete, transfer copy freed)", job.Filename)
 }

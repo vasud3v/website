@@ -387,6 +387,7 @@ def run_japanese_jav_sync(
     warm_up_japanese_session(session)
     new_ingested = 0
     category_errors: List[str] = []
+    consecutive_cf_blocks = 0
 
     def commit(items: List[Dict[str, Any]], label: str) -> Tuple[bool, Set[str]]:
         """Enriches and upserts ``items``.
@@ -448,8 +449,10 @@ def run_japanese_jav_sync(
             if check_head and not cat_state.get("completed", False):
                 p1_items = scrape_japanese_listing(session, page_num=1, category=cat)
                 if p1_items is None:
+                    consecutive_cf_blocks += 1
                     log("    [Head] Page 1 blocked/unavailable; skipping head check.")
                 else:
+                    consecutive_cf_blocks = 0
                     new_p1 = [itm for itm in p1_items if str(itm["source_post_id"]) not in JAV_KNOWN_IDS]
                     if new_p1:
                         log(f"    [+] Page 1: Found {len(new_p1)} brand new releases! Resolving mirrors...")
@@ -457,14 +460,30 @@ def run_japanese_jav_sync(
                     else:
                         log(f"    [Head] Page 1: Up to date (all {len(p1_items)} releases already indexed)")
 
+            if consecutive_cf_blocks >= 2:
+                FEED_STATUS["supjav"] = "partial"
+                log(f"  [!] SupJav hit {consecutive_cf_blocks} consecutive Cloudflare blocks; stopping early so other feeds run.")
+                break
+
+            if budget.expired(deadline):
+                FEED_STATUS["supjav"] = "partial"
+                log(f"  [BUDGET] Japanese JAV feed deadline reached; [{cat}] resumes next cycle.")
+                break
+
             if not cat_state.get("completed", False):
                 max_pages = int(cat_state.get("max_pages", 99999) or 99999)
                 if curr_cursor <= max_pages:
                     log(f"    [*] Progress Tracing: Crawling historical page {curr_cursor} for [{cat}]...")
                     hist_items = scrape_japanese_listing(session, page_num=curr_cursor, category=cat)
                     if hist_items is None:
+                        consecutive_cf_blocks += 1
                         log(f"    [!] Skipping cursor advance for [{cat}] due to Cloudflare block.")
+                        if consecutive_cf_blocks >= 2:
+                            FEED_STATUS["supjav"] = "partial"
+                            log(f"  [!] SupJav hit {consecutive_cf_blocks} consecutive Cloudflare blocks; stopping early so other feeds run.")
+                            break
                     elif not hist_items:
+                        consecutive_cf_blocks = 0
                         cat_state["completed"] = True
                         save_japanese_checkpoint(checkpoint)
                         log(f"    [✓] Reached end of category [{cat}]. Marked completed in checkpoint.")

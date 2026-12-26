@@ -56,6 +56,59 @@ router.get("/player", async (req, res) => {
   try {
     const destObj = new URL(targetUrl);
 
+    // AnonDrop master copy resolver: public page embeds a direct ?download=true URL
+    if (destObj.hostname === "anondrop.net" || destObj.hostname.endsWith(".anondrop.net")) {
+      const wantJson = req.query.format === "json" || req.headers.accept?.includes("application/json");
+      let directUrl = targetUrl.includes("download=true") ? targetUrl : "";
+      if (!directUrl) {
+        const pageRes = await fetch(targetUrl, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml",
+          },
+        });
+        if (!pageRes.ok) {
+          res.status(pageRes.status === 404 || pageRes.status === 410 ? 404 : 502).json({
+            error: `AnonDrop returned HTTP ${pageRes.status}`,
+          });
+          return;
+        }
+        const html = await pageRes.text();
+        const absMatch = html.match(/https?:\/\/[^"'\\\s<>]+?\?download=true/);
+        const relMatch = html.match(/["'](\/[A-Za-z0-9]+\/[^"'\s<>]+?\?download=true)["']/);
+        if (absMatch) {
+          directUrl = absMatch[0];
+        } else if (relMatch?.[1]) {
+          directUrl = new URL(relMatch[1], targetUrl).toString();
+        }
+      }
+      if (!directUrl) {
+        res.status(404).json({ error: "AnonDrop page has no download link" });
+        return;
+      }
+      if (wantJson) {
+        res.json({ url: directUrl, title: "AnonDrop Player" });
+        return;
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.send(renderCleanPlayerHtml(directUrl, String(req.query.title || "AnonDrop Player"), String(req.query.poster || "")));
+      return;
+    }
+
+    // MewPocket master copy: /files/<name> serves direct Range-capable bytes
+    if (destObj.hostname === "mew-pocket.de5.net" || destObj.hostname.endsWith(".mew-pocket.de5.net")) {
+      const wantJson = req.query.format === "json" || req.headers.accept?.includes("application/json");
+      if (wantJson) {
+        res.json({ url: targetUrl, title: "MewPocket Player" });
+        return;
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.send(renderCleanPlayerHtml(targetUrl, String(req.query.title || "MewPocket Player"), String(req.query.poster || "")));
+      return;
+    }
+
     // Buu Mal (Myanmar) Resolver
     if (destObj.hostname.includes("buumal.com")) {
       const buuRes = await fetch(targetUrl, {

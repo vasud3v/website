@@ -1100,6 +1100,23 @@ func SaveUploadLinkByID(recordingID, host, url string) error {
 	return SaveUploadLinkByIDWithFilename(recordingID, host, url, "")
 }
 
+// DeleteUploadLinkByFilename removes a single host's upload_links row for a
+// recording identified by filename. A missing recording row is a no-op.
+func DeleteUploadLinkByFilename(filename, host string) error {
+	client := GetDBClient()
+	if client == nil {
+		return fmt.Errorf("Supabase not configured")
+	}
+	id, err := GetRecordingID(filename)
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return nil
+	}
+	return client.DeleteUploadLink(id, host)
+}
+
 // SaveUploadLinkByIDWithFilename persists a single upload link and, when the
 // recordings row was deleted mid-upload (FK 23503), re-creates it from the
 // filename before retrying once.  The delete races are real: orphan cleanup

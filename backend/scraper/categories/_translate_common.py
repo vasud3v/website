@@ -17,6 +17,7 @@ def run_backfill_batch(
     batch_size: int = 50,
     sleep_seconds: float = 0.15,
     max_throttle_cycles: int = 2,
+    max_consecutive_failures: int = 5,
 ) -> Tuple[int, int]:
     """Translate pending rows incrementally, flushing batches and stopping
     early if the endpoint stays throttled or the time budget expires.
@@ -29,6 +30,7 @@ def run_backfill_batch(
     deadline = time.time() + max(0.5, float(max_minutes)) * 60.0
     translated: List[Dict[str, Any]] = []
     ok = fail = 0
+    consecutive_failures = 0
     throttle_cycles = 0
     ok_at_last_throttle = 0
 
@@ -60,8 +62,16 @@ def run_backfill_batch(
         if en:
             translated.append(build_item_fn(row, en[:255]))
             ok += 1
+            consecutive_failures = 0
         else:
             fail += 1
+            consecutive_failures += 1
+            if max_consecutive_failures > 0 and consecutive_failures >= max_consecutive_failures:
+                print(
+                    f"    [translate] {consecutive_failures} consecutive failures; "
+                    f"stopping early with {ok} translated."
+                )
+                break
 
         if i % 25 == 0 or i == len(pending):
             print(f"    [{i}/{len(pending)}] translated={ok} failed={fail}")

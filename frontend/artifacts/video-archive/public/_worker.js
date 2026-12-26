@@ -6314,6 +6314,59 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
 
       let destObj = new URL(targetUrl);
 
+      // AnonDrop master copy resolver: public page embeds a direct ?download=true URL
+      if (destObj.hostname === "anondrop.net" || destObj.hostname.endsWith(".anondrop.net")) {
+        const wantJson = url.searchParams.get("format") === "json" || (request.headers.get("Accept") || "").includes("application/json");
+        let directUrl = targetUrl.includes("download=true") ? targetUrl : "";
+        if (!directUrl) {
+          const pageRes = await fetch(targetUrl, {
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              "Accept": "text/html,application/xhtml+xml",
+            },
+          });
+          if (!pageRes.ok) {
+            return errorResponse(`AnonDrop returned HTTP ${pageRes.status}`, pageRes.status === 404 || pageRes.status === 410 ? 404 : 502);
+          }
+          const html = await pageRes.text();
+          const absMatch = html.match(/https?:\/\/[^"'\\\s<>]+?\?download=true/);
+          const relMatch = html.match(/["'](\/[A-Za-z0-9]+\/[^"'\s<>]+?\?download=true)["']/);
+          if (absMatch) {
+            directUrl = absMatch[0];
+          } else if (relMatch && relMatch[1]) {
+            directUrl = new URL(relMatch[1], targetUrl).toString();
+          }
+        }
+        if (!directUrl) {
+          return errorResponse("AnonDrop page has no download link", 404);
+        }
+        if (wantJson) {
+          return new Response(JSON.stringify({ url: directUrl, title: "AnonDrop Player" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" },
+          });
+        }
+        return new Response(
+          renderCleanHlsPlayer(directUrl, url.searchParams.get("title") || "AnonDrop Player", url.searchParams.get("poster") || ""),
+          { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } },
+        );
+      }
+
+      // MewPocket master copy: /files/<name> serves direct Range-capable bytes
+      if (destObj.hostname === "mew-pocket.de5.net" || destObj.hostname.endsWith(".mew-pocket.de5.net")) {
+        const wantJson = url.searchParams.get("format") === "json" || (request.headers.get("Accept") || "").includes("application/json");
+        if (wantJson) {
+          return new Response(JSON.stringify({ url: targetUrl, title: "MewPocket Player" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" },
+          });
+        }
+        return new Response(
+          renderCleanHlsPlayer(targetUrl, url.searchParams.get("title") || "MewPocket Player", url.searchParams.get("poster") || ""),
+          { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } },
+        );
+      }
+
       // Direct HLS manifests (e.g. Chinese CDN play.m3u8 links): never return
       // the raw playlist as the iframe document — render our custom HLS player
       // with the manifest proxied through /api/player/stream so relative

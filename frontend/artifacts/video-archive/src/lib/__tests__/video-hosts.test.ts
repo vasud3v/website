@@ -182,6 +182,25 @@ describe("deriveServers", () => {
     expect(servers[1].src).toBe("https://anonmp4.to/embed/secret99");
     expect(servers[1].type).toBe("link");
   });
+
+  it("routes AnonDrop and MewPocket links through /api/player as iframe servers", () => {
+    const servers = deriveServers(null, {
+      "AnonDrop": "https://anondrop.net/abc123",
+      "MewPocket": "https://mew-pocket.de5.net/files/sample.mp4",
+    });
+    expect(servers).toEqual([
+      {
+        label: "AnonDrop",
+        src: "/api/player?url=https%3A%2F%2Fanondrop.net%2Fabc123",
+        type: "iframe",
+      },
+      {
+        label: "MewPocket",
+        src: "/api/player?url=https%3A%2F%2Fmew-pocket.de5.net%2Ffiles%2Fsample.mp4",
+        type: "iframe",
+      },
+    ]);
+  });
 });
 
 describe("iframeReferrerPolicy", () => {
