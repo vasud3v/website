@@ -1794,8 +1794,8 @@ async function handleUserApi(request, opts) {
     const params = new URLSearchParams({
       select: REC_CARD_COLUMNS,
       username: `in.(${names.map((n) => searchArrayLiteral(n)).join(",")})`,
-      "timestamp": `gte.${since}`,
-      order: "timestamp.desc.nullslast,id.desc",
+      "created_at": `gte.${since}`,
+      order: "created_at.desc.nullslast,id.desc",
       limit: String(limit),
     });
     const res = await fetch(`${supabaseUrl}/rest/v1/linked_recordings?${params}`, {
@@ -6836,7 +6836,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     const recordingParams = new URLSearchParams({
       select: "id,username,room_title,filename,thumbnail_url",
       or: `(username.ilike.${like},room_title.ilike.${like},filename.ilike.${like},tags.cs.{${tagLiteral}})`,
-      order: "timestamp.desc.nullslast,id.desc",
+      order: "created_at.desc.nullslast,id.desc",
       limit: "12",
     });
 
@@ -6954,17 +6954,22 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
         fetch(`${supabaseUrl}/rest/v1/ad_creatives?select=*`, { headers: postgrestHeaders }),
         fetch(`${supabaseUrl}/rest/v1/ad_settings?select=config&id=eq.1&limit=1`, { headers: postgrestHeaders }),
       ]);
+      const ok = rowsRes.ok && settingsRes.ok;
       const rows = rowsRes.ok ? await rowsRes.json() : null;
       const settingsArr = settingsRes.ok ? await settingsRes.json() : [];
       const settings = Array.isArray(settingsArr) && settingsArr[0]?.config ? settingsArr[0].config : {};
       return jsonResponse(
         { rows: Array.isArray(rows) ? rows : null, settings },
         200,
-        { "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600" },
+        {
+          "Cache-Control": ok
+            ? "public, s-maxage=300, stale-while-revalidate=600"
+            : "no-store",
+        },
       );
     } catch {
       return jsonResponse({ rows: null, settings: {} }, 200, {
-        "Cache-Control": "public, s-maxage=60",
+        "Cache-Control": "no-store",
       });
     }
   }
@@ -7163,7 +7168,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       const params = new URLSearchParams({
         select: REC_CARD_COLUMNS,
         limit: String(limit),
-        order: "timestamp.desc.nullslast,id.desc",
+        order: "created_at.desc.nullslast,id.desc",
       });
       if (excludeIds.length) params.set("id", `not.in.(${excludeIds.map(encodeURIComponent).join(",")})`);
       const res = await fetch(`${supabaseUrl}/rest/v1/linked_recordings?${params}`, {
@@ -7334,7 +7339,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
           `&username=eq.${encodeURIComponent(username)}` +
           `&id=not.in.(${exclusion})` +
           `&thumbnail_url=not.is.null` +
-          `&order=timestamp.desc.nullslast,id.desc` +
+          `&order=created_at.desc.nullslast,id.desc` +
           `&limit=${limit}`;
         const sameRes = await fetch(sameUrl, { headers: postgrestHeaders });
         const sameRows = sameRes.ok ? ((await sameRes.json()) || []) : [];
@@ -7385,7 +7390,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       .filter((t) => typeof t === "string" && t && !/[",{}]/.test(t))
       .slice(0, 3);
     const poolLimit = Math.max(limit * 3, 24);
-    let restUrl = `${supabaseUrl}/rest/v1/linked_recordings?select=id,username,timestamp,room_title,tags,viewers,resolution,framerate,filesize,duration,gender,thumbnail_url,sprite_url,preview_url&limit=${poolLimit}&order=timestamp.desc`;
+    let restUrl = `${supabaseUrl}/rest/v1/linked_recordings?select=id,username,timestamp,created_at,room_title,tags,viewers,resolution,framerate,filesize,duration,gender,thumbnail_url,sprite_url,preview_url&limit=${poolLimit}&order=created_at.desc.nullslast,id.desc`;
     // Isolate to the same performer and/or shared tags.
     if (username && cleanTags.length > 0) {
       restUrl += `&or=(username.eq.${encodeURIComponent(username)},tags.ov.{${cleanTags.join(",")}})`;

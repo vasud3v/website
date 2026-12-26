@@ -60,7 +60,7 @@ export default function Home() {
     enabled: !!user,
     staleTime: 60_000,
   });
-  const fetchLimit = pageSize + 6;
+  const fetchLimit = pageSize + 10;
   const recentParams = { limit: fetchLimit, sort: "newest" as const };
   const { data: recentData, isLoading: recentLoading, isError: recentError, refetch: retryRecent } = useListRecordings(
     recentParams,

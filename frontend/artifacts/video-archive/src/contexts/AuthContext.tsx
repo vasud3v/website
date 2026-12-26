@@ -95,6 +95,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [role, setRole] = useState<"user" | "moderator" | "admin" | null>(null);
   const roleGeneration = useRef(0);
+  const authUnsubRef = useRef<(() => void) | null>(null);
 
   const applyRole = useCallback((token: string) => {
     const gen = ++roleGeneration.current;
@@ -104,9 +105,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  useEffect(() => {
-    let unsub: (() => void) | null = null;
+  const attachAuthListener = useCallback((sb: Awaited<ReturnType<typeof getSupabase>>) => {
+    if (authUnsubRef.current) return;
+    const {
+      data: { subscription },
+    } = sb.auth.onAuthStateChange((_event, session) => {
+      setSession(session);
+      setUser((prev) => {
+        if (!session?.user && !prev) return null;
+        if (
+          session?.user &&
+          prev &&
+          session.user.id === prev.id &&
+          session.user.updated_at === prev.updated_at
+        ) {
+          return prev; // Retain identity to prevent effect re-runs on tab switch
+        }
+        return session?.user ?? null;
+      });
+      if (session?.access_token) {
+        applyRole(session.access_token);
+        applyPendingUsername(session.access_token);
+      } else {
+        setRole(null);
+      }
+    });
+    authUnsubRef.current = () => subscription.unsubscribe();
+  }, [applyRole]);
 
+  useEffect(() => {
     // Skip downloading the 208 KB Supabase SDK on mount for anonymous visitors
     // who have no persisted session and aren't landing on an auth callback URL.
     const hasAuthCallback =
@@ -130,7 +157,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (!hasStoredSession && !hasAuthCallback) {
       setLoading(false);
-      return;
+      return () => {
+        authUnsubRef.current?.();
+        authUnsubRef.current = null;
+        roleGeneration.current++;
+      };
     }
 
     getSupabase()
@@ -151,46 +182,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           })
           .finally(() => setLoading(false));
 
-        const {
-          data: { subscription },
-        } = sb.auth.onAuthStateChange((_event, session) => {
-          setSession(session);
-          setUser((prev) => {
-            if (!session?.user && !prev) return null;
-            if (
-              session?.user &&
-              prev &&
-              session.user.id === prev.id &&
-              session.user.updated_at === prev.updated_at
-            ) {
-              return prev; // Retain identity to prevent effect re-runs on tab switch
-            }
-            return session?.user ?? null;
-          });
-          if (session?.access_token) {
-            applyRole(session.access_token);
-            applyPendingUsername(session.access_token);
-          } else {
-            setRole(null);
-          }
-        });
-        unsub = () => subscription.unsubscribe();
+        attachAuthListener(sb);
       })
       .catch(() => {
         setLoading(false);
       });
 
     return () => {
-      unsub?.();
+      authUnsubRef.current?.();
+      authUnsubRef.current = null;
       roleGeneration.current++;
     };
-  }, [applyRole]);
+  }, [applyRole, attachAuthListener]);
 
   const signIn = useCallback(async (
     email: string,
     password: string,
   ): Promise<{ error?: string }> => {
     const sb = await getSupabase();
+    attachAuthListener(sb);
     const { data, error } = await sb.auth.signInWithPassword({ email, password });
     if (error) return { error: friendlyAuthError(error.message) };
     if (data.session?.access_token) {
@@ -200,7 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       applyPendingUsername(data.session.access_token);
     }
     return {};
-  }, [applyRole]);
+  }, [applyRole, attachAuthListener]);
 
   const signUp = useCallback(async (
     email: string,
@@ -208,6 +218,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     username?: string,
   ): Promise<{ error?: string; needsVerification?: boolean }> => {
     const sb = await getSupabase();
+    attachAuthListener(sb);
     const { data, error } = await sb.auth.signUp({
       email,
       password,
@@ -217,6 +228,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (data.user && !data.session) {
       if (username) localStorage.setItem("pendingUsername", username);
       return { needsVerification: true };
+    }
+    if (data.session?.access_token) {
+      setSession(data.session);
+      setUser(data.session.user);
+      applyRole(data.session.access_token);
     }
     if (username && data.session?.access_token) {
       try {
@@ -231,7 +247,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {}
     }
     return {};
-  }, []);
+  }, [applyRole, attachAuthListener]);
 
   const signOut = useCallback(async () => {
     const sb = await getSupabase();
@@ -273,6 +289,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const sb = await getSupabase();
+      attachAuthListener(sb);
       const { data, error } = await sb.auth.setSession({
         access_token: payload.session.access_token,
         refresh_token: payload.session.refresh_token,
@@ -289,7 +306,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       return { error: "Sign-in service temporarily unavailable" };
     }
-  }, [applyRole]);
+  }, [applyRole, attachAuthListener]);
 
   const value = useMemo(
     () => ({ user, session, loading, role, signIn, signInWithUsername, signUp, signOut, resetPassword }),

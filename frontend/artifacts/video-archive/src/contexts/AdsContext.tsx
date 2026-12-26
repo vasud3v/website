@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useLocation } from "wouter";
 import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import { getSupabase } from "@/lib/supabase";
 import { safeExternalUrl } from "@/lib/safe-url";
@@ -94,6 +95,8 @@ const SETTINGS_TABLE = "ad_settings";
  * switches in `settings` feed PremiumContext's `showAds` predicate.
  */
 export function AdsProvider({ children }: { children: ReactNode }) {
+  const [location] = useLocation();
+  const isAdminPath = location.startsWith("/admin");
   const [rows, setRows] = useState<AdRow[] | null>(null);
   const [status, setStatus] = useState<AdsStatus>("pending");
   const [settings, setSettings] = useState<AdSettings>(DEFAULT_AD_SETTINGS);
@@ -158,7 +161,7 @@ export function AdsProvider({ children }: { children: ReactNode }) {
     } catch {
       /* keep current settings */
     }
-  }, [load, loadSettings]);
+  }, [isAdminPath, load, loadSettings]);
 
   // Push the PINNED in-card limit into the isAdCard picker (module state —
   // grids pick it up on their next render/navigation). The count is fixed in
@@ -203,10 +206,6 @@ export function AdsProvider({ children }: { children: ReactNode }) {
     const fallbackTimer = window.setTimeout(() => {
       if (alive) setStatus((s) => (s === "pending" ? "file" : s));
     }, 5000);
-
-    const isAdminPath =
-      typeof window !== "undefined" &&
-      window.location.pathname.startsWith("/admin");
 
     if (!isAdminPath) {
       // Public visitors: load ad creatives + placement config once from our
@@ -297,7 +296,7 @@ export function AdsProvider({ children }: { children: ReactNode }) {
           .catch(() => {});
       }
     };
-  }, [load, loadSettings]);
+  }, [isAdminPath, load, loadSettings]);
 
   const dbRows = status === "database" && rows ? rows : null;
 
