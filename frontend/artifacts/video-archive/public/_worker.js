@@ -8247,13 +8247,30 @@ async function handleLiveStreams(env, url) {
   }
 }
 
+const LIVE_RESOLVE_MIRRORS = [
+  "https://h4gaz3.cfmjqzxi.cc",
+  "https://h4gaz3.jpzydpzm.cc",
+  "https://box.jpzydpzm.cc",
+];
+
 // GET /api/live/resolve?id= — mint the playback source for one video.
 async function handleLiveResolve(request, env, url, ctx) {
   const id = url.searchParams.get("id") || "";
   if (!/^\d{1,7}$/.test(id)) return errorResponse("Invalid id", 400);
   const fresh = url.searchParams.get("fresh") === "1";
+  const cacheKey = new Request(new URL(`/api/live/resolve?id=${id}`, url.origin).toString());
+  if (!fresh) {
+    try {
+      const hit = await caches.default.match(cacheKey);
+      if (hit) {
+        const body = await hit.json();
+        return jsonResponse({ ...body, cached: true }, 200, { "Cache-Control": "public, max-age=30" });
+      }
+    } catch { /* ignore cache errors */ }
+  }
   try {
-    const row = await liveQueryOne(env, "id,storage_path,duration_secs", id);
+    const row = await liveQueryOne(env, "id,storage_path,duration_secs,title_en", id);
+    const titleEn = row?.title_en || null;
     const base = LIVE_REMUX_BASE(env);
     if (row && row.storage_path && base) {
       const m3u8 = `${base}/${row.storage_path}/index.m3u8`;
@@ -8263,20 +8280,37 @@ async function handleLiveResolve(request, env, url, ctx) {
           m3u8_url: m3u8,
           poster_url: null,
           live: true,
-          title_en: null,
+          title_en: titleEn,
         },
         cached: false,
         remux: { status: "ready", url: `/api/media?url=${encodeURIComponent(m3u8)}` },
       });
     }
-    // No remux yet — resolve the upstream feed (same extraction the site's
-    // own player uses) and let the edge media proxy handle it.
-    const page = await fetch(
-      `https://h4gaz3.cfmjqzxi.cc/video/${id}/`,
-      { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36", Referer: "https://www.google.com/" }, redirect: "follow" },
-    );
-    if (!page.ok) throw new Error(`upstream ${page.status}`);
-    const html = await page.text();
+    // No remux yet — resolve the upstream feed with mirror fallback so a
+    // single domain rotation never takes down playback.
+    let html = "";
+    let lastStatus = 0;
+    for (const mirror of LIVE_RESOLVE_MIRRORS) {
+      try {
+        const page = await fetch(
+          `${mirror}/video/${id}/`,
+          {
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+              Referer: "https://www.google.com/",
+            },
+            redirect: "follow",
+          },
+        );
+        if (page.ok) {
+          html = await page.text();
+          if (html.includes("data-config='")) break;
+        } else {
+          lastStatus = page.status;
+        }
+      } catch { /* try next mirror */ }
+    }
+    if (!html) throw new Error(`upstream ${lastStatus || "unreachable"}`);
     const cfgMatch = html.match(/data-config='([^']+)'/);
     if (!cfgMatch) throw new Error("no player config");
     const cfg = JSON.parse(cfgMatch[1]);
@@ -8297,13 +8331,18 @@ async function handleLiveResolve(request, env, url, ctx) {
         } catch { /* best effort */ }
       })());
     }
-    return jsonResponse({
-      stream: { id, m3u8_url: m3u8, poster_url: cfg.video?.pic || null, live: cfg.live === true },
+    const payload = {
+      stream: { id, m3u8_url: m3u8, poster_url: cfg.video?.pic || null, live: cfg.live === true, title_en: titleEn },
       cached: false,
       // No LIVE_REMUX_BASE => remux will never become ready; report "disabled"
       // so the client stops polling instead of asking every 20s forever.
       remux: { status: base ? (row ? "queued" : "unknown") : "disabled" },
-    });
+    };
+    const res = jsonResponse(payload, 200, { "Cache-Control": "public, max-age=60" });
+    if (ctx) {
+      ctx.waitUntil(caches.default.put(cacheKey, res.clone()).catch(() => {}));
+    }
+    return res;
   } catch (err) {
     return errorResponse(err.message || "resolve failed", 502);
   }

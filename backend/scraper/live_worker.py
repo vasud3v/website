@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -43,7 +44,8 @@ LIST_PATHS = [f"/category/sstp/live/{n}/" for n in range(1, 5)] + ["/category/ss
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 IMAGE_KEY = b"f5d965df75336270"
 IMAGE_IV = b"97b60394abc2fbe1"
-QUALITY_PROBE_PER_CYCLE = 10  # one segment each — cheap but real
+QUALITY_PROBE_PER_CYCLE = 35  # cover all active live streams per 15-min cycle
+PROBE_WORKERS = 4
 
 
 def log(msg: str) -> None:
@@ -272,6 +274,13 @@ def _patch_frame(base: str, s: requests.Session, vid_id: Any, label: str | None,
     s.patch(f"{base}/rest/v1/live_streams", json=patch, params={"id": f"eq.{vid_id}"})
 
 
+def _deactivate_dead(base: str, s: requests.Session, vid_id: Any) -> None:
+    try:
+        s.patch(f"{base}/rest/v1/live_streams", json={"active": False}, params={"id": f"eq.{vid_id}"})
+    except Exception:
+        pass
+
+
 def probe_missing_qualities(limit: int) -> None:
     base, s = sb()
     r = s.get(
@@ -279,43 +288,73 @@ def probe_missing_qualities(limit: int) -> None:
         params={"select": "id", "quality_label": "is.null", "active": "eq.true", "order": "last_seen_at.desc", "limit": str(limit)},
     )
     rows = r.json() or []
+    if not rows:
+        return
+
+    def _work(row: dict[str, Any]) -> tuple[Any, str | None, bytes | None, bool]:
+        vid = row["id"]
+        try:
+            label, frame = probe_quality_and_frame(str(vid))
+            return vid, label, frame, False
+        except HttpStatusError as exc:
+            return vid, None, None, exc.status in (404, 410)
+        except Exception:
+            return vid, None, None, False
+
     done = 0
-    for row in rows:
-        label, frame = probe_quality_and_frame(str(row["id"]))
-        patch = {}
-        if label:
-            patch["quality_label"] = label
-        if frame:
-            # PostgREST bytea input expects a Postgres hex literal ("\x...").
-            # Sending raw base64 stores the ASCII text itself (bug fixed here).
-            patch["frame_jpeg"] = "\\x" + frame.hex()
-            patch["has_frame"] = True
-            patch["frame_captured_at"] = datetime.now(timezone.utc).isoformat()
-        if patch:
-            s.patch(f"{base}/rest/v1/live_streams", json=patch, params={"id": f"eq.{row['id']}"})
-            done += 1
-    if rows:
-        log(f"quality+frame probes: {done}/{len(rows)} succeeded")
+    dead = 0
+    with ThreadPoolExecutor(max_workers=PROBE_WORKERS) as pool:
+        for vid, label, frame, is_dead in pool.map(_work, rows):
+            if is_dead:
+                _deactivate_dead(base, s, vid)
+                dead += 1
+                continue
+            patch: dict[str, Any] = {}
+            if label:
+                patch["quality_label"] = label
+            if frame:
+                patch["frame_jpeg"] = "\\x" + frame.hex()
+                patch["has_frame"] = True
+                patch["frame_captured_at"] = datetime.now(timezone.utc).isoformat()
+            if patch:
+                s.patch(f"{base}/rest/v1/live_streams", json=patch, params={"id": f"eq.{vid}"})
+                done += 1
+    log(f"quality+frame probes: {done}/{len(rows)} succeeded (deactivated={dead})")
 
 
 def refresh_frames(limit: int) -> None:
     """Capture first frames for videos that lack one, then refresh the oldest
     existing frames — so every thumbnail rotates with the broadcast."""
     base, s = sb()
+
+    def _work(row: dict[str, Any]) -> tuple[Any, str | None, bytes | None, bool]:
+        vid = row["id"]
+        try:
+            label, frame = probe_quality_and_frame(str(vid))
+            return vid, label, frame, False
+        except HttpStatusError as exc:
+            return vid, None, None, exc.status in (404, 410)
+        except Exception:
+            return vid, None, None, False
+
     # 1) videos with no frame yet (highest priority)
     r = s.get(
         f"{base}/rest/v1/live_streams",
         params={"select": "id", "has_frame": "eq.false", "active": "eq.true", "order": "last_seen_at.desc", "limit": str(limit)},
     )
     rows = r.json() or []
-    done = 0
-    for row in rows:
-        label, frame = probe_quality_and_frame(str(row["id"]))
-        if frame:
-            _patch_frame(base, s, row["id"], label, frame)
-            done += 1
     if rows:
-        log(f"first frames: {done}/{len(rows)} captured")
+        done = 0
+        dead = 0
+        with ThreadPoolExecutor(max_workers=PROBE_WORKERS) as pool:
+            for vid, label, frame, is_dead in pool.map(_work, rows):
+                if is_dead:
+                    _deactivate_dead(base, s, vid)
+                    dead += 1
+                elif frame:
+                    _patch_frame(base, s, vid, label, frame)
+                    done += 1
+        log(f"first frames: {done}/{len(rows)} captured (deactivated={dead})")
         return
     # 2) refresh the oldest existing frames
     r = s.get(
@@ -323,14 +362,18 @@ def refresh_frames(limit: int) -> None:
         params={"select": "id", "has_frame": "eq.true", "active": "eq.true", "order": "frame_captured_at.asc.nullslast", "limit": str(limit)},
     )
     rows = r.json() or []
-    done = 0
-    for row in rows:
-        label, frame = probe_quality_and_frame(str(row["id"]))
-        if frame:
-            _patch_frame(base, s, row["id"], label, frame)
-            done += 1
     if rows:
-        log(f"frame refresh: {done}/{len(rows)} updated")
+        done = 0
+        dead = 0
+        with ThreadPoolExecutor(max_workers=PROBE_WORKERS) as pool:
+            for vid, label, frame, is_dead in pool.map(_work, rows):
+                if is_dead:
+                    _deactivate_dead(base, s, vid)
+                    dead += 1
+                elif frame:
+                    _patch_frame(base, s, vid, label, frame)
+                    done += 1
+        log(f"frame refresh: {done}/{len(rows)} updated (deactivated={dead})")
 
 
 # ─── Main loop ───────────────────────────────────────────────────────────────
