@@ -177,13 +177,18 @@ export function HlsVideoPlayer({
         // the XHR loader by default, so we can read each segment response's
         // worker headers here.
         xhrSetup: (xhr) => {
+          if (!onSegment) return;
           xhr.addEventListener("load", () => {
             try {
+              const allHeaders = xhr.getAllResponseHeaders() || "";
+              if (!/^\s*x-live-seg\s*:/im.test(allHeaders)) return;
               const seg = xhr.getResponseHeader("x-live-seg");
               if (!seg) return;
-              const st = xhr.getResponseHeader("server-timing") || "";
+              const st = /^\s*server-timing\s*:/im.test(allHeaders)
+                ? xhr.getResponseHeader("server-timing") || ""
+                : "";
               const m = /dur=([\d.]+)/.exec(st);
-              onSegment?.(seg === "edge-hit" ? "edge" : "origin", m ? Math.round(Number(m[1])) : null);
+              onSegment(seg === "edge-hit" ? "edge" : "origin", m ? Math.round(Number(m[1])) : null);
             } catch {
               /* header access can throw; ignore */
             }

@@ -4453,6 +4453,7 @@ async function handleApi(request, env, url, ctx) {
             "Content-Type": "application/vnd.apple.mpegurl",
             "Cache-Control": "public, max-age=30",
             "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "X-Live-Seg, Server-Timing, X-Live-Playlist",
             "X-Content-Type-Options": "nosniff",
             "X-Live-Playlist": "upstream",
             "Server-Timing": `playlist;desc="origin";dur=${textDur}`,
@@ -4468,6 +4469,7 @@ async function handleApi(request, env, url, ctx) {
         streamHeaders.set("Content-Type", rawType || "application/octet-stream");
         streamHeaders.set("Accept-Ranges", "bytes");
         streamHeaders.set("Access-Control-Allow-Origin", "*");
+        streamHeaders.set("Access-Control-Expose-Headers", "Content-Range, Content-Length, ETag, X-Live-Seg, Server-Timing");
         streamHeaders.set("Server-Timing", 'media;desc="upstream"');
         const contentRange = upstreamRes.headers.get("content-range");
         if (contentRange) streamHeaders.set("Content-Range", contentRange);
