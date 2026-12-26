@@ -624,7 +624,7 @@ export const VideoCard = memo(function VideoCard({ recording, showRemove, onRemo
 
           <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground/75 tabular-nums">
             <span>
-              {formatRelativeTime(recording.timestamp)}
+              {formatRelativeTime(recording.created_at ?? recording.timestamp)}
             </span>
             {showViewers && (
               <span className="flex items-center gap-1 shrink-0">

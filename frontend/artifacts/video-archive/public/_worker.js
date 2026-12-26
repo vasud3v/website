@@ -7214,13 +7214,13 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     params.set("offset", String(offset));
 
     if (sort === "oldest") {
-      params.set("order", "timestamp.asc.nullslast,id.desc");
+      params.set("order", "created_at.asc.nullslast,id.desc");
     } else if (sort === "largest") {
       params.set("order", "filesize.desc.nullslast,id.desc");
     } else if (sort === "popular") {
       params.set("order", "viewers.desc.nullslast,id.desc");
     } else {
-      params.set("order", "timestamp.desc.nullslast,id.desc");
+      params.set("order", "created_at.desc.nullslast,id.desc");
     }
 
     if (username) params.set("username", `eq.${username}`);
@@ -7560,7 +7560,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     const username = performerMatch[1];
     const [chanRes, recRes, similar, siteMap] = await Promise.all([
       fetch(`${supabaseUrl}/rest/v1/channels?username=eq.${encodeURIComponent(username)}&select=*`, { headers: postgrestHeaders }),
-      fetch(`${supabaseUrl}/rest/v1/linked_recordings?username=eq.${encodeURIComponent(username)}&select=*&order=timestamp.desc&limit=50`, { headers: postgrestHeaders }),
+      fetch(`${supabaseUrl}/rest/v1/linked_recordings?username=eq.${encodeURIComponent(username)}&select=*&order=created_at.desc.nullslast,id.desc&limit=50`, { headers: postgrestHeaders }),
       // Global content similarity (shared tags, IDF-weighted). Null when the
       // ranking migration is not installed; the SPA renders nothing then.
       callRankingRpc(supabaseUrl, postgrestHeaders, "get_similar_performers", {
