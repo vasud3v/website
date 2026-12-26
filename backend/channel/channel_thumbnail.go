@@ -486,9 +486,12 @@ func generateThumbnailForFile(videoPath string, info, warn, errFn func(string, .
 		} else if err != nil {
 			// Fast seek failed; retry with slow seek (-ss after -i).
 			// This handles certain codecs/formats where fast seek causes
-			// ffmpeg to crash (exit 0xffffffea on Windows).
-			errFn("thumb: fast seek failed for %s: %v, retrying with slow seek", baseName, err)
+			// ffmpeg to crash (exit 0xffffffea on Windows). Only log as error
+			// if the slow-seek fallback fails too.
 			err = generateThumb(true)
+			if err != nil {
+				errFn("thumb: slow seek also failed for %s: %v", baseName, err)
+			}
 		}
 
 		// The freshly-written .thumb.jpg can be briefly invisible to os.Stat
@@ -644,7 +647,6 @@ func generateThumbnailForFile(videoPath string, info, warn, errFn func(string, .
 					// Windows, exit 0xffffffea).  Retry with slow seek (-ss after
 					// -i); the decode cost is bounded by the GOP, not the file.
 					// Fresh context so the retry gets its own full budget.
-					errFn("sprite: tile %d fast seek failed for %s: %v — retrying with slow seek", i, baseName, err)
 					slowArgs := []string{
 						"-y",
 						"-threads", "1",
@@ -919,9 +921,6 @@ func generateThumbnailForFile(videoPath string, info, warn, errFn func(string, .
 						return seekErr
 					}
 					if seekErr != nil || !fileExists(clipPath) {
-						if seekErr != nil {
-							errFn("preview: clip %d fast seek failed for %s: %v — retrying with slow seek", i, baseName, seekErr)
-						}
 						slowArgs := []string{
 							"-y",
 							"-threads", "1",

@@ -362,6 +362,7 @@ jobs:
 
       - name: Restore Network for Upload
         if: always()
+        continue-on-error: true
         shell: powershell
         run: |
           Write-Host "(NET) Restoring Windows Firewall..."
@@ -382,6 +383,7 @@ jobs:
 
       - name: Cleanup on Cancel
         if: always()
+        continue-on-error: true
         shell: powershell
         run: |
           Write-Host "[CLEANUP] Killing DVR and tunnel processes..."
