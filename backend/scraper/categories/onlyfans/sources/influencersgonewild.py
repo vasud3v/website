@@ -186,6 +186,34 @@ def scrape_listing(page_num: int) -> tuple[List[Dict[str, Any]], Optional[int]]:
     return items, max_page
 
 
+def _quality_from_url_or_height(url: str, height: Optional[int] = None) -> tuple[str, int]:
+    """Derive a quality label and numeric score, preferring measured height."""
+    if height and height > 0:
+        if height >= 2160:
+            return "4K UHD", 2160
+        if height >= 1440:
+            return "1440p QHD", 1440
+        if height >= 1080:
+            return "1080p Full HD", 1080
+        if height >= 720:
+            return "720p HD", 720
+        if height >= 480:
+            return "480p SD", 480
+        return f"{height}p", height
+    u = str(url or "").lower()
+    if re.search(r"(?<!\d)(2160|4k|uhd)(?!\d)", u):
+        return "4K UHD", 2160
+    if re.search(r"(?<!\d)(1440|2k|qhd)(?!\d)", u):
+        return "1440p QHD", 1440
+    if re.search(r"(?<!\d)(1080|fullhd|fhd)(?!\d)", u):
+        return "1080p Full HD", 1080
+    if re.search(r"(?<!\d)720(?!\d)", u):
+        return "720p HD", 720
+    if re.search(r"(?<!\d)480(?!\d)", u):
+        return "480p SD", 480
+    return "Original", 720
+
+
 def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
     url = card.get("detail_url")
     if not url:
@@ -201,40 +229,45 @@ def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:
         html = ""
 
-    # Direct MP4: prefer <source src>, then <video src>, then script/html scan.
-    mp4_url = None
+    # Direct MP4: collect ALL candidates (DOM + script/html), never stop at first.
+    mp4_candidates: List[str] = []
+    seen_mp4: set[str] = set()
+
+    def _add_mp4(raw_src: Optional[str]) -> None:
+        if not raw_src or ".mp4" not in raw_src.lower():
+            return
+        norm = normalize_cdn_url(raw_src)
+        if not norm or norm in seen_mp4:
+            return
+        seen_mp4.add(norm)
+        mp4_candidates.append(norm)
+
     for sel in ["video source[src]", "video source[data-src]", "source[type='video/mp4']", "video[src]", "video[data-src]"]:
         for el in resp.css(sel):
-            src = el.attrib.get("src") or el.attrib.get("data-src")
-            if src and ".mp4" in src.lower():
-                mp4_url = normalize_cdn_url(src)
-                break
-        if mp4_url:
-            break
-    if not mp4_url:
-        for pat in [
-            r'https?://[^\s\"\'<>]+?\.mp4(?:\?[^\s\"\'<>]*)?',
-            r'"file"\s*:\s*"(https?://[^"]+?\.mp4[^"]*)"',
-            r'"src"\s*:\s*"(https?://[^"]+?\.mp4[^"]*)"',
-        ]:
-            m = re.search(pat, html, re.I)
-            if m:
-                mp4_url = normalize_cdn_url(m.group(1) if m.lastindex else m.group(0))
-                break
+            _add_mp4(el.attrib.get("src") or el.attrib.get("data-src"))
+
+    for pat in [
+        r'https?://[^\s\"\'<>]+?\.mp4(?:\?[^\s\"\'<>]*)?',
+        r'"file"\s*:\s*"(https?://[^"]+?\.mp4[^"]*)"',
+        r'"src"\s*:\s*"(https?://[^"]+?\.mp4[^"]*)"',
+    ]:
+        for m in re.finditer(pat, html, re.I):
+            _add_mp4(m.group(1) if m.lastindex else m.group(0))
 
     servers = []
-    if mp4_url:
-        quality = "1080p Full HD" if re.search(r"1080|fullhd|fhd", mp4_url, re.I) else "Original"
-        qscore = 1080 if quality.startswith("1080") else 720
+    for cand in mp4_candidates:
+        quality, qscore = _quality_from_url_or_height(cand)
         servers.append({
             "name": f"Direct {quality} MP4 (CDN)",
             "server": "InfluencersGoneWild CDN",
-            "embed_url": mp4_url,
+            "embed_url": cand,
             "type": "direct_mp4",
             "quality_label": quality,
             "quality_score": qscore,
             "headers": {"Referer": BASE_URL + "/"},
         })
+    servers.sort(key=lambda s: int(s.get("quality_score") or 0), reverse=True)
+    mp4_url = servers[0]["embed_url"] if servers else None
 
     # Tags: keep specific tags, drop only global nav/footer noise. Keep model/content tags.
     tags = []
@@ -332,9 +365,16 @@ def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
     # a value can only come from the media header itself. Without this the row
     # fell through to the table default 600 s -- every influencersgonewild video
     # on the site showed "10:00".
-    duration_seconds, _height = probe_media(
+    duration_seconds, probed_height = probe_media(
         mp4_url or "", referer="https://influencersgonewild.com/",
     )
+    if servers and probed_height and probed_height > 0:
+        measured_label, measured_score = _quality_from_url_or_height(mp4_url or "", probed_height)
+        servers[0]["quality_label"] = measured_label
+        servers[0]["quality_score"] = measured_score
+        servers[0]["name"] = f"Direct {measured_label} MP4 (CDN)"
+        servers.sort(key=lambda s: int(s.get("quality_score") or 0), reverse=True)
+        mp4_url = servers[0]["embed_url"]
 
     merged = dict(card)
     merged["servers"] = servers

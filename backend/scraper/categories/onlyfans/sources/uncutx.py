@@ -298,44 +298,14 @@ def _quality_for_height(height: Optional[int]) -> Tuple[str, int]:
 def _probe_media(url: str) -> Tuple[Optional[int], Optional[int]]:
     """(duration_seconds, height) from ONE header-only ffprobe call.
 
-    Both values come from the same invocation: probing twice per video would
-    double the most expensive part of enrichment.
+    Delegates to the shared ``media_probe.probe_media`` helper which omits
+    ``-rw_timeout`` (that flag breaks ffmpeg's TLS layer on Windows with
+    IO error -138, causing silent fallback to 720p/HD).
     """
     if not _DURATION_ENABLED:
         return None, None
-    exe = shutil.which("ffprobe")
-    if not exe:
-        return None, None
-    try:
-        proc = subprocess.run(
-            [
-                exe, "-v", "error",
-                "-probesize", "32768",
-                "-analyzeduration", "500000",
-                "-rw_timeout", "8000000",
-                "-show_entries", "format=duration:stream=height",
-                "-of", "json",
-                "-user_agent", "Mozilla/5.0", url,
-            ],
-            capture_output=True, text=True, timeout=12,
-        )
-        data = json.loads(proc.stdout or "{}")
-    except Exception:
-        return None, None
-
-    duration = None
-    try:
-        seconds = float((data.get("format") or {}).get("duration"))
-        duration = int(round(seconds)) if seconds > 0 else None
-    except (TypeError, ValueError):
-        duration = None
-
-    heights = [
-        int(stream.get("height"))
-        for stream in (data.get("streams") or [])
-        if isinstance(stream.get("height"), (int, float)) and stream.get("height")
-    ]
-    return duration, (max(heights) if heights else None)
+    from scraper.categories.onlyfans.media_probe import probe_media as _shared_probe
+    return _shared_probe(url, referer=BASE_URL + "/", timeout=12)
 
 
 def _fmt_duration(seconds: Optional[int]) -> Optional[str]:

@@ -307,9 +307,9 @@ def quality_label_for(height: int) -> str:
     return f"{height}p"
 
 
-def parse_master(master_url: str) -> List[Dict[str, Any]]:
+def parse_master(master_url: str, referer: Optional[str] = None) -> List[Dict[str, Any]]:
     """Turn a master m3u8 into ``servers[]`` entries ordered best-first."""
-    page = _net.fetch(master_url, retries=1, referer=BASE_URL + "/")
+    page = _net.fetch(master_url, retries=1, referer=referer or (BASE_URL + "/"))
     if page is None or page.status != 200:
         return []
     text = page.html_content
@@ -380,7 +380,7 @@ def resolve_stream_state(video_id: str) -> Tuple[Optional[str], List[Dict[str, A
     if not match:
         return None, [], False                     # fragment without a stream = dead
     master = match.group(0)
-    return master, parse_master(master), False
+    return master, parse_master(master, referer=f"{BASE_URL}/watch/{str(video_id).strip()}"), False
 
 
 # ─── Detail enrichment ──────────────────────────────────────────────────────

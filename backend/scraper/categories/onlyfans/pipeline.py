@@ -564,7 +564,7 @@ def run_unified_pipeline(
 
 def main():
     parser = argparse.ArgumentParser(description="Multi-Site OnlyFans Scraper & Deduplication Pipeline")
-    parser.add_argument("--site", choices=["all", "influencersgonewild", "sheeshfans"], default="all",
+    parser.add_argument("--site", choices=["all", *ONLYFANS_SITES], default="all",
                         help="Target site to crawl (default: all)")
     parser.add_argument("--pages", type=int, default=2, help="Number of pages per site (default: 2)")
     parser.add_argument("--full-site", action="store_true", help="Crawl from page 1 to detected max pages for each selected site")
@@ -576,7 +576,7 @@ def main():
 
     args = parser.parse_args()
 
-    target_sites = ["influencersgonewild", "sheeshfans"] if args.site == "all" else [args.site]
+    target_sites = list(ONLYFANS_SITES) if args.site == "all" else [args.site]
 
     if args.daemon:
         print("[*] Starting continuous 24/7 cross-site watcher daemon...")

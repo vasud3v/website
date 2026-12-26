@@ -282,16 +282,25 @@ def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
             "headers": {"Referer": BASE_URL + "/"},
         })
 
-    # Direct MP4 candidates from flashvars. Avoid event_reporting2 unless clearly mp4 with video path.
-    for key in ["video_url", "video_alt_url", "video_alt_url2", "video_alt_url3", "video_alt_url4"]:
+    # Direct MP4 candidates from flashvars (including KVS *_text labels such as
+    # video_alt_url_text = '2160p' / '4K').
+    url_keys = ["video_url"] + sorted(
+        (k for k in fv if re.fullmatch(r"video_alt_url\d*", k)),
+        key=lambda k: int(re.search(r"\d+$", k).group(0)) if re.search(r"\d+$", k) else 1,
+    )
+    for key in url_keys:
         val = _abs(fv.get(key))
         if val and _is_probably_mp4(val) and "/get_file/" in val:
-            ql, qs = _quality_from_text(val, quality_label)
+            label_hint = fv.get(f"{key}_text") or ""
+            # Score each rendition strictly from its own label hint / URL so a
+            # lower-res mirror (e.g. 67700.mp4) never inherits the page-level
+            # 2160p badge from another rendition.
+            ql, qs = _quality_from_text(label_hint, val)
             add_server(f"SheeshFans Direct {ql}", "SheeshFans CDN", val, "direct_mp4", ql, qs)
 
     er2 = _abs(fv.get("event_reporting2"))
     if er2 and _is_probably_mp4(er2) and "/get_file/" in er2:
-        ql, qs = _quality_from_text(er2, quality_label)
+        ql, qs = _quality_from_text(er2)
         add_server(f"SheeshFans Direct {ql}", "SheeshFans CDN", er2, "direct_mp4", ql, qs)
 
     # Always include embed as fallback.
@@ -333,15 +342,20 @@ def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
     _direct_mp4s = [srv for srv in servers if srv.get("type") == "direct_mp4"]
     _direct_mp4s.sort(key=lambda srv: int(srv.get("quality_score") or 0), reverse=True)
     direct_mp4_candidate = _direct_mp4s[0]["embed_url"] if _direct_mp4s else None
-    if duration_seconds <= 0 and direct_mp4_candidate:
-        # No metadata anywhere and the embed page is script-rendered, so ask the
-        # media header. Leaving this at 0 let the insert default it to 600 s,
-        # i.e. every such video displayed "10:00".
-        probed, _h = probe_media(
+    if direct_mp4_candidate and (duration_seconds <= 0 or int(_direct_mp4s[0].get("quality_score") or 0) <= 720):
+        # Measure both duration and true height from the media header so a
+        # 4K/1440p/1080p stream without a resolution token in its URL is not
+        # mislabeled as 720p HD (and missing durations don't default to 600 s).
+        probed, probed_h = probe_media(
             direct_mp4_candidate, referer="https://sheeshfans.com/",
         )
-        if probed:
+        if duration_seconds <= 0 and probed:
             duration_seconds = probed
+        if probed_h and probed_h > 0:
+            ql, qs = _quality_from_text(f"{probed_h}p")
+            _direct_mp4s[0]["quality_label"] = ql
+            _direct_mp4s[0]["quality_score"] = qs
+            _direct_mp4s[0]["name"] = f"SheeshFans Direct {ql}"
 
     # Published date not reliably present; keep existing or og:video:release_date if present.
     published_at = card.get("published_at") or _extract_meta(resp, "og:video:release_date") or _extract_meta(resp, "article:published_time") or None
