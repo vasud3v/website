@@ -4074,6 +4074,25 @@ async function handleApi(request, env, url, ctx) {
     if (!targetUrl || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
       return errorResponse("Missing or invalid url parameter", 400);
     }
+    const DEAD_MEDIA_SVG =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none">' +
+      '<rect width="640" height="360" fill="#111116"/>' +
+      '<g stroke="#3f3f46" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">' +
+      '<rect x="260" y="130" width="120" height="100" rx="12"/>' +
+      '<polygon points="306,158 348,180 306,202" fill="#3f3f46" stroke="none"/>' +
+      '</g></svg>';
+    const mediaFallbackResponse = (upstreamStatus) =>
+      new Response(DEAD_MEDIA_SVG, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+          "Access-Control-Allow-Origin": "*",
+          "X-Content-Type-Options": "nosniff",
+          "X-Media-Fallback": "1",
+          "X-Media-Upstream-Status": String(upstreamStatus || 0),
+        },
+      });
     // Rewrite rotated upstream CDN domains server-side so stale DB rows and
     // cached clients resolve cleanly.
     targetUrl = targetUrl
@@ -4397,17 +4416,18 @@ async function handleApi(request, env, url, ctx) {
       }
 
       if (!upstreamRes.ok) {
-        // NEVER redirect a referer-locked or streaming URL to the raw origin:
-        // the browser would re-request it with `Referer: https://chuglii.in/`
-        // and the CDN answers 403. That redirect is what made every
-        // borntobefuck thumbnail and stream fail in production.
-        if (refererLocked || isMediaStream) {
+        // Streams must report the real upstream status so players fail over.
+        if (isMediaStream) {
           return new Response(null, {
             status: upstreamRes.status >= 400 ? upstreamRes.status : 502,
             headers: { "X-Content-Type-Options": "nosniff" },
           });
         }
-        return Response.redirect(targetUrl, 302);
+        // For images (404 deleted files, 403 hotlink blocks, 5xx/504 timeouts),
+        // return a clean dark SVG placeholder with a short 5-min TTL so cards
+        // never break and consoles aren't flooded, while recovering automatically
+        // once an upstream host comes back online.
+        return mediaFallbackResponse(upstreamRes.status);
       }
 
       const rawType = (upstreamRes.headers.get("content-type") || "").toLowerCase();
@@ -4475,15 +4495,15 @@ async function handleApi(request, env, url, ctx) {
 
       return new Response(upstreamRes.body, { status: 200, headers });
     } catch {
-      // A redirect here would send the browser to the raw origin carrying our
-      // own referer -- fatal for referer-locked CDNs and pointless for streams.
-      if (refererLocked || isMediaStream) {
+      if (isMediaStream) {
         return new Response(null, {
           status: 502,
           headers: { "X-Content-Type-Options": "nosniff" },
         });
       }
-      return Response.redirect(targetUrl, 302);
+      // Handles DNS failures (NXDOMAIN like picmeta2023.sbs), timeouts, and
+      // network errors automatically without redirecting the browser to a dead host.
+      return mediaFallbackResponse(502);
     }
   }
 
