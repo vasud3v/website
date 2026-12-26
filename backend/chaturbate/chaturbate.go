@@ -1020,12 +1020,30 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 	consecutiveErrors := 0
 	stalledPolls := 0
 
-	// Per-track tfdt base times captured from the first segment of each track.
-	// Subtracting these normalises timestamps to start from zero.
+	// Shared-origin tfdt alignment: capture each track's first tfdt and its
+	// mdhd timescale, then align both tracks to min(videoStart, audioStart) in
+	// seconds so subtracting the wall-clock origin never erases a real A/V
+	// offset (previously subtracting each track's own first tfdt independently
+	// pulled audio ahead of video whenever audio started earlier).
 	var videoTimeBase uint64
 	var audioTimeBase uint64
+	var videoTimescale uint32
+	var audioTimescale uint32
 	videoBaseSet := false
 	audioBaseSet := false
+	basesAligned := false
+	alignBases := func() {
+		if basesAligned || !videoBaseSet || !audioBaseSet || videoTimescale == 0 || audioTimescale == 0 {
+			return
+		}
+		aligned := computeAlignedMinTimes(
+			map[uint32]uint64{1: videoTimeBase, 2: audioTimeBase},
+			map[uint32]uint32{1: videoTimescale, 2: audioTimescale},
+		)
+		videoTimeBase = aligned[1]
+		audioTimeBase = aligned[2]
+		basesAligned = true
+	}
 
 	for {
 		// Fetch video playlist
@@ -1137,6 +1155,12 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 
 		// Write combined init once we have both init segments
 		if !initWritten && videoInitBytes != nil && audioInitBytes != nil {
+			if ts := extractInitTimescale(videoInitBytes); ts > 0 {
+				videoTimescale = ts
+			}
+			if ts := extractInitTimescale(audioInitBytes); ts > 0 {
+				audioTimescale = ts
+			}
 			combined, err := buildCombinedInit(videoInitBytes, audioInitBytes)
 			if err != nil {
 				return fmt.Errorf("build combined init: %w", err)
@@ -1254,6 +1278,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 							if t, ok := extractMoofFirstTfdt(segBytes); ok {
 								videoTimeBase = t
 								videoBaseSet = true
+								alignBases()
 							}
 						}
 						segBytes = shiftSegmentTfdt(segBytes, 1, videoTimeBase)
@@ -1286,6 +1311,7 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 							if t, ok := extractMoofFirstTfdt(segBytes); ok {
 								audioTimeBase = t
 								audioBaseSet = true
+								alignBases()
 								if server.Config.Debug {
 									fmt.Printf("[DEBUG] muxed: audio base=%d\n", audioTimeBase)
 								}
@@ -1307,14 +1333,22 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 			continue
 		}
 
-		// Merge Stripchat by actual fragment decode time rather than playlist index.
+		// Merge Stripchat by actual fragment decode time (in seconds, not raw
+		// per-track ticks) rather than playlist index.
 		type pendingSeg struct {
 			track    string
-			time     uint64
+			timeSec  float64
 			duration float64
 			data     []byte
 		}
 		var pending []pendingSeg
+		type rawSeg struct {
+			track    string
+			rawTfdt  uint64
+			duration float64
+			data     []byte
+		}
+		var rawBatch []rawSeg
 
 		for _, vseg := range newVideoSegs {
 			vsegURL := vseg.url
@@ -1338,15 +1372,9 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 				videoTimeBase = rawTfdt
 				videoBaseSet = true
 			}
-
-			normalisedTime := rawTfdt
-			if videoBaseSet && rawTfdt >= videoTimeBase {
-				normalisedTime = rawTfdt - videoTimeBase
-			}
-			segBytes = shiftSegmentTfdt(segBytes, 1, videoTimeBase)
-			pending = append(pending, pendingSeg{
+			rawBatch = append(rawBatch, rawSeg{
 				track:    "video",
-				time:     normalisedTime,
+				rawTfdt:  rawTfdt,
 				duration: vseg.duration,
 				data:     segBytes,
 			})
@@ -1377,28 +1405,53 @@ func (p *Playlist) watchMuxedSegments(ctx context.Context, handler WatchHandler)
 					fmt.Printf("[DEBUG] muxed: audio base=%d\n", audioTimeBase)
 				}
 			}
-
-			normalisedTime := rawTfdt
-			if audioBaseSet && rawTfdt >= audioTimeBase {
-				normalisedTime = rawTfdt - audioTimeBase
-			}
-			if server.Config.Debug && ok {
-				fmt.Printf("[DEBUG] muxed: audio seg dur=%.3f raw_tfdt=%d norm=%d\n", aseg.duration, rawTfdt, normalisedTime)
-			}
-
 			segBytes = rewriteAudioMoofTrackID(segBytes)
-			segBytes = shiftSegmentTfdt(segBytes, 2, audioTimeBase)
-			pending = append(pending, pendingSeg{
+			rawBatch = append(rawBatch, rawSeg{
 				track:    "audio",
-				time:     normalisedTime,
+				rawTfdt:  rawTfdt,
 				duration: 0,
 				data:     segBytes,
 			})
 		}
 
+		// Align both tracks to the shared earliest start time BEFORE shifting
+		// any segment in this batch so the real A/V offset is never erased.
+		alignBases()
+		for _, rs := range rawBatch {
+			var norm uint64
+			var timeSec float64
+			if rs.track == "video" {
+				if rs.rawTfdt >= videoTimeBase {
+					norm = rs.rawTfdt - videoTimeBase
+				}
+				if videoTimescale > 0 {
+					timeSec = float64(norm) / float64(videoTimescale)
+				} else {
+					timeSec = float64(norm)
+				}
+				rs.data = shiftSegmentTfdt(rs.data, 1, videoTimeBase)
+			} else {
+				if rs.rawTfdt >= audioTimeBase {
+					norm = rs.rawTfdt - audioTimeBase
+				}
+				if audioTimescale > 0 {
+					timeSec = float64(norm) / float64(audioTimescale)
+				} else {
+					timeSec = float64(norm)
+				}
+				rs.data = shiftSegmentTfdt(rs.data, 2, audioTimeBase)
+			}
+			pending = append(pending, pendingSeg{
+				track:    rs.track,
+				timeSec:  timeSec,
+				duration: rs.duration,
+				data:     rs.data,
+			})
+		}
+
 		sort.SliceStable(pending, func(i, j int) bool {
-			if pending[i].time != pending[j].time {
-				return pending[i].time < pending[j].time
+			if pending[i].timeSec != pending[j].timeSec {
+				return pending[i].timeSec < pending[j].timeSec
 			}
 			return pending[i].track < pending[j].track
 		})

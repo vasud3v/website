@@ -352,6 +352,112 @@ type tfdtPatch struct {
 	trackID    uint32 // which track this tfdt belongs to
 }
 
+// extractMoovTrackTimescales reads track_id -> mdhd timescale from a moov
+// box payload so all tracks can be aligned to a single shared origin in seconds.
+func extractMoovTrackTimescales(moovContent []byte) map[uint32]uint32 {
+	out := map[uint32]uint32{}
+	for pos := 0; pos+8 <= len(moovContent); {
+		size := int(binary.BigEndian.Uint32(moovContent[pos : pos+4]))
+		if size < 8 || pos+size > len(moovContent) {
+			break
+		}
+		if string(moovContent[pos+4:pos+8]) == "trak" {
+			trak := moovContent[pos+8 : pos+size]
+			var trackID, timescale uint32
+			for tp := 0; tp+8 <= len(trak); {
+				tsize := int(binary.BigEndian.Uint32(trak[tp : tp+4]))
+				if tsize < 8 || tp+tsize > len(trak) {
+					break
+				}
+				ttype := string(trak[tp+4 : tp+8])
+				tbody := trak[tp+8 : tp+tsize]
+				switch ttype {
+				case "tkhd":
+					if len(tbody) >= 24 {
+						if tbody[0] == 1 && len(tbody) >= 24 {
+							trackID = binary.BigEndian.Uint32(tbody[20:24])
+						} else if tbody[0] == 0 && len(tbody) >= 16 {
+							trackID = binary.BigEndian.Uint32(tbody[12:16])
+						}
+					}
+				case "mdia":
+					for mp := 0; mp+8 <= len(tbody); {
+						msize := int(binary.BigEndian.Uint32(tbody[mp : mp+4]))
+						if msize < 8 || mp+msize > len(tbody) {
+							break
+						}
+						if string(tbody[mp+4:mp+8]) == "mdhd" {
+							mdhd := tbody[mp+8 : mp+msize]
+							if len(mdhd) >= 16 && mdhd[0] == 0 {
+								timescale = binary.BigEndian.Uint32(mdhd[12:16])
+							} else if len(mdhd) >= 24 && mdhd[0] == 1 {
+								timescale = binary.BigEndian.Uint32(mdhd[20:24])
+							}
+						}
+						mp += msize
+					}
+				}
+				tp += tsize
+			}
+			if trackID > 0 && timescale > 0 {
+				out[trackID] = timescale
+			}
+		}
+		pos += size
+	}
+	return out
+}
+
+// extractInitTimescale returns the first non-zero mdhd timescale found inside
+// a fragmented MP4 init segment (ftyp+moov). Returns 0 if none is found.
+func extractInitTimescale(initBytes []byte) uint32 {
+	for pos := 0; pos+8 <= len(initBytes); {
+		size := int(binary.BigEndian.Uint32(initBytes[pos : pos+4]))
+		if size < 8 || pos+size > len(initBytes) {
+			break
+		}
+		if string(initBytes[pos+4:pos+8]) == "moov" {
+			for _, ts := range extractMoovTrackTimescales(initBytes[pos+8 : pos+size]) {
+				if ts > 0 {
+					return ts
+				}
+			}
+		}
+		pos += size
+	}
+	return 0
+}
+
+// computeAlignedMinTimes converts each track's minimum tfdt into a single
+// shared origin (the earliest track start time in seconds) so subtracting
+// baseMediaDecodeTime never erases a real A/V offset. Falls back to the
+// original per-track minimums if any track lacks a valid timescale.
+func computeAlignedMinTimes(minTimes map[uint32]uint64, timescales map[uint32]uint32) map[uint32]uint64 {
+	if len(minTimes) < 2 {
+		return minTimes
+	}
+	globalMinSec := -1.0
+	for id, mt := range minTimes {
+		ts := timescales[id]
+		if ts == 0 {
+			return minTimes
+		}
+		sec := float64(mt) / float64(ts)
+		if globalMinSec < 0 || sec < globalMinSec {
+			globalMinSec = sec
+		}
+	}
+	aligned := make(map[uint32]uint64, len(minTimes))
+	for id, mt := range minTimes {
+		base := uint64(globalMinSec * float64(timescales[id]))
+		if base > mt {
+			base = mt
+		}
+		aligned[id] = base
+	}
+	return aligned
+}
+
 // BuildSeekIndex scans a completed fragmented MP4 file, normalises tfdt
 // decode times to start from zero (so VLC displays correct timestamps
 // instead of the live-stream's wall-clock offset, e.g. "44:00"), builds an
@@ -377,6 +483,7 @@ func BuildSeekIndex(path string) error {
 	}
 
 	trackEntries := map[uint32][]tfraEntry{} // track_id -> entries
+	trackTimescales := map[uint32]uint32{}   // track_id -> mdhd timescale
 	var patches []tfdtPatch
 
 	// Pass 1: walk top-level boxes by reading 8-byte headers and seeking.
@@ -395,6 +502,17 @@ func BuildSeekIndex(path string) error {
 
 		if boxType == "mfra" {
 			return nil // already indexed
+		}
+
+		if boxType == "moov" {
+			moovData := make([]byte, size-8)
+			if _, err := f.ReadAt(moovData, pos+8); err == nil {
+				for id, ts := range extractMoovTrackTimescales(moovData) {
+					if ts > 0 {
+						trackTimescales[id] = ts
+					}
+				}
+			}
 		}
 
 		if boxType == "moof" {
@@ -429,6 +547,12 @@ func BuildSeekIndex(path string) error {
 		}
 		minTimes[id] = min
 	}
+
+	// Align all tracks to a single shared wall-clock origin (in seconds)
+	// instead of subtracting each track's own minimum independently: when
+	// audio starts before video (common on LL-HLS), per-track subtraction
+	// erases the real offset and bakes audio ahead of video into the file.
+	minTimes = computeAlignedMinTimes(minTimes, trackTimescales)
 
 	// Pass 2: patch tfdt values in-place using pwrite (no full-file rewrite).
 	for _, p := range patches {
