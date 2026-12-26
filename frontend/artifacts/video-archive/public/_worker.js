@@ -4097,7 +4097,7 @@ async function handleApi(request, env, url, ctx) {
     // cached clients resolve cleanly.
     targetUrl = targetUrl
       .replace(/^(https?:\/\/[^/]*?)hfdqcn\.cn(?=[/:?#]|$)/i, "$1bnghgs.cn")
-      .replace(/^(https?:\/\/)(?:[^/]*\.)?sxtmo\.com(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com")
+      .replace(/^(https?:\/\/)(?:[^/]*\.)?(?:sxtmo\.com|hkyy0833\.com)(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com")
       .replace(/^(https?:\/\/)(?:www\.)?mydesi\.sbs(?=\/wp-content\/uploads\/)/i, "https://cdn.mydesi.sbs");
 
     try {
@@ -5792,7 +5792,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     // cached clients play cleanly without 530 errors.
     streamUpstreamUrl = streamUpstreamUrl
       .replace(/^(https?:\/\/[^/]*?)hfdqcn\.cn(?=[/:?#]|$)/i, "$1bnghgs.cn")
-      .replace(/^(https?:\/\/)(?:[^/]*\.)?sxtmo\.com(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com");
+      .replace(/^(https?:\/\/)(?:[^/]*\.)?(?:sxtmo\.com|hkyy0833\.com)(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com");
 
     // Scale guard: this route is a public proxy endpoint. Without a host
     // allowlist it is an open anonymizing proxy that bots will abuse at
