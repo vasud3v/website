@@ -5769,7 +5769,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       "taobao-cdn.com", "supjav.com", "supremejav.com", "clicknplay.to",
       "sheeshfans.com", "influencersgonewild.com",
       "influencersgonewild.net", "mmsvibex.fit", "voyeur-house.org",
-      "spicymms.com", "indianbfclips.com", "desibp.cam", "mydesi.sbs", "mydesi.rest", "mastiraja.tv", "mastiraja.io", "viralmms.net", "samusar.com",
+      "spicymms.com", "indianbfclips.com", "desibp.cam", "mydesi.sbs", "mydesi.rest", "mastiraja.tv", "mastiraja.io", "mastiraja.hot", "viralmms.net", "samusar.com",
       "desi49.vip", "desi49.buzz", "masahub.cc", "aamchor.com", "xxxviral.org", "lulu.st", "streamhls.to",
       "reallifecam.to", "reallifecams.net", "hotscopes.net", "nowplay.to",
       // onlyfans sources added 2026-11-27 (referer-locked / public mp4)
