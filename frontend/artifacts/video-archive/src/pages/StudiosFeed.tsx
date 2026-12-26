@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useLocation, useSearch } from "wouter";
 import { Layout } from "@/components/Layout";
 import { getSavedPaginationProgress, savePaginationProgress } from "@/lib/pagination-progress";
@@ -71,15 +71,17 @@ export default function StudiosFeed({ site: siteProp }: { site?: string }) {
   const [debouncedSearch, setDebouncedSearch] = useState<string>(initialSearch);
   const [sortOpen, setSortOpen] = useState(false);
 
+  const lastWrittenSearchRef = useRef<string | null>(null);
+
   const updateUrl = useCallback(
-    (site: string, cat: string, page: number, sort: StudiosSortOption, search: string) => {
+    (cat: string, page: number, sort: StudiosSortOption, search: string) => {
       const params = new URLSearchParams();
-      if (site !== "madouer") params.set("site", site);
       if (cat !== "all") params.set("cat", cat);
       if (page > 1) params.set("page", page.toString());
       if (sort !== "newest") params.set("sort", sort);
       if (search) params.set("q", search);
       const queryString = params.toString();
+      lastWrittenSearchRef.current = queryString;
       setLocation(`/chinese/${activeSite}${queryString ? `?${queryString}` : ""}`, { replace: true });
     },
     [setLocation, activeSite]
@@ -89,14 +91,20 @@ export default function StudiosFeed({ site: siteProp }: { site?: string }) {
     savePaginationProgress(feedKey, currentPage);
   }, [feedKey, currentPage]);
 
-  // Sync state if URL query params change externally (browser back/forward)
+  // Sync state if URL query params change externally (browser back/forward).
+  // Skip when the change originated from our own updateUrl() call to avoid a
+  // ping-pong loop when restoring savedPaginationProgress (React error #185).
   useEffect(() => {
+    const normalized = searchString.startsWith("?") ? searchString.slice(1) : searchString;
+    if (lastWrittenSearchRef.current !== null && normalized === lastWrittenSearchRef.current) {
+      return;
+    }
     const params = new URLSearchParams(searchString);
     const p = parseInt(params.get("page") || "1", 10);
     if (p > 0 && p !== currentPage) {
       setCurrentPage(p);
     }
-  }, [searchString]);
+  }, [searchString]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -110,8 +118,8 @@ export default function StudiosFeed({ site: siteProp }: { site?: string }) {
   }, [searchQuery, debouncedSearch, feedKey]);
 
   useEffect(() => {
-    updateUrl(activeSite, activeCategory, currentPage, activeSort, debouncedSearch);
-  }, [activeSite, activeCategory, currentPage, activeSort, debouncedSearch, updateUrl]);
+    updateUrl(activeCategory, currentPage, activeSort, debouncedSearch);
+  }, [activeCategory, currentPage, activeSort, debouncedSearch, updateUrl]);
 
   const { data, isLoading, isError, refetch } = useStudiosVideos({
     site: activeSite,

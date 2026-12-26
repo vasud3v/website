@@ -8,7 +8,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, apikey, Range, Prefer, X-Client-Info",
-  "Access-Control-Expose-Headers": "Content-Range, Content-Length, ETag",
+  "Access-Control-Expose-Headers": "Content-Range, Content-Length, ETag, X-Live-Seg, Server-Timing",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -4078,7 +4078,8 @@ async function handleApi(request, env, url, ctx) {
     // cached clients resolve cleanly.
     targetUrl = targetUrl
       .replace(/^(https?:\/\/[^/]*?)hfdqcn\.cn(?=[/:?#]|$)/i, "$1bnghgs.cn")
-      .replace(/^(https?:\/\/)(?:[^/]*\.)?sxtmo\.com(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com");
+      .replace(/^(https?:\/\/)(?:[^/]*\.)?sxtmo\.com(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com")
+      .replace(/^(https?:\/\/)(?:www\.)?mydesi\.sbs(?=\/wp-content\/uploads\/)/i, "https://tdn.mydesi.rest");
 
     try {
       const targetObj = new URL(targetUrl);
@@ -4189,6 +4190,7 @@ async function handleApi(request, env, url, ctx) {
         if (hit) {
           const headers = new Headers(hit.headers);
           headers.set("Access-Control-Allow-Origin", "*");
+          headers.set("Access-Control-Expose-Headers", "X-Live-Seg, Server-Timing");
           headers.set("X-Live-Seg", "edge-hit");
           headers.set("Server-Timing", `live-seg;desc="edge-hit";dur=${Date.now() - hitT0}`);
           if (ctx) scheduleSegmentReadAhead(targetObj.toString(), null, (p) => ctx.waitUntil(p));
@@ -4199,6 +4201,7 @@ async function handleApi(request, env, url, ctx) {
         if (segRes) {
           const headers = new Headers(segRes.headers);
           headers.set("Access-Control-Allow-Origin", "*");
+          headers.set("Access-Control-Expose-Headers", "X-Live-Seg, Server-Timing");
           headers.set("X-Live-Seg", "fetched");
           headers.set("Server-Timing", `live-seg;desc="origin";dur=${Date.now() - fetchT0}`);
           if (ctx) scheduleSegmentReadAhead(targetObj.toString(), null, (p) => ctx.waitUntil(p));
@@ -5891,7 +5894,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       } else if (targetObj.hostname.includes("indianbfclips")) {
         referer = "https://www.indianbfclips.com/";
       } else if (targetObj.hostname.includes("mydesi")) {
-        referer = "https://mydesi.sbs/";
+        referer = "https://mydesi.rest/";
       } else if (targetObj.hostname.includes("samusar")) {
         referer = "https://www.samusar.com/";
       } else if (targetObj.hostname.includes("nowplay")) {

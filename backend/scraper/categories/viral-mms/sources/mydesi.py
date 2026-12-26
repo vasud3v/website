@@ -1,4 +1,4 @@
-"""Source adapter for MyDesi (https://mydesi.sbs)."""
+"""Source adapter for MyDesi (https://mydesi.rest)."""
 import re
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -17,7 +17,7 @@ from .base import (
     verify_stream_alive,
 )
 
-BASE_URL = "https://mydesi.sbs"
+BASE_URL = "https://mydesi.rest"
 SOURCE_NAME = "mydesi"
 _SESSION = cf_requests.Session()
 
