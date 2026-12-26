@@ -151,7 +151,7 @@ export function useMyanmarRelatedVideos(
           p_category: null,
           p_search: null,
           p_sort: "newest",
-          p_limit: Math.max(limit * 3, 24),
+          p_limit: Math.max(limit * 6, 48),
           p_offset: 0,
         });
         if (error) throw error;

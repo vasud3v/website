@@ -253,6 +253,7 @@ export interface UseStudiosVideosOptions {
   sort?: StudiosSortOption;
   limit?: number;
   page?: number;
+  includeCount?: boolean;
 }
 
 /**
@@ -268,9 +269,10 @@ export function useStudiosVideos(options: UseStudiosVideosOptions = {}) {
     sort = "newest",
     limit = 24,
     page = 1,
+    includeCount = true,
   } = options;
   const offset = Math.max(0, (page - 1) * limit);
-  const queryKey = ["studios-videos", { site, category, tag, search, sort, limit, page }];
+  const queryKey = ["studios-videos", { site, category, tag, search, sort, limit, page, includeCount }];
 
   return useQuery({
     queryKey,
@@ -289,7 +291,7 @@ export function useStudiosVideos(options: UseStudiosVideosOptions = {}) {
 
       const [itemsResp, countResp] = await Promise.all([
         sb.rpc(`scraper_get_${site}_videos`, { ...rpcParams, p_sort: sort, p_limit: limit, p_offset: offset }),
-        sb.rpc(`scraper_count_${site}_videos`, rpcParams),
+        includeCount ? sb.rpc(`scraper_count_${site}_videos`, rpcParams) : Promise.resolve({ data: 0, error: null }),
       ]);
 
       if (itemsResp.error) throw itemsResp.error;

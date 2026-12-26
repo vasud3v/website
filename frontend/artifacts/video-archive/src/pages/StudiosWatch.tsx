@@ -62,8 +62,9 @@ export default function StudiosWatch({ site: siteProp }: { site?: string }) {
   const { data: relatedPool } = useStudiosVideos({
     site: video?.source_site || site,
     category: video?.region || undefined,
-    limit: 24,
+    limit: 48,
     page: 1,
+    includeCount: false,
   });
 
   const related = useMemo(

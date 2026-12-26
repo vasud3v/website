@@ -43,6 +43,7 @@ export default function Porna91Watch() {
     category: video?.category_id || undefined,
     limit: 48,
     sort: "newest",
+    includeCount: false,
   });
 
   const [isSaved, setIsSaved] = useState(false);

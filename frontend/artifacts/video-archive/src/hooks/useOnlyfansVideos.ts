@@ -178,7 +178,7 @@ export function useOnlyfansRelatedVideos(
         p_category: null,
         p_search: null,
         p_sort: "newest",
-        p_limit: Math.max(limit * 4, 32),
+        p_limit: Math.max(limit * 6, 60),
         p_offset: 0,
       });
       if (error) throw error;

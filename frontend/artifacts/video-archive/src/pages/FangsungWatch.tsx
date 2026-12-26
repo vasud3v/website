@@ -60,8 +60,9 @@ export default function FangsungWatch() {
   const { data: video, isLoading, error } = useFangsungVideoById(id);
   const { data: relatedPool } = useFangsungVideos({
     category: video?.region || undefined,
-    limit: 24,
+    limit: 48,
     page: 1,
+    includeCount: false,
   });
 
   const related = useMemo(

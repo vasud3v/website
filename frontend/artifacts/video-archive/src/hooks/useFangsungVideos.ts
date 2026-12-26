@@ -61,6 +61,7 @@ export interface UseFangsungVideosOptions {
   sort?: FangsungSortOption;
   limit?: number;
   page?: number;
+  includeCount?: boolean;
 }
 
 /**
@@ -75,9 +76,10 @@ export function useFangsungVideos(options: UseFangsungVideosOptions = {}) {
     sort = "newest",
     limit = 24,
     page = 1,
+    includeCount = true,
   } = options;
   const offset = Math.max(0, (page - 1) * limit);
-  const queryKey = ["fangsung-videos", { category, tag, search, sort, limit, page }];
+  const queryKey = ["fangsung-videos", { category, tag, search, sort, limit, page, includeCount }];
 
   return useQuery({
     queryKey,
@@ -98,7 +100,7 @@ export function useFangsungVideos(options: UseFangsungVideosOptions = {}) {
 
       const [itemsResp, countResp] = await Promise.all([
         sb.rpc("scraper_get_fangsung_videos", { ...rpcParams, p_sort: sort, p_limit: limit, p_offset: offset }),
-        sb.rpc("scraper_count_fangsung_videos", rpcParams),
+        includeCount ? sb.rpc("scraper_count_fangsung_videos", rpcParams) : Promise.resolve({ data: 0, error: null }),
       ]);
 
       if (itemsResp.error) throw itemsResp.error;

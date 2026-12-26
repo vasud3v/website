@@ -131,6 +131,7 @@ export interface UseChineseVideosOptions {
   sort?: ChineseSortOption;
   limit?: number;
   page?: number;
+  includeCount?: boolean;
 }
 
 /**
@@ -147,9 +148,10 @@ export function useChineseVideos(options: UseChineseVideosOptions = {}) {
     sort = "newest",
     limit = 24,
     page = 1,
+    includeCount = true,
   } = options;
   const offset = Math.max(0, (page - 1) * limit);
-  const queryKey = ["chinese-videos", { group, contentType, category, search, sort, limit, page }];
+  const queryKey = ["chinese-videos", { group, contentType, category, search, sort, limit, page, includeCount }];
 
   return useQuery({
     queryKey,
@@ -175,7 +177,7 @@ export function useChineseVideos(options: UseChineseVideosOptions = {}) {
 
       const [itemsResp, countResp] = await Promise.all([
         sb.rpc("scraper_get_chinese_videos", { ...rpcParams, p_sort: sort, p_limit: limit, p_offset: offset }),
-        sb.rpc("scraper_count_chinese_videos", rpcParams),
+        includeCount ? sb.rpc("scraper_count_chinese_videos", rpcParams) : Promise.resolve({ data: 0, error: null }),
       ]);
 
       if (itemsResp.error) throw itemsResp.error;

@@ -40,6 +40,7 @@ export default function Tanhua911Watch() {
     category: video?.categories?.[0] || undefined,
     limit: 48,
     sort: "newest",
+    includeCount: false,
   });
 
   const [isSaved, setIsSaved] = useState(false);

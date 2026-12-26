@@ -55,8 +55,9 @@ export default function VoyeurhouseWatch() {
 
   const { data: relatedPool } = useVoyeurhouseVideos({
     site,
-    limit: 32,
+    limit: 48,
     page: 1,
+    includeCount: false,
   });
   const related = useMemo(
     () => rankRelatedVideos(video, relatedPool?.items || [], 8),

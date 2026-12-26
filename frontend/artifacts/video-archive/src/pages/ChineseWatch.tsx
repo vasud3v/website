@@ -66,8 +66,9 @@ export default function ChineseWatch() {
   const { data: video, isLoading, error } = useChineseVideoById(id);
   const { data: relatedPool } = useChineseVideos({
     category: video?.category_id || undefined,
-    limit: 24,
+    limit: 48,
     page: 1,
+    includeCount: false,
   });
 
   const related = useMemo(

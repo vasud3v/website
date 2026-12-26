@@ -65,6 +65,7 @@ export interface UseTanhua911VideosOptions {
   sort?: Tanhua911SortOption;
   limit?: number;
   page?: number;
+  includeCount?: boolean;
 }
 
 /**
@@ -79,9 +80,10 @@ export function useTanhua911Videos(options: UseTanhua911VideosOptions = {}) {
     sort = "newest",
     limit = 24,
     page = 1,
+    includeCount = true,
   } = options;
   const offset = Math.max(0, (page - 1) * limit);
-  const queryKey = ["tanhua911-videos", { category, tag, search, sort, limit, page }];
+  const queryKey = ["tanhua911-videos", { category, tag, search, sort, limit, page, includeCount }];
 
   return useQuery({
     queryKey,
@@ -102,7 +104,7 @@ export function useTanhua911Videos(options: UseTanhua911VideosOptions = {}) {
 
       const [itemsResp, countResp] = await Promise.all([
         sb.rpc("scraper_get_tanhua911_videos", { ...rpcParams, p_sort: sort, p_limit: limit, p_offset: offset }),
-        sb.rpc("scraper_count_tanhua911_videos", rpcParams),
+        includeCount ? sb.rpc("scraper_count_tanhua911_videos", rpcParams) : Promise.resolve({ data: 0, error: null }),
       ]);
 
       if (itemsResp.error) throw itemsResp.error;

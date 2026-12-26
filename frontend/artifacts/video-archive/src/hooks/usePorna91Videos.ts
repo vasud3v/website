@@ -27,6 +27,7 @@ export interface UsePorna91VideosOptions {
   sort?: Porna91SortOption;
   limit?: number;
   page?: number;
+  includeCount?: boolean;
 }
 
 /**
@@ -41,9 +42,10 @@ export function usePorna91Videos(options: UsePorna91VideosOptions = {}) {
     sort = "newest",
     limit = 24,
     page = 1,
+    includeCount = true,
   } = options;
   const offset = Math.max(0, (page - 1) * limit);
-  const queryKey = ["porna91-videos", { category, search, sort, limit, page }];
+  const queryKey = ["porna91-videos", { category, search, sort, limit, page, includeCount }];
 
   return useQuery({
     queryKey,
@@ -64,7 +66,7 @@ export function usePorna91Videos(options: UsePorna91VideosOptions = {}) {
 
       const [itemsResp, countResp] = await Promise.all([
         sb.rpc("scraper_get_chinese_videos", { ...rpcParams, p_sort: sort, p_limit: limit, p_offset: offset }),
-        sb.rpc("scraper_count_chinese_videos", rpcParams),
+        includeCount ? sb.rpc("scraper_count_chinese_videos", rpcParams) : Promise.resolve({ data: 0, error: null }),
       ]);
 
       if (itemsResp.error) throw itemsResp.error;

@@ -105,12 +105,13 @@ export interface UseVoyeurhouseVideosOptions {
   sort?: VoyeurhouseSortOption;
   limit?: number;
   page?: number;
+  includeCount?: boolean;
 }
 
 export function useVoyeurhouseVideos(options: UseVoyeurhouseVideosOptions = {}) {
-  const { site, tag, category, search, sort = "newest", limit = 24, page = 1 } = options;
+  const { site, tag, category, search, sort = "newest", limit = 24, page = 1, includeCount = true } = options;
   const offset = Math.max(0, (page - 1) * limit);
-  const queryKey = ["voyeurhouse-videos", { site, tag, category, search, sort, limit, page }];
+  const queryKey = ["voyeurhouse-videos", { site, tag, category, search, sort, limit, page, includeCount }];
 
   return useQuery({
     queryKey,
@@ -136,7 +137,7 @@ export function useVoyeurhouseVideos(options: UseVoyeurhouseVideosOptions = {}) 
 
       const [itemsResp, countResp] = await Promise.all([
         sb.rpc(rpc.list, { ...rpcParams, p_sort: sort, p_limit: limit, p_offset: offset }),
-        sb.rpc(rpc.count, rpcParams),
+        includeCount ? sb.rpc(rpc.count, rpcParams) : Promise.resolve({ data: 0, error: null }),
       ]);
 
       if (itemsResp.error) throw itemsResp.error;
