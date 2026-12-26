@@ -67,7 +67,7 @@ export function MyanmarCard({ video, site = "buumal", isSaved = false, onToggleS
       className="group relative flex flex-col rounded-2xl bg-card/60 border border-border/40 overflow-hidden hover:border-rose-500/50 hover:shadow-xl hover:shadow-rose-500/5 transition-all duration-300"
       onMouseEnter={() => {
         if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
-        hoverTimeoutRef.current = setTimeout(() => setIsHovered(true), 200);
+        hoverTimeoutRef.current = setTimeout(() => setIsHovered(true), 50);
       }}
       onMouseLeave={() => {
         if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);

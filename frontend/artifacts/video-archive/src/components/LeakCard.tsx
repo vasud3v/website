@@ -50,7 +50,7 @@ export function LeakCard({ video, site, isSaved = false, onToggleSave }: LeakCar
     if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
     hoverTimeoutRef.current = setTimeout(() => {
       setIsHovered(true);
-    }, 200);
+    }, 50);
   };
 
   const handleMouseLeave = () => {

@@ -71,7 +71,7 @@ export function useHoverPreview({
   const [isHovered, setIsHovered] = useState(false);
   const enterTimer = useRef<number | null>(null);
   const viewportElementRef = useRef<HTMLDivElement | null>(null);
-  const intentDelay = 90;
+  const intentDelay = 40;
 
   // The URL used for type detection (unwrapped from the proxy), while loading
   // still uses the proxied `previewUrl`.
