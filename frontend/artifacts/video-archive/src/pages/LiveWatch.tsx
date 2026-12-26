@@ -19,6 +19,26 @@ interface RemuxInfo {
   url?: string;
 }
 
+interface LiveStreamListItem {
+  id: string;
+  title: string;
+  title_en?: string | null;
+  thumbnail_url?: string | null;
+  quality_label?: string | null;
+  has_frame?: boolean;
+}
+
+async function fetchLiveStreamList(): Promise<{ streams: LiveStreamListItem[] }> {
+  const res = await fetch("/api/live/streams");
+  if (!res.ok) throw new Error(`Failed to load live streams (${res.status})`);
+  return res.json();
+}
+
+function qualityRank(label?: string | null): number {
+  const m = label?.match(/(\d+)p/i);
+  return m ? Number(m[1]) : 0;
+}
+
 /** Shared with LiveFeed for hover/mount prefetch (same react-query key,
  *  so a prefetched resolve makes the watch page render instantly). */
 export async function resolveStream(
@@ -102,6 +122,42 @@ export function LiveWatch() {
       cancelled = true;
     };
   }, [probeM3u8]);
+
+  // Reset per-video player state when navigating between recommended live streams.
+  useEffect(() => {
+    setHealedStream(null);
+    setRemuxUrl(null);
+    setRetryNonce(0);
+    setNetInfo(null);
+  }, [id]);
+
+  // Reuse the same cached ["live-streams"] query as LiveFeed for recommendations.
+  const { data: liveListData } = useQuery({
+    queryKey: ["live-streams"],
+    queryFn: fetchLiveStreamList,
+    enabled: !!id,
+    staleTime: 60_000,
+  });
+
+  const currentTitle = healedStream?.title_en || data?.stream?.title_en || "";
+  const recommendedStreams = (() => {
+    const others = (liveListData?.streams ?? []).filter((s) => s.id !== id);
+    if (!others.length) return [];
+    const tokens = new Set(
+      currentTitle.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 4),
+    );
+    return [...others]
+      .sort((a, b) => {
+        const score = (item: LiveStreamListItem) => {
+          const text = (item.title_en || item.title || "").toLowerCase();
+          let overlap = 0;
+          tokens.forEach((t) => { if (text.includes(t)) overlap += 1; });
+          return overlap * 1000 + qualityRank(item.quality_label);
+        };
+        return score(b) - score(a);
+      })
+      .slice(0, 8);
+  })();
 
   if (!id) return <Layout><div className="min-h-screen bg-background" /></Layout>;
   if (isLoading) return <Layout><SkeletonDetailPage /></Layout>;
@@ -203,6 +259,61 @@ export function LiveWatch() {
           <h1 className="text-lg sm:text-xl font-bold tracking-tight mt-4 leading-snug">
             {stream ? stream.title_en || `Live stream #${stream.id}` : ""}
           </h1>
+
+          {recommendedStreams.length > 0 && (
+            <section className="mt-10">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-base sm:text-lg font-bold tracking-tight inline-flex items-center gap-2">
+                  <MonitorPlay size={18} className="text-red-400" />
+                  More Live Now
+                </h2>
+                <Link href="/live">
+                  <span className="text-xs font-medium text-muted-foreground hover:text-amber-400 transition-colors cursor-pointer">
+                    View all
+                  </span>
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                {recommendedStreams.map((item) => {
+                  const thumb = item.has_frame
+                    ? `/api/live/live-thumb/${item.id}${item.thumbnail_url ? `?fallback=${encodeURIComponent(`/api/live/thumb?url=${encodeURIComponent(item.thumbnail_url)}&w=640`)}` : ""}`
+                    : item.thumbnail_url
+                      ? `/api/live/thumb?url=${encodeURIComponent(item.thumbnail_url)}&w=640`
+                      : "";
+                  return (
+                    <Link key={item.id} href={`/live/${item.id}`}>
+                      <div className="group rounded-xl overflow-hidden bg-card border border-border hover:border-red-500/50 transition-colors cursor-pointer">
+                        <div className="relative aspect-video bg-black overflow-hidden">
+                          {thumb ? (
+                            <img
+                              src={thumb}
+                              alt={item.title_en || item.title}
+                              loading="lazy"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                          ) : null}
+                          <span className="absolute top-2 left-2 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-red-600/90 text-white">
+                            <WifiHigh size={10} weight="bold" />
+                            Live
+                          </span>
+                          {item.quality_label && (
+                            <span className="absolute bottom-2 right-2 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-black/75 text-white">
+                              {item.quality_label}
+                            </span>
+                          )}
+                        </div>
+                        <div className="p-2.5">
+                          <p className="text-xs font-medium leading-snug line-clamp-2 text-foreground group-hover:text-amber-400 transition-colors">
+                            {item.title_en || item.title || `Live stream #${item.id}`}
+                          </p>
+                        </div>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </Layout>
