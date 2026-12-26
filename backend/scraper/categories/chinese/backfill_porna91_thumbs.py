@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # backend/
 
 from scraper.db import get_chinese_videos, upsert_chinese_videos_batch
 
-NEW_HOST = "https://new2.hfdqcn.cn"
+NEW_HOST = "https://new2.bnghgs.cn"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 rows = get_chinese_videos(source_site="porna91", limit=500)

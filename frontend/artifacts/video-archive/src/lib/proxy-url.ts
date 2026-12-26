@@ -44,6 +44,7 @@ const NO_PROXY_HOSTS: string[] = [
   // concurrent grid images, trips the card error fallback to placeholders on
   // first visit (measured: whole feeds placeholder on cold cache, 0 on warm).
   "hfdqcn.cn",
+  "bnghgs.cn",
   "buumal.com",
   "img.buumal.com",
   // OnlyFans leak sources: protect against hotlink blocks by loading direct with no-referrer
@@ -258,6 +259,13 @@ export function proxyUrl(url: string | null | undefined): string | null {
     return url;
   }
 
+  // 91porna / 911tanhua rotated their thumbnail CDN from hfdqcn.cn -> bnghgs.cn
+  // (hfdqcn.cn is NXDOMAIN; new2.bnghgs.cn serves the exact same paths).
+  if (parsed.hostname.endsWith(".hfdqcn.cn") || parsed.hostname === "hfdqcn.cn") {
+    parsed.hostname = parsed.hostname.replace(/hfdqcn\.cn$/i, "bnghgs.cn");
+    url = parsed.toString();
+  }
+
   // Some hosts refuse proxied/server fetches entirely — load them directly.
   if (isNoProxyHost(parsed.hostname)) return url;
 
@@ -327,14 +335,16 @@ export function proxyImageUrl(
 
   const base = proxyUrl(upstream);
   if (!base) return null;
+  // Normalize rotated 91porna/911tanhua CDN host so existing DB rows match too.
+  const normalizedUpstream = upstream.replace(/^(https?:\/\/[^/]*?)hfdqcn\.cn(?=[/?#]|$)/i, "$1bnghgs.cn");
   // Direct loads (NO_PROXY_HOSTS / relative / our own API) can't be resized by
   // the server proxy. But catbox-family static raster thumbnails CAN be resized
   // + webp-converted through wsrv.nl's edge (which reaches catbox where our
   // server proxy 502s), giving a resize win plus a shared global edge cache.
   const width = options?.width ?? getAdaptiveImageWidth();
   const format = options?.format ?? "webp";
-  if (base === upstream) {
-    const wsrv = wsrvResizeUrl(upstream, width, format);
+  if (base === normalizedUpstream) {
+    const wsrv = wsrvResizeUrl(normalizedUpstream, width, format);
     if (wsrv) return wsrv;
     // Not resizable through wsrv (animated/mixed content or non-wsrv host that
     // must load direct) — return the direct URL unchanged.

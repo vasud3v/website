@@ -5765,9 +5765,9 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       "cloudfront.net",
       // 911tanhua.com manifests (yd-dkqg-*.tjyyjk.cn) and encrypted keys/segments (*.adjykj.com)
       "tjyyjk.cn", "adjykj.com",
-      // 91porna.com manifests (yd-jhph-hls.bustvg.cn) and keys/segments (*.hfdqcn.cn;
-      // new2.hfdqcn.cn also serves thumbnails for both sources)
-      "bustvg.cn", "hfdqcn.cn",
+      // 91porna.com manifests (yd-jhph-hls.bustvg.cn) and keys/segments (*.bnghgs.cn,
+      // rotated from *.hfdqcn.cn; new2.bnghgs.cn also serves thumbnails for both sources)
+      "bustvg.cn", "hfdqcn.cn", "bnghgs.cn",
     ];
     const hostMatch = streamUpstreamUrl.match(/^https?:\/\/([^/?#]+)/i);
     const reqHost = hostMatch ? hostMatch[1].toLowerCase() : "";
