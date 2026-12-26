@@ -3450,7 +3450,7 @@ function scheduleSegmentReadAhead(segUrl, log, waitUntil) {
 // For .cn live playlists (static VOD loops) keep the raw text briefly, keyed by
 // path (token-stripped), so the player's playlist request is edge-speed. The
 // segment tokens inside stay valid far longer than the short TTL.
-const LIVE_PLAYLIST_TTL_MS = 30_000;
+const LIVE_PLAYLIST_TTL_MS = 3_000;
 
 function isLivePlaylistUrl(o) {
   return /\.m3u8$/i.test(o.pathname) && o.hostname.endsWith(".cn");
@@ -4314,8 +4314,9 @@ async function handleApi(request, env, url, ctx) {
             status: 200,
             headers: {
               "Content-Type": "application/vnd.apple.mpegurl",
-              "Cache-Control": "public, max-age=30",
+              "Cache-Control": "no-cache, max-age=0",
               "Access-Control-Allow-Origin": "*",
+              "Access-Control-Expose-Headers": "X-Live-Seg, Server-Timing, X-Live-Playlist",
               "X-Content-Type-Options": "nosniff",
               "X-Live-Playlist": "edge-hit",
               "Server-Timing": `playlist;desc="edge-hit";dur=${Date.now() - plT0}`,
@@ -4465,7 +4466,7 @@ async function handleApi(request, env, url, ctx) {
           status: 200,
           headers: {
             "Content-Type": "application/vnd.apple.mpegurl",
-            "Cache-Control": "public, max-age=30",
+            "Cache-Control": isLivePlaylistUrl(targetObj) ? "no-cache, max-age=0" : "public, max-age=30",
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Expose-Headers": "X-Live-Seg, Server-Timing, X-Live-Playlist",
             "X-Content-Type-Options": "nosniff",
