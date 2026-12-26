@@ -355,12 +355,19 @@ def resolve_stream(embed_url: str, referer: str, depth: int = 6) -> Tuple[str, s
             if f and "rlct.php" not in f and "a-ads" not in f and "google" not in f and "doubleclick" not in f
         ]
         if not iframes:
-            return "", final_url, False
+            # A readable embed page with zero streams and zero child iframes is
+            # a dead end — except for JS-rendered lockers (dood/vtube/nowplay)
+            # that load the player dynamically in the browser.
+            is_dynamic_locker = bool(
+                DOOD_HOST_RE.search(host_of(final_url))
+                or re.search(r"(?:^|\.)(?:hqq|netu|waaw|nowplay|vidello)\.", host_of(final_url), re.I)
+            )
+            return "", final_url, not is_dynamic_locker
         next_url = absolute(iframes[-1], final_url)
         if not next_url or next_url == url:
             return "", final_url, True
         url, referer = next_url, final_url
-    return "", url, False
+    return "", url, True
 
 
 # ---------------------------------------------------------------------------
@@ -555,8 +562,20 @@ def enrich_detail(card: Dict[str, Any], base_url: str, default_category: str) ->
     else:
         card["full_video_url"] = last_url or embed_url
         card["video_mime_type"] = "embed/iframe"
-        card["status"] = "dead" if is_dead else "active"
-        card["dead_reason"] = "embed_dead" if is_dead else None
+        # Only keep unresolved embeds active if they are known JS-rendered
+        # third-party lockers (hqq/dood/nowplay/vidello); otherwise mark dead
+        # so broken hotscopes/clicknplay links never pollute the feed.
+        final_host = host_of(last_url or embed_url)
+        is_dynamic_locker = bool(
+            DOOD_HOST_RE.search(final_host)
+            or re.search(r"(?:^|\.)(?:hqq|netu|waaw|nowplay|vidello)\.", final_host, re.I)
+        )
+        if is_dead or not is_dynamic_locker:
+            card["status"] = "dead"
+            card["dead_reason"] = "embed_dead"
+        else:
+            card["status"] = "active"
+            card["dead_reason"] = None
         servers.append({
             "name": f"{host_of(last_url or embed_url) or 'Embed'} Embed",
             "server": host_of(last_url or embed_url) or "Embed",
