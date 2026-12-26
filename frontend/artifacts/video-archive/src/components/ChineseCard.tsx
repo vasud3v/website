@@ -19,7 +19,7 @@ export function ChineseCard({ video, isSaved = false, onToggleSave, site }: Chin
 
   const rawThumb = video.clean_thumbnail_url || video.thumbnail_url || "";
   const proxiedThumb = rawThumb.startsWith("http") ? (proxyImageUrl(rawThumb) || rawThumb) : rawThumb;
-  const thumbSrc = imageError ? "/placeholder-thumb.jpg" : (proxiedThumb || "/placeholder-thumb.jpg");
+  const showFallback = imageError || !proxiedThumb;
 
   const watchHref = `/chinese/${site || "95da"}/video/${video.id}`;
   const isTorrent = video.content_type === "torrent";
@@ -42,15 +42,21 @@ export function ChineseCard({ video, isSaved = false, onToggleSave, site }: Chin
     <div className="group relative flex flex-col rounded-2xl bg-card/60 border border-border/40 overflow-hidden hover:border-amber-500/50 hover:shadow-xl hover:shadow-amber-500/5 transition-all duration-300">
       <Link href={watchHref}>
         <div className="relative aspect-[16/10] w-full overflow-hidden bg-muted/40 cursor-pointer">
-          <img
-            src={thumbSrc}
-            alt={chineseDisplayTitle(video)}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onError={() => setImageError(true)}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-          />
+          {showFallback ? (
+            <div className="w-full h-full flex items-center justify-center bg-muted text-muted-foreground/40">
+              <Play size={28} weight="duotone" />
+            </div>
+          ) : (
+            <img
+              src={proxiedThumb}
+              alt={chineseDisplayTitle(video)}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() => setImageError(true)}
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+            />
+          )}
 
           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-80 group-hover:opacity-90 transition-opacity" />
 
