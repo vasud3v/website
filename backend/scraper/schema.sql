@@ -3793,9 +3793,9 @@ BEGIN
       AND tv.status = 'active'
       AND (tv.full_video_url IS NOT NULL AND tv.full_video_url <> '')
     ORDER BY
-        CASE WHEN p_sort = 'newest' THEN COALESCE(tv.published_at, tv.scraped_at) END DESC NULLS LAST,
+        CASE WHEN p_sort = 'newest' THEN tv.scraped_at END DESC NULLS LAST,
         CASE WHEN p_sort = 'quality' THEN tv.quality_score END DESC NULLS LAST,
-        CASE WHEN p_sort = 'oldest' THEN COALESCE(tv.published_at, tv.scraped_at) END ASC NULLS LAST,
+        CASE WHEN p_sort = 'oldest' THEN tv.scraped_at END ASC NULLS LAST,
         tv.scraped_at DESC,
         tv.id DESC
     LIMIT p_limit
