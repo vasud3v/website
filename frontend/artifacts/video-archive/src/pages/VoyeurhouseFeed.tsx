@@ -37,6 +37,9 @@ const SORT_OPTIONS: { id: VoyeurhouseSortOption; label: string }[] = [
 ];
 
 const ITEMS_PER_PAGE = 24;
+// voyeurhouseorg serves exclusively hqq.to embeds (blocked by adblock/captcha
+// gates for most visitors). Keep DB rows intact but hide it from navigation.
+const VISIBLE_VOYEURHOUSE_SITES = VOYEURHOUSE_SITES.filter((s) => s !== "voyeurhouseorg");
 
 export default function VoyeurhouseFeed() {
   const { site: routeSite } = useParams<{ site: string }>();
@@ -157,7 +160,7 @@ export default function VoyeurhouseFeed() {
           </section>
           <section aria-label="Voyeur House source sections" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {VOYEURHOUSE_SITES.map((source) => (
+              {VISIBLE_VOYEURHOUSE_SITES.map((source) => (
                 <Link key={source} href={`/voyeurhouse/${source}`}>
                   <span className="block h-full rounded-2xl border border-border/50 bg-card/60 p-5 hover:border-amber-500/50 hover:bg-card transition-colors">
                     <span className="block text-base font-semibold text-foreground">{VOYEURHOUSE_SITE_LABELS[source]}</span>
@@ -210,7 +213,7 @@ export default function VoyeurhouseFeed() {
                   All sources
                 </span>
               </Link>
-              {VOYEURHOUSE_SITES.map((source) => (
+              {VISIBLE_VOYEURHOUSE_SITES.map((source) => (
                 <Link key={source} href={`/voyeurhouse/${source}`} aria-current={source === site ? "page" : undefined}>
                   <span className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${source === site ? "bg-amber-500 text-white border-amber-500" : "bg-card/60 text-muted-foreground hover:text-foreground border-border/40"}`}>
                     {VOYEURHOUSE_SITE_LABELS[source]}
