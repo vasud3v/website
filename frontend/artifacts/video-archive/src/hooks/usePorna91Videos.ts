@@ -4,22 +4,20 @@ import type { ChineseVideo } from "@/hooks/useChineseVideos";
 
 export type Porna91SortOption = "newest" | "oldest" | "quality";
 
-/** Listing categories scraped from 91porna.com (mirrors the scraper's
- *  categories dict in backend/scraper/categories/chinese/sources/porna91.py). */
+/** Active 91Porna sections that return results from the current archive.
+ *  `ten_minutes` and `twenty_minutes` filter by `duration_seconds` because the
+ *  scraper currently stores only `category_id` values `new_update` and `hd`. */
 export const PORNA91_SECTIONS = [
   { id: "new_update", cn: "最新更新", en: "Newest" },
-  { id: "original", cn: "国产原创", en: "Chinese Original" },
-  { id: "now_month_hot", cn: "本月热门", en: "This Month Hot" },
-  { id: "month_hot", cn: "月度热门", en: "Monthly Hot" },
-  { id: "now_hot", cn: "实时热门", en: "Trending Now" },
-  { id: "play", cn: "正在播放", en: "Now Playing" },
-  { id: "now_month_comment", cn: "本月评论", en: "Most Commented" },
-  { id: "now_month_collect", cn: "本月收藏", en: "Most Collected" },
   { id: "hd", cn: "高清", en: "HD" },
   { id: "ten_minutes", cn: "十分钟以上", en: "10+ Minutes" },
   { id: "twenty_minutes", cn: "二十分钟以上", en: "20+ Minutes" },
-  { id: "max_collect", cn: "大合集", en: "Mega Collections" },
 ] as const;
+
+const DURATION_FILTER_SECONDS: Record<string, number> = {
+  ten_minutes: 600,
+  twenty_minutes: 1200,
+};
 
 export interface UsePorna91VideosOptions {
   category?: string;
@@ -51,8 +49,10 @@ export function usePorna91Videos(options: UsePorna91VideosOptions = {}) {
     queryKey,
     queryFn: async () => {
       const sb = await getSupabase();
-      const p_category =
+      const rawCategory =
         category && category.toLowerCase() !== "all" ? category.trim() : null;
+      const minDuration = rawCategory ? DURATION_FILTER_SECONDS[rawCategory] : undefined;
+      const p_category = minDuration ? null : rawCategory;
       const p_search = search && search.trim().length > 0 ? search.trim() : null;
 
       const rpcParams = {
@@ -63,6 +63,22 @@ export function usePorna91Videos(options: UsePorna91VideosOptions = {}) {
         p_search,
         p_group: null,
       };
+
+      if (minDuration) {
+        const itemsResp = await sb.rpc("scraper_get_chinese_videos", {
+          ...rpcParams,
+          p_sort: sort,
+          p_limit: 500,
+          p_offset: 0,
+        });
+        if (itemsResp.error) throw itemsResp.error;
+        const allItems = Array.from(
+          new Map(((itemsResp.data as ChineseVideo[]) || []).map((v) => [v.id, v])).values(),
+        ).filter((v) => (v.duration_seconds || 0) >= minDuration);
+        const total = allItems.length;
+        const items = allItems.slice(offset, offset + limit);
+        return { items, total, page, totalPages: Math.max(1, Math.ceil(total / limit)), limit };
+      }
 
       const [itemsResp, countResp] = await Promise.all([
         sb.rpc("scraper_get_chinese_videos", { ...rpcParams, p_sort: sort, p_limit: limit, p_offset: offset }),
