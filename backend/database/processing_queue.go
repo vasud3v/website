@@ -566,6 +566,71 @@ func (c *Client) MewPocketPendingFilenames(limit int) ([]string, error) {
 	return out, nil
 }
 
+// RequeueTransientMewPocketFailures automatically moves failed processing_queue
+// jobs whose error was a transient MewPocket/origin outage (HTTP 502/503/504/530,
+// "Could not resolve the file right now") back to pending after a cooldown, so
+// temporary outages self-heal without manual intervention.
+func (c *Client) RequeueTransientMewPocketFailures(cooldown time.Duration, limit int) (int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if cooldown <= 0 {
+		cooldown = 30 * time.Minute
+	}
+	cutoff := time.Now().UTC().Add(-cooldown).Format(time.RFC3339)
+	type failRow struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+	var rows []failRow
+	path := fmt.Sprintf("/processing_queue?select=id,error&status=eq.failed&updated_at=lte.%s&error=ilike.*MewPocket*&order=updated_at.asc&limit=%d",
+		url.QueryEscape(cutoff), limit)
+	if err := c.get(path, &rows); err != nil {
+		return 0, fmt.Errorf("scan transient mewpocket failures: %w", err)
+	}
+	var ids []string
+	for _, r := range rows {
+		m := strings.ToLower(r.Error)
+		if strings.Contains(m, "recording row missing") || strings.Contains(m, "hash mismatch") ||
+			strings.Contains(m, "http 404") || strings.Contains(m, "http 410") {
+			continue
+		}
+		if strings.Contains(m, "http 503") || strings.Contains(m, "http 530") ||
+			strings.Contains(m, "http 502") || strings.Contains(m, "http 504") ||
+			strings.Contains(m, "could not resolve the file") {
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	payload := map[string]any{
+		"status":     "pending",
+		"attempts":   0,
+		"error":      "",
+		"claimed_by": "",
+		"claimed_at": nil,
+	}
+	requeued := 0
+	const batchSize = 25
+	for start := 0; start < len(ids); start += batchSize {
+		end := start + batchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		resp, err := c.requestPrefer("PATCH", "/processing_queue?id=in.("+joinEscaped(ids[start:end])+")", payload, "return=minimal")
+		if err != nil {
+			return requeued, fmt.Errorf("requeue transient mewpocket failures: %w", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return requeued, fmt.Errorf("requeue transient mewpocket failures: HTTP %d", resp.StatusCode)
+		}
+		requeued += end - start
+	}
+	return requeued, nil
+}
+
 // ClaimProcessingJobByName claims one pending job by filename. Returns (nil, nil)
 // when that recording is not queued (already processed, or never queued).
 func (c *Client) ClaimProcessingJobByName(nodeID, filename string) (*ProcessingJob, error) {

@@ -247,9 +247,37 @@ func cachedReadableMasterFilenames(client *database.Client) ([]string, error) {
 }
 
 var mewpocketPriorityCache struct {
-	mu    sync.Mutex
-	at    time.Time
-	names []string
+	mu          sync.Mutex
+	at          time.Time
+	lastRequeue time.Time
+	names       []string
+}
+
+const mewpocketAutoRequeueInterval = 30 * time.Minute
+
+func maybeAutoRequeueMewPocketFailures(client *database.Client, cfg *Config, idx int) {
+	if idx != 0 || strings.TrimSpace(os.Getenv("MEWPOCKET_AUTO_REQUEUE")) == "0" {
+		return
+	}
+	mewpocketPriorityCache.mu.Lock()
+	if !mewpocketPriorityCache.lastRequeue.IsZero() && time.Since(mewpocketPriorityCache.lastRequeue) < mewpocketAutoRequeueInterval {
+		mewpocketPriorityCache.mu.Unlock()
+		return
+	}
+	mewpocketPriorityCache.lastRequeue = time.Now()
+	mewpocketPriorityCache.mu.Unlock()
+
+	n, err := client.RequeueTransientMewPocketFailures(mewpocketAutoRequeueInterval, 50)
+	if err != nil {
+		cfg.Logger.Warn("[%s/w%d] auto-requeue transient MewPocket failures: %v", cfg.NodeID, idx, err)
+		return
+	}
+	if n > 0 {
+		cfg.Logger.Info("[%s/w%d] auto-requeued %d transient MewPocket HTTP 5xx failure(s) back to pending", cfg.NodeID, idx, n)
+		mewpocketPriorityCache.mu.Lock()
+		mewpocketPriorityCache.at = time.Time{} // refresh priority cache immediately
+		mewpocketPriorityCache.mu.Unlock()
+	}
 }
 
 func cachedMewPocketPendingFilenames(client *database.Client) ([]string, error) {
@@ -296,6 +324,7 @@ func claimMewPocketPriorityJob(client *database.Client, cfg *Config, idx int) *d
 		return nil
 	}
 	if len(names) == 0 {
+		maybeAutoRequeueMewPocketFailures(client, cfg, idx)
 		return nil
 	}
 	start := (idx*7 + int(time.Now().UnixNano()&0xff)) % len(names)
