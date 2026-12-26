@@ -1,11 +1,10 @@
--- Ensure tanhua911 'newest' sort shows latest scraped/added rows first
--- (matching all other isolated category RPCs: viral_mms, mydesi, spicymms,
--- desi49, indianbfclips, japanese, myanmar, samusar, onlyfans, voyeurhouse,
--- hotscopes*, reallifecamto, chinese, fangsung, studios).
+-- Ensure tanhua911 'newest' / 'oldest' sort by scraped_at (matching all other
+-- isolated category RPCs). Parameter signature matches useTanhua911Videos.ts:
+-- (p_source_site, p_content_type, p_category, p_tag, p_search, p_sort, p_limit, p_offset).
 
 CREATE OR REPLACE FUNCTION public.scraper_get_tanhua911_videos(
     p_source_site text DEFAULT NULL,
-    p_region text DEFAULT NULL,
+    p_content_type text DEFAULT NULL,
     p_category text DEFAULT NULL,
     p_tag text DEFAULT NULL,
     p_search text DEFAULT NULL,
@@ -24,9 +23,7 @@ BEGIN
     SELECT tv.*
     FROM scraper.tanhua911_videos tv
     WHERE (p_source_site IS NULL OR tv.source_site = p_source_site)
-      AND (p_region IS NULL OR lower(trim(p_region)) = 'all'
-           OR tv.region = trim(p_region)
-           OR lower(COALESCE(tv.region_en, '')) = lower(trim(p_region)))
+      AND (p_content_type IS NULL OR lower(trim(p_content_type)) = 'all' OR lower(COALESCE(tv.content_type, '')) = lower(trim(p_content_type)))
       AND (p_category IS NULL OR lower(trim(p_category)) = 'all' OR tv.categories @> ARRAY[lower(trim(p_category))]
            OR lower(trim(p_category)) = lower(COALESCE(tv.region_en, ''))
            OR tv.region = trim(p_category))
