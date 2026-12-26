@@ -269,8 +269,11 @@ export const VideoCard = memo(function VideoCard({ recording, showRemove, onRemo
   const spriteAvailable = !!spriteUrl;
   const previewAvailable = !!previewUrl;
 
-  const usePreviewChain = previewAvailable && mediaFail !== "all";
   const useSprite = spriteAvailable && !spriteFailed;
+  // Prefer the sprite sheet on hover instead of downloading both a ~300 KB
+  // sprite and a ~440 KB+ animated WebP (or slow catbox preview) at once.
+  // Animated preview loads only when no usable sprite is available.
+  const usePreviewChain = previewAvailable && mediaFail !== "all" && !useSprite;
 
   const originalPreviewUrl = getOriginalUrl(previewUrl) ?? previewUrl;
   const isCatboxPreview = /catbox\.moe/i.test(originalPreviewUrl ?? "");

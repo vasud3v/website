@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useMemo, useRef, memo } from "react";
 import { cn } from "@/lib/utils";
 import { isConnectionConstrained, resolveImageWidth, type ThumbnailTier } from "@/lib/connection";
 import { proxyImageUrl, isHttp2ResetHost, extractOriginalFromWsrv, markWsrvFailedForHost } from "@/lib/proxy-url";
-import { acquireHostConcurrency, cacheImage } from "@/lib/image-cache";
+import { acquireHostConcurrency } from "@/lib/image-cache";
 
 interface OptimizedImageProps {
   src: string;
@@ -269,13 +269,10 @@ export const OptimizedImage = memo(function OptimizedImage({
     setLoaded(true);
     // Bytes arrived — return the host slot to the pool. The gate stays open
     // and src keeps rendering; only the admission slot is handed back.
+    // Browser HTTP cache + Service Worker (vault-images-v7) already persist
+    // immutable /api/media responses without extra fetch() or IDB churn.
     releaseSlot();
-    // Cache the URL that actually loaded into IDB so repeat visits skip the
-    // network. When wsrv 404'd and we fell back to directSrc (attempt≥1), cache
-    // directSrc — NOT resolvedSrc (which would retry the broken wsrv URL again).
-    const urlToCache = (attempt >= 1 && directSrc) ? directSrc : resolvedSrc;
-    cacheImage(urlToCache, 3).catch(() => {});
-  }, [resolvedSrc, directSrc, attempt, releaseSlot]);
+  }, [releaseSlot]);
 
   const onError = useCallback(() => {
     if (directSrc && attempt === 0) {
@@ -345,7 +342,7 @@ export const OptimizedImage = memo(function OptimizedImage({
         alt={alt}
         referrerPolicy="no-referrer"
         loading={loading ?? (fetchPriority === "high" ? "eager" : "lazy")}
-        decoding="async"
+        decoding={fetchPriority === "high" ? "sync" : "async"}
         fetchPriority={fetchPriority}
         onLoad={onLoad}
         onError={onError}

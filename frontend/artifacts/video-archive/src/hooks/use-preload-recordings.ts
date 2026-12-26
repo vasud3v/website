@@ -27,15 +27,13 @@ export function usePreloadRecordings(recordings: RecordingLike[] | null | undefi
     if (warmable.length === 0) return;
     const limited = isConnectionConstrained() ? warmable.slice(0, 3) : warmable;
     preloadRecordingMedia(limited, {
-      // Prioritize first-screen thumbnails so the first scroll doesn't wait
-      // for lazy <img> requests to begin. Sprites are NOT warmed here: a
-      // sheet is a full-size original (~180-435 KB) that is only rendered on
-      // hover, so use-hover-preview now warms it on pointer intent instead of
-      // speculatively on page load.
-      immediate: true,
+      // Visible <img> tags already own first-screen thumbnail fetches and the
+      // service worker caches immutable /api/media responses natively. Preloading
+      // thumbnails here doubled those requests and competed with grid paint.
+      immediate: false,
       priority: 3,
       spriteLimit: 0,
-      skipThumbnails: false,
+      skipThumbnails: true,
       skipPreviews: true,
     });
   }, [warmKey]); // eslint-disable-line react-hooks/exhaustive-deps

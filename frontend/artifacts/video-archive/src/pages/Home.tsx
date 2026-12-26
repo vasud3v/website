@@ -1,8 +1,6 @@
 import {
-  useGetStats,
   useListRecordings,
   useListTags,
-  getGetStatsQueryKey,
   getListRecordingsQueryKey,
   getListTagsQueryKey,
 } from "@workspace/api-client-react";
@@ -56,23 +54,29 @@ export default function Home() {
   const isConstrained = useConnectionConstrained();
   const pageSize = isConstrained ? 12 : 24;
 
-  const { data: stats } = useGetStats({ query: { queryKey: getGetStatsQueryKey(), staleTime: 30_000 } });
-
   const { data: continueWatching = [] } = useQuery({
     queryKey: ["user", "continue-watching"],
     queryFn: () => userApi.getContinueWatching(8),
     enabled: !!user,
     staleTime: 60_000,
   });
-  const recentParams = { limit: pageSize * 2, sort: "newest" as const };
+  const fetchLimit = pageSize + 6;
+  const recentParams = { limit: fetchLimit, sort: "newest" as const };
   const { data: recentData, isLoading: recentLoading, isError: recentError, refetch: retryRecent } = useListRecordings(
     recentParams,
     { query: { queryKey: getListRecordingsQueryKey(recentParams), staleTime: 30_000, placeholderData: keepPreviousData } },
   );
-  const popularParams = { limit: pageSize * 2, sort: "popular" as const };
+  const popularParams = { limit: fetchLimit, sort: "popular" as const };
   const { data: popularData, isLoading: popularLoading, isError: popularError, refetch: retryPopular } = useListRecordings(
     popularParams,
-    { query: { queryKey: getListRecordingsQueryKey(popularParams), staleTime: 30_000, placeholderData: keepPreviousData } },
+    {
+      query: {
+        queryKey: getListRecordingsQueryKey(popularParams),
+        staleTime: 30_000,
+        placeholderData: keepPreviousData,
+        enabled: tab === "popular",
+      },
+    },
   );
   const recentlyWatched = useRecentlyWatched();
   // Global rail deliberately omits the per-user `exclude` so every visitor

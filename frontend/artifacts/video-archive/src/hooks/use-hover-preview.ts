@@ -95,8 +95,12 @@ export function useHoverPreview({
   const onMouseEnter = useCallback(() => {
     if (debugEnabled()) dlog("hoverpreview", "onMouseEnter", { enabled, intentDelay });
     if (!enabled) return;
-    warmSprite();
-    if (previewUrl && (isReachablePreviewUrl(previewUrl) || isCatboxAnimatedPreviewUrl(previewUrl))) {
+    // Avoid dual-downloading both a sprite sheet (~300 KB) and an animated
+    // preview (~440 KB+) on every hover. When a sprite exists, warm only the
+    // sprite; fall back to warming the preview only when no sprite is present.
+    if (spriteUrl) {
+      warmSprite();
+    } else if (previewUrl && (isReachablePreviewUrl(previewUrl) || isCatboxAnimatedPreviewUrl(previewUrl))) {
       preloadPreviewMedia(previewUrl, true);
     }
     if (enterTimer.current) window.clearTimeout(enterTimer.current);
@@ -104,7 +108,7 @@ export function useHoverPreview({
       if (debugEnabled()) dlog("hoverpreview", "hover timeout -> setIsHovered(true)");
       setIsHovered(true);
     }, intentDelay);
-  }, [enabled, intentDelay, previewUrl, warmSprite]);
+  }, [enabled, intentDelay, previewUrl, spriteUrl, warmSprite]);
 
   const onMouseLeave = useCallback(() => {
     if (debugEnabled()) dlog("hoverpreview", "onMouseLeave");
