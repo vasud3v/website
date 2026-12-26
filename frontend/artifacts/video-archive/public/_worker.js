@@ -4451,7 +4451,13 @@ async function handleApi(request, env, url, ctx) {
         });
       }
 
-      const contentType = rawType || "image/jpeg";
+      // Some CDNs (e.g. oshaeo.com for madouhd) serve plain JPEGs labeled as
+      // text/base64.jpg — normalize so browsers and the SW image cache accept them.
+      const normalizedType =
+        rawType === "text/base64.jpg" || rawType === "text/base64.jpeg"
+          ? "image/jpeg"
+          : rawType;
+      const contentType = normalizedType || "image/jpeg";
       const headers = new Headers();
       headers.set("Content-Type", contentType);
       headers.set("Cache-Control", "public, max-age=31536000, immutable");

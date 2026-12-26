@@ -262,6 +262,12 @@ export function proxyUrl(url: string | null | undefined): string | null {
     url = parsed.toString();
   }
 
+  // madouhd rotated its thumbnail CDN from *.sxtmo.com (NXDOMAIN) -> 5fgvd.oshaeo.com.
+  if (parsed.hostname === "sxtmo.com" || parsed.hostname.endsWith(".sxtmo.com")) {
+    parsed.hostname = "5fgvd.oshaeo.com";
+    url = parsed.toString();
+  }
+
   // Some hosts refuse proxied/server fetches entirely — load them directly.
   if (isNoProxyHost(parsed.hostname)) return url;
 
