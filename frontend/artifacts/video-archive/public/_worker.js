@@ -4098,7 +4098,13 @@ async function handleApi(request, env, url, ctx) {
     targetUrl = targetUrl
       .replace(/^(https?:\/\/[^/]*?)hfdqcn\.cn(?=[/:?#]|$)/i, "$1bnghgs.cn")
       .replace(/^(https?:\/\/)(?:[^/]*\.)?(?:sxtmo\.com|hkyy0833\.com)(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com")
-      .replace(/^(https?:\/\/)(?:www\.)?mydesi\.sbs(?=\/wp-content\/uploads\/)/i, "https://cdn.mydesi.sbs");
+      .replace(/^(https?:\/\/)(?:www\.)?mydesi\.sbs(?=\/wp-content\/uploads\/)/i, "https://cdn.mydesi.sbs")
+      .replace(/^(https?:\/\/)(?:www\.)?hotscopes\.io(?=\/media\/videos\/)/i, "https://hotscopes.net");
+    // Uncut-X thumbnails were stored double-encoded (%2520 instead of %20) by
+    // clean_image_url() quoting an already-quoted path.
+    if (/^https?:\/\/media\.uncut-x\.com\//i.test(targetUrl)) {
+      targetUrl = targetUrl.replace(/%25([0-9A-Fa-f]{2})/g, "%$1");
+    }
 
     try {
       const targetObj = new URL(targetUrl);
@@ -4423,10 +4429,18 @@ async function handleApi(request, env, url, ctx) {
             headers: { "X-Content-Type-Options": "nosniff" },
           });
         }
-        // For images (404 deleted files, 403 hotlink blocks, 5xx/504 timeouts),
-        // return a clean dark SVG placeholder with a short 5-min TTL so cards
-        // never break and consoles aren't flooded, while recovering automatically
-        // once an upstream host comes back online.
+        // Some image CDNs (img.buumal.com, madouer's 23.225.11.173:8443) block
+        // Cloudflare Worker egress with 403 while serving browsers directly 200.
+        if (
+          upstreamRes.status === 403 &&
+          !refererLocked &&
+          /(^|\.)img\.buumal\.com$|^23\.225\.11\.173$/i.test(targetObj.hostname)
+        ) {
+          return Response.redirect(targetUrl, 302);
+        }
+        // For all other failed images (404 deleted files, 403 hotlink blocks,
+        // 5xx/504 timeouts), return a clean dark SVG placeholder with a short
+        // 5-min TTL so cards never break and consoles aren't flooded.
         return mediaFallbackResponse(upstreamRes.status);
       }
 

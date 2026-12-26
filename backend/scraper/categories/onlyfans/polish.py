@@ -52,10 +52,11 @@ def clean_thumbnail_url(raw_url: Optional[str], srcset: Optional[str] = None) ->
     # Strip query parameters (e.g. ?x92823)
     target = target.split("?")[0].strip()
 
-    # Encode safe URL
+    # Encode safe URL (unquote first so already-encoded paths like %20 never
+    # get double-encoded into %2520, which 404s on media.uncut-x.com).
     try:
         p = urllib.parse.urlsplit(target)
-        quoted_path = urllib.parse.quote(p.path)
+        quoted_path = urllib.parse.quote(urllib.parse.unquote(p.path))
         return urllib.parse.urlunsplit((p.scheme, p.netloc, quoted_path, "", ""))
     except Exception:
         return target
