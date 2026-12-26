@@ -4070,10 +4070,15 @@ async function handleApi(request, env, url, ctx) {
 
   // ─── Image & Media Proxy (/api/media) ──────────────────────────────
   if (path === "/api/media") {
-    const targetUrl = url.searchParams.get("url");
+    let targetUrl = url.searchParams.get("url");
     if (!targetUrl || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
       return errorResponse("Missing or invalid url parameter", 400);
     }
+    // Rewrite rotated upstream CDN domains server-side so stale DB rows and
+    // cached clients resolve cleanly.
+    targetUrl = targetUrl
+      .replace(/^(https?:\/\/[^/]*?)hfdqcn\.cn(?=[/:?#]|$)/i, "$1bnghgs.cn")
+      .replace(/^(https?:\/\/)(?:[^/]*\.)?sxtmo\.com(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com");
 
     try {
       const targetObj = new URL(targetUrl);
@@ -5750,6 +5755,11 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     if (!streamUpstreamUrl || (!streamUpstreamUrl.startsWith("http://") && !streamUpstreamUrl.startsWith("https://"))) {
       return errorResponse("Missing or invalid stream url parameter", 400);
     }
+    // Rewrite rotated upstream CDN domains server-side so stale DB rows and
+    // cached clients play cleanly without 530 errors.
+    streamUpstreamUrl = streamUpstreamUrl
+      .replace(/^(https?:\/\/[^/]*?)hfdqcn\.cn(?=[/:?#]|$)/i, "$1bnghgs.cn")
+      .replace(/^(https?:\/\/)(?:[^/]*\.)?sxtmo\.com(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com");
 
     // Scale guard: this route is a public proxy endpoint. Without a host
     // allowlist it is an open anonymizing proxy that bots will abuse at
