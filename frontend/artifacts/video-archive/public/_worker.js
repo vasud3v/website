@@ -4098,7 +4098,7 @@ async function handleApi(request, env, url, ctx) {
     targetUrl = targetUrl
       .replace(/^(https?:\/\/[^/]*?)hfdqcn\.cn(?=[/:?#]|$)/i, "$1bnghgs.cn")
       .replace(/^(https?:\/\/)(?:[^/]*\.)?sxtmo\.com(?=[/:?#]|$)/i, "$15fgvd.oshaeo.com")
-      .replace(/^(https?:\/\/)(?:www\.)?mydesi\.sbs(?=\/wp-content\/uploads\/)/i, "https://tdn.mydesi.rest");
+      .replace(/^(https?:\/\/)(?:www\.)?mydesi\.sbs(?=\/wp-content\/uploads\/)/i, "https://cdn.mydesi.sbs");
 
     try {
       const targetObj = new URL(targetUrl);
