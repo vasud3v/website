@@ -69,8 +69,8 @@ export const MADOUER_SECTIONS = [
   { id: "17", cn: "玩偶姐姐", en: "HongKongDoll" },
   { id: "18", cn: "糖心Vlog", en: "Tangxin Vlog" },
   { id: "22", cn: "华语原创", en: "Chinese Original" },
-  { id: "31", cn: "推特女神", en: "Twitter Girls" },
-  { id: "32", cn: "国产系列", en: "Chinese Series" },
+  // Sections 31 (Twitter Girls) and 32 (Chinese Series) currently have 0 rows
+  // because cross-listed IDs are deduped by the scraper's global known_ids set.
 ] as const;
 
 /** 91dasj.com zones crawled (whitelisted slugs). Mirrors

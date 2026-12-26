@@ -206,25 +206,25 @@ jobs:
         # landed untranslated (ingest failures, older sessions) so the
         # English-only UI never shows CJK fallbacks.
         if: ${{ !cancelled() }}
-        run: python -X utf8 scraper/categories/chinese/translate_backfill.py --limit 2000 --max-minutes 6 || echo "::warning::Chinese translate_backfill exited non-zero"
+        run: python -X utf8 backend/scraper/categories/chinese/translate_backfill.py --limit 2000 --max-minutes 6 || echo "::warning::Chinese translate_backfill exited non-zero"
 
       - name: Backfill English Titles (fangsung safety net)
         # Same safety net for the fangsung category: ingest-time translation
         # plus a catch-up pass so the English-only UI never shows CJK.
         if: ${{ !cancelled() }}
-        run: python -X utf8 scraper/categories/fangsung/translate_backfill.py --limit 2000 --max-minutes 6 || echo "::warning::Fangsung translate_backfill exited non-zero"
+        run: python -X utf8 backend/scraper/categories/fangsung/translate_backfill.py --limit 2000 --max-minutes 6 || echo "::warning::Fangsung translate_backfill exited non-zero"
 
       - name: Backfill English Titles (studios safety net)
         # Same safety net for the studios category: ingest-time translation
         # plus a catch-up pass so the English-only UI never shows CJK.
         if: ${{ !cancelled() }}
-        run: python -X utf8 scraper/categories/studios/translate_backfill.py --limit 2000 --max-minutes 4 || echo "::warning::Studios translate_backfill exited non-zero"
+        run: python -X utf8 backend/scraper/categories/studios/translate_backfill.py --limit 2000 --max-minutes 4 || echo "::warning::Studios translate_backfill exited non-zero"
 
       - name: Backfill English Titles (911 Tanhua safety net)
         # Same safety net for 911tanhua.com: ingest-time translation plus
         # a catch-up pass so the English-only UI never shows CJK.
         if: ${{ !cancelled() }}
-        run: python -X utf8 scraper/categories/tanhua911/translate_backfill.py --limit 2000 --max-minutes 4 || echo "::warning::Tanhua911 translate_backfill exited non-zero"
+        run: python -X utf8 backend/scraper/categories/tanhua911/translate_backfill.py --limit 2000 --max-minutes 4 || echo "::warning::Tanhua911 translate_backfill exited non-zero"
 
       # Archive sweep, dead-stream revalidation and the health gate are NOT
       # here: the 300-minute daemon plus a 60-minute sweep exceeded this job's
