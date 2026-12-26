@@ -2,7 +2,7 @@
 # =============================================================================
 # 💬 discord-backup.sh — off-site state backup to a private Discord channel
 # =============================================================================
-# Splits large archives into 24 MiB chunks and uploads them via Discord Webhook.
+# Splits large archives into 8 MiB chunks and uploads them via Discord Webhook.
 # Generates a JSON manifest with direct CDN download URLs for seamless restore.
 #
 # Config (read from supabase/.env, or from the environment):
@@ -18,7 +18,7 @@ BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CF_ENV="$BASE_DIR/.env"
 ROOT_ENV="$BASE_DIR/../.env"
 
-CHUNK_BYTES=$((24 * 1024 * 1024)) # 24 MiB (Discord standard upload limit is 25 MiB)
+CHUNK_BYTES="${DISCORD_CHUNK_BYTES:-$((8 * 1024 * 1024))}" # 8 MiB (Discord free/unboosted upload limit is 10 MiB)
 DISCORD_BACKUP_WEBHOOK="${DISCORD_BACKUP_WEBHOOK:-}"
 
 load_cfg() {
@@ -79,12 +79,12 @@ base, human_size, size, total_parts, sha = sys.argv[1:6]
 print(json.dumps({
     "embeds": [{
         "title": "Supabase Backup Upload Started",
-        "description": f"**Archive:** `{base}`\n**Size:** {human_size} ({size} bytes)\n**Total Chunks:** {total_parts} (24 MiB each)\n**SHA256:** `{sha}`",
+        "description": f"**Archive:** `{base}`\n**Size:** {human_size} ({size} bytes)\n**Total Chunks:** {total_parts} ({int(sys.argv[6]) // (1024 * 1024)} MiB each)\n**SHA256:** `{sha}`",
         "color": 3447003,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }]
 }))
-' "$base" "$human_size" "$size" "$total_parts" "$sha")"
+' "$base" "$human_size" "$size" "$total_parts" "$sha" "$CHUNK_BYTES")"
   curl -sS --max-time 30 -o /dev/null -X POST "$DISCORD_BACKUP_WEBHOOK" \
     -H "Content-Type: application/json" \
     --data "$start_payload" || true
