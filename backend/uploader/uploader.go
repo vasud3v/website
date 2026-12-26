@@ -886,14 +886,19 @@ func (m *MultiHostUploader) handleUploadFailure(host, filePath string, err error
 		if !isFleetHostBackedOff(host) {
 			notifyAccountDisabled(host, "credentials rejected: "+firstLine(err.Error()))
 		}
-	} else if host == "FileHost" && isFileHostProcessingError(err) {
-		// FileHost caps how many videos may be "still processing" at once
-		// per account (HTTP 429, "N of your videos are still being
-		// processed… fewer than 5 are"). This is a queue throttle, not a
-		// failure: back the host off until the queue drains instead of
-		// counting it toward the failing-host disable streak.
-		m.log.Info("upload: %s processing queue full — backing off %s: %v", host, fileHostProcessingBackoff, firstLine(err.Error()))
-		disableHostFor(host, fileHostProcessingBackoff, "processing queue full: "+firstLine(err.Error()))
+	} else if (host == "FileHost" || host == "PeeStream") && isFileHostProcessingError(err) {
+		// SibSoft hosts cap how many videos may be "still processing" at once
+		// per account (HTTP 429, "N of your videos are still being processed"
+		// / "Your previous uploads are still being processed. Please retry
+		// in 30 minutes."). This is a queue throttle, not a dead host: back
+		// the host off until the queue drains instead of retrying every file
+		// and burning the failing-host disable streak.
+		backoff := fileHostProcessingBackoff
+		if host == "PeeStream" {
+			backoff = peeStreamProcessingBackoff
+		}
+		m.log.Info("upload: %s processing queue full — backing off %s: %v", host, backoff, firstLine(err.Error()))
+		disableHostFor(host, backoff, "processing queue full: "+firstLine(err.Error()))
 	} else if isHostDead(err) {
 		m.log.Error("upload: %s is permanently unreachable — disabling it for the rest of this run", host)
 		m.DisableHost(host)

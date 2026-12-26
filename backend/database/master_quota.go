@@ -35,7 +35,7 @@ type MasterQuotaReservation struct {
 // account. It returns (nil, nil) when every account is at its quota cap.
 func (c *Client) ReserveMasterUpload(req MasterQuotaReserveRequest) (*MasterQuotaReservation, error) {
 	var rows []MasterQuotaReservation
-	if err := c.rpcN("reserve_master_upload", req, &rows, 2); err != nil {
+	if err := c.rpcN("reserve_master_upload", req, &rows, writeMaxRetries); err != nil {
 		return nil, fmt.Errorf("reserve master upload: %w", err)
 	}
 	if len(rows) == 0 {
@@ -53,7 +53,7 @@ func (c *Client) CommitMasterUpload(reservationID, fileHash, filename, link stri
 		"p_bytes":          bytes,
 	}
 	var ok bool
-	if err := c.rpcN("commit_master_upload", params, &ok, 2); err != nil {
+	if err := c.rpcN("commit_master_upload", params, &ok, writeMaxRetries); err != nil {
 		return fmt.Errorf("commit master upload: %w", err)
 	}
 	if !ok {
@@ -66,7 +66,7 @@ func (c *Client) ReleaseMasterUpload(reservationID string) error {
 	var ok bool
 	if err := c.rpcN("release_master_upload", map[string]interface{}{
 		"p_reservation_id": reservationID,
-	}, &ok, 2); err != nil {
+	}, &ok, writeMaxRetries); err != nil {
 		return fmt.Errorf("release master upload: %w", err)
 	}
 	return nil

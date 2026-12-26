@@ -110,8 +110,16 @@ func downloadMewPocket(ctx context.Context, shareURL, dest string, logf func(str
 			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 				return fmt.Errorf("mewpocket download HTTP %d (link dead): %s", resp.StatusCode, msg)
 			}
-			if resp.StatusCode == http.StatusTooManyRequests {
-				lastErr = fmt.Errorf("mewpocket download HTTP 429: %s", msg)
+			if resp.StatusCode == http.StatusTooManyRequests ||
+				resp.StatusCode == http.StatusBadGateway ||
+				resp.StatusCode == http.StatusServiceUnavailable ||
+				resp.StatusCode == http.StatusGatewayTimeout ||
+				resp.StatusCode == 530 {
+				// MewPocket returns 503 "Could not resolve the file right now"
+				// during hub/origin pressure (observed 694 times in processor
+				// logs). It is transient and self-heals on retry/auto-requeue;
+				// failing the job on the first 503 wasted whole jobs.
+				lastErr = fmt.Errorf("mewpocket download HTTP %d: %s", resp.StatusCode, msg)
 				continue
 			}
 			return fmt.Errorf("mewpocket download HTTP %d: %s", resp.StatusCode, msg)

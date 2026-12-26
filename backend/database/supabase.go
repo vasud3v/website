@@ -142,11 +142,22 @@ func RestTable(path string) string {
 	return strings.Trim(p, "/")
 }
 
+// writeMaxRetries applies to POST/PATCH mutations (journal writes, job
+// completion): Cloudflare's 530 "error code 1033" origin-connect timeout
+// lasts longer than the 6s default retry window, and a failed journal write
+// or CompleteProcessingJob strands an otherwise finished recording.
+const writeMaxRetries = 6
+
 // requestWithRetry executes the request and retries on transient errors:
-// - 503 PGRST002 — schema cache rebuilding after migration
-// - 400 PGRST204 — column not in schema cache yet (PostgREST needs to refresh)
+// - 503 PGRST002 - schema cache rebuilding after migration
+// - 400 PGRST204 - column not in schema cache yet (PostgREST needs to refresh)
+// - 530 Cloudflare 1033 - origin connection timeout on writes
 func (c *Client) requestWithRetry(method, path string, body interface{}) (*http.Response, error) {
-	return c.requestWithRetryN(method, path, body, defaultMaxRetries)
+	budget := defaultMaxRetries
+	if method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete {
+		budget = writeMaxRetries
+	}
+	return c.requestWithRetryN(method, path, body, budget)
 }
 
 // requestWithRetryN is requestWithRetry with an explicit retry budget.

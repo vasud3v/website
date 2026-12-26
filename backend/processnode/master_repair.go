@@ -25,15 +25,29 @@ type masterRepairTask struct {
 	size     int64
 	logf     func(string, ...any)
 	warnf    func(string, ...any)
+	retries  int
 }
 
 // masterRepairQueueWait bounds how long a backfill task may wait for a queue
-// slot when the single repair worker is saturated.
+// slot when the single repair worker is saturated. Kept for compatibility; the
+// queue no longer drops tasks on timeout (dropping loses durable-master
+// backfills under rate-limit pressure).
 const masterRepairQueueWait = 20 * time.Minute
+
+const (
+	// masterRepairRetryDelay gives a rate-limited/buffer-full host time to
+	// recover before retrying a missing durable-master backfill.
+	masterRepairRetryDelay = 20 * time.Minute
+	// masterRepairMaxRetries bounds how long an active-cache reference is kept
+	// for a single repair so a permanently failing host cannot pin disk forever.
+	masterRepairMaxRetries = 6
+)
 
 var (
 	masterRepairOnce   sync.Once
-	masterRepairQueue  = make(chan masterRepairTask, 8)
+	// Larger buffer absorbs bursts when a host is rate-limited without
+	// spawning unbounded waiting goroutines in the common case.
+	masterRepairQueue  = make(chan masterRepairTask, 256)
 	masterRepairMu     sync.Mutex
 	masterRepairQueued = map[string]bool{}
 )
@@ -110,22 +124,27 @@ func scheduleMasterRepair(client *database.Client, job *database.ProcessingJob, 
 	case masterRepairQueue <- task:
 		logf("repair: queued backfill for %s -> %s", job.Filename, strings.Join(missing, ","))
 	default:
-		// The single repair worker is busy with a slow multi-GB upload. A full
-		// queue must not permanently drop the only durable copy: wait for a
-		// slot in the background (still holding the active-cache reference and
-		// the dedup key) and give up only after a generous bound.
+		// The single repair worker is busy (often Uploadg buffer-full/rate-limit).
+		// Never drop: missing durable-master backfills are not recoverable from an
+		// in-memory queue. Wait in the background, keeping the active-cache ref and
+		// dedup key until the task is actually queued.
 		go func() {
-			timer := time.NewTimer(masterRepairQueueWait)
-			defer timer.Stop()
-			select {
-			case masterRepairQueue <- task:
-				logf("repair: queued backfill for %s -> %s (after waiting for a slot)", job.Filename, strings.Join(missing, ","))
-			case <-timer.C:
-				releaseActiveCache(localPath)
-				masterRepairMu.Lock()
-				delete(masterRepairQueued, key)
-				masterRepairMu.Unlock()
-				warnf("repair: queue still full after %s — skipped backfill for %s -> %s", masterRepairQueueWait, job.Filename, strings.Join(missing, ","))
+			waited := time.Duration(0)
+			for {
+				timer := time.NewTimer(masterRepairQueueWait)
+				select {
+				case masterRepairQueue <- task:
+					timer.Stop()
+					if waited > 0 {
+						logf("repair: queued backfill for %s -> %s (after waiting %s for a slot)", job.Filename, strings.Join(missing, ","), waited.Round(time.Second))
+					} else {
+						logf("repair: queued backfill for %s -> %s (after waiting for a slot)", job.Filename, strings.Join(missing, ","))
+					}
+					return
+				case <-timer.C:
+					waited += masterRepairQueueWait
+					warnf("repair: queue still saturated after %s; keeping backfill pending for %s -> %s (not dropped)", waited, job.Filename, strings.Join(missing, ","))
+				}
 			}
 		}()
 	}
@@ -141,9 +160,33 @@ func masterRepairStatus(err error) string {
 	return "failed"
 }
 
+func isTransientRepairError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "status 422") ||
+		strings.Contains(msg, "status 423") ||
+		strings.Contains(msg, "status 409") ||
+		strings.Contains(msg, "already being finalized") ||
+		strings.Contains(msg, "pending resumable upload buffer limit") ||
+		strings.Contains(msg, "429") ||
+		strings.Contains(msg, "rate limit") ||
+		strings.Contains(msg, "too many requests") ||
+		strings.Contains(msg, "backed off") ||
+		strings.Contains(msg, "slot busy") ||
+		strings.Contains(msg, "budget full") ||
+		strings.Contains(msg, "status 5") ||
+		strings.Contains(msg, "error code: 524")
+}
+
 func runMasterRepair(task masterRepairTask) {
-	defer releaseActiveCache(task.path)
+	completed := false
 	defer func() {
+		if !completed {
+			return
+		}
+		releaseActiveCache(task.path)
 		masterRepairMu.Lock()
 		delete(masterRepairQueued, task.queueKey)
 		masterRepairMu.Unlock()
@@ -155,22 +198,28 @@ func runMasterRepair(task masterRepairTask) {
 		task.warnf = func(string, ...any) {}
 	}
 	if st, err := os.Stat(task.path); err != nil || st.Size() == 0 {
+		completed = true
 		return
 	}
 	missing, err := masterMissingDurableHosts(task.client, task.job, task.size)
 	if err != nil || len(missing) == 0 {
+		completed = true
 		return
 	}
 	mu := uploader.NewMastersUploader()
 	results := mu.UploadTo(task.path, missing)
+	retryable := false
 	for _, r := range results {
 		status := masterRepairStatus(r.Error)
 		errMsg := ""
 		if r.Error != nil {
 			errMsg = r.Error.Error()
+			if isTransientRepairError(r.Error) {
+				retryable = true
+			}
 			task.warnf("repair: [%s] %s failed: %s", r.Host, task.job.Filename, errMsg)
 		} else {
-			task.logf("repair: [%s] %s backfilled — %s", r.Host, task.job.Filename, r.DownloadLink)
+			task.logf("repair: [%s] %s backfilled - %s", r.Host, task.job.Filename, r.DownloadLink)
 		}
 		if task.job.FileHash != "" {
 			if status != "success" {
@@ -193,4 +242,17 @@ func runMasterRepair(task masterRepairTask) {
 			}
 		}
 	}
+	if retryable && task.retries < masterRepairMaxRetries {
+		task.retries++
+		task.warnf("repair: %s backfill deferred for %s (retry %d/%d in %s; cache kept)",
+			task.job.Filename, strings.Join(missing, ","), task.retries, masterRepairMaxRetries, masterRepairRetryDelay)
+		go func() {
+			timer := time.NewTimer(masterRepairRetryDelay)
+			defer timer.Stop()
+			<-timer.C
+			masterRepairQueue <- task // keeps dedup key + active-cache ref until queued
+		}()
+		return
+	}
+	completed = true
 }

@@ -30,6 +30,13 @@ var (
 	peeStreamViewBase = "https://peeplayer.com"
 )
 
+// peeStreamProcessingBackoff is how long the fleet skips PeeStream after it
+// reports "Your previous uploads are still being processed. Please retry in
+// 30 minutes." (HTTP 429). Observed 274 failures across processor runs; the
+// queue-full message is an explicit cooldown, so retrying per file makes the
+// backlog worse and burns minutes of worker time per recording.
+const peeStreamProcessingBackoff = 35 * time.Minute
+
 // PeeStreamUploader uploads files to peestream.com.
 //
 // Provisioning is env-only for now (PEESTREAM_API_KEY, single key or a
@@ -129,6 +136,12 @@ func (u *PeeStreamUploader) UploadWithProgress(filePath string, progress Progres
 				allKeysRejectedErr = fmt.Errorf("authentication rejected: %w", lastErr)
 				lastErr = nil
 				break
+			}
+			if isFileHostProcessingError(err) {
+				// Account-level processing queue full ("retry in 30 minutes").
+				// Do not retry the same file on every key: handleUploadFailure
+				// backs the host off fleet-wide so the queue can drain.
+				return "", lastErr
 			}
 			if isUploadRateLimited(err) {
 				// Preserve the real 429 error: exhausting the retry budget on a

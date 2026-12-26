@@ -183,6 +183,76 @@ func (u *UploadgUploader) UploadWithProgress(filePath string, progress ProgressF
 // the recording with no master at all, so waiting is always the better trade.
 const archiveUploadgWait = 15 * time.Minute
 
+// uploadgBufferCooldown is how long the fleet pauses Uploadg master uploads
+// after the account's 10 GB pending-resumable-upload buffer is exhausted
+// (HTTP 422/423). Clearing stale TUS sessions or letting in-flight uploads
+// finish drains the buffer; hammering it with retries makes the 422 persist.
+const uploadgBufferCooldown = 30 * time.Minute
+
+// Uploadg's free tier reserves 10 GB of pending resumable (TUS) upload bytes
+// per account. Keep our own process below that ceiling so a burst of multi-GB
+// archive moves cannot self-inflict HTTP 422 on the whole fleet.
+const defaultUploadgInflightMB = 8192
+
+var (
+	uploadgInflightMu    sync.Mutex
+	uploadgInflightBytes int64
+)
+
+func uploadgMaxInflightBytes() int64 {
+	mb := envIntDefault("UPLOADG_MAX_INFLIGHT_MB", defaultUploadgInflightMB)
+	if mb <= 0 {
+		return 0 // 0 disables the byte cap
+	}
+	return int64(mb) << 20
+}
+
+// acquireUploadgInflight reserves size bytes of the process-wide pending
+// resumable budget, waiting up to wait for other uploads to drain. Oversized
+// single files are allowed when nothing else is in flight (otherwise they
+// could never be archived), so the cap never becomes a permanent skip.
+func acquireUploadgInflight(size int64, wait time.Duration) (func(), bool) {
+	capBytes := uploadgMaxInflightBytes()
+	if capBytes <= 0 || size <= 0 {
+		return func() {}, true
+	}
+	if size > capBytes {
+		capBytes = size
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		uploadgInflightMu.Lock()
+		if uploadgInflightBytes+size <= capBytes {
+			uploadgInflightBytes += size
+			uploadgInflightMu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					uploadgInflightMu.Lock()
+					uploadgInflightBytes -= size
+					if uploadgInflightBytes < 0 {
+						uploadgInflightBytes = 0
+					}
+					uploadgInflightMu.Unlock()
+				})
+			}, true
+		}
+		uploadgInflightMu.Unlock()
+		if time.Now().After(deadline) {
+			return nil, false
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+func backoffUploadgOnBufferExhaustion(reason error) {
+	msg := ""
+	if reason != nil {
+		msg = ": " + firstLine(reason.Error())
+	}
+	disableHostFor("Uploadg", uploadgBufferCooldown, "pending resumable upload buffer exhausted (HTTP 422/423)"+msg)
+}
+
 // UploadForArchive uploads a file to Uploadg that MUST land: it waits up to
 // archiveUploadgWait for an upload slot instead of reporting the host busy.
 func (u *UploadgUploader) UploadForArchive(filePath string, progress ProgressFunc) (string, error) {
@@ -190,11 +260,30 @@ func (u *UploadgUploader) UploadForArchive(filePath string, progress ProgressFun
 }
 
 func (u *UploadgUploader) uploadWithWait(filePath string, progress ProgressFunc, wait time.Duration) (string, error) {
+	if isFleetHostBackedOff("Uploadg") || isHostTimedOut("Uploadg") {
+		return "", fmt.Errorf("uploadg: host backed off (pending resumable buffer exhausted or daily limit), auto re-enables at %s",
+			fleetHostBackoffUntil("Uploadg").Format(time.RFC3339))
+	}
+	start := time.Now()
 	release, ok := acquireHostSemWithin("Uploadg", wait)
 	if !ok {
-		return "", fmt.Errorf("uploadg: upload slot busy — host saturated, skipped this attempt (deadline exceeded)")
+		return "", fmt.Errorf("uploadg: upload slot busy - host saturated, skipped this attempt (deadline exceeded)")
 	}
 	defer release()
+
+	fi, serr := os.Stat(filePath)
+	if serr != nil {
+		return "", fmt.Errorf("stat file: %w", serr)
+	}
+	remaining := wait - time.Since(start)
+	if remaining < 5*time.Second {
+		remaining = 5 * time.Second
+	}
+	releaseInflight, ok := acquireUploadgInflight(fi.Size(), remaining)
+	if !ok {
+		return "", fmt.Errorf("uploadg: pending resumable upload byte budget full - skipped this attempt (deferred to backfill)")
+	}
+	defer releaseInflight()
 
 	tokens := append([]string{}, u.tokens...)
 	if len(tokens) == 0 {
@@ -219,6 +308,9 @@ func (u *UploadgUploader) uploadWithWait(filePath string, progress ProgressFunc,
 			candidates := tokensExcluding(MasterQuotaProviderUploadg, tokens, excluded)
 			if len(candidates) == 0 {
 				if lastErr != nil {
+					if isUploadgAccountContentionError(lastErr) {
+						backoffUploadgOnBufferExhaustion(lastErr)
+					}
 					return "", lastErr
 				}
 				break
@@ -299,11 +391,13 @@ func (u *UploadgUploader) uploadWithWait(filePath string, progress ProgressFunc,
 			continue
 		}
 		if isUploadgAccountContentionError(err) {
-			if rejected >= u.tokenCount() {
+			if rejected >= u.tokenCount() || u.tokenCount() < 2 {
+				backoffUploadgOnBufferExhaustion(lastErr)
 				return "", fmt.Errorf("uploadg: %w (all %d configured accounts busy)", lastErr, rejected)
 			}
 			next, ok := u.nextToken(tok)
 			if !ok {
+				backoffUploadgOnBufferExhaustion(lastErr)
 				return "", lastErr
 			}
 			rejected++

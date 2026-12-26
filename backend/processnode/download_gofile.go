@@ -166,8 +166,17 @@ func downloadGoFileMaster(ctx context.Context, shareURL, dest string, logf func(
 				}
 				return fmt.Errorf("gofile download HTTP %d: %s", resp.StatusCode, msg)
 			}
-			if resp.StatusCode == http.StatusTooManyRequests {
-				lastErr = fmt.Errorf("gofile download HTTP 429: %s", msg)
+			if resp.StatusCode == http.StatusTooManyRequests ||
+				resp.StatusCode == http.StatusBadGateway ||
+				resp.StatusCode == http.StatusServiceUnavailable ||
+				resp.StatusCode == http.StatusGatewayTimeout ||
+				resp.StatusCode == 530 {
+				// GoFile returns 503 "Server is currently overloaded. Premium
+				// accounts have priority access" under load; treat it as
+				// transient and rotate accounts when available instead of
+				// failing the whole job on the first hit.
+				rotateAccount(fmt.Sprintf("HTTP %d", resp.StatusCode))
+				lastErr = fmt.Errorf("gofile download HTTP %d: %s", resp.StatusCode, msg)
 				continue
 			}
 			return fmt.Errorf("gofile download HTTP %d: %s", resp.StatusCode, msg)

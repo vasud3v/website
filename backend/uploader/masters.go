@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Master-archive tier.
@@ -194,15 +195,16 @@ func (m *MastersUploader) EmergencyFallbackHostsForSize(size int64) []string {
 // host being down never blocks the recording (the playback fan-out already
 // succeeded by the time this runs) and never disables video hosts.
 type MastersUploader struct {
-	uploadg   *UploadgUploader
-	freedl    *FreedlUploader
-	mewPocket *MewPocketUploader
-	goFile    *GoFileMasterUploader
-	anonDrop  *AnonDropUploader
-	yukisbox  *YukisboxUploader
-	available map[string]uploaderFunc
-	once      sync.Once
-	progress  ProgressFunc
+	uploadg     *UploadgUploader
+	freedl      *FreedlUploader
+	mewPocket   *MewPocketUploader
+	goFile      *GoFileMasterUploader
+	anonDrop    *AnonDropUploader
+	yukisbox    *YukisboxUploader
+	available   map[string]uploaderFunc
+	once        sync.Once
+	progress    ProgressFunc
+	archiveWait time.Duration
 }
 
 // SetProgressCallback installs a per-host byte-progress callback forwarded to
@@ -213,13 +215,25 @@ func (m *MastersUploader) SetProgressCallback(fn ProgressFunc) { m.progress = fn
 
 // NewMastersUploader builds the archive-tier uploader set from env.
 func NewMastersUploader() *MastersUploader {
+	return NewMastersUploaderWithWait(archiveUploadgWait)
+}
+
+// NewMastersUploaderWithWait builds the archive-tier uploader set with an
+// explicit Uploadg slot wait. Dedicated durable-backfill workers use the full
+// archiveUploadgWait; callers inside a processing job use a short wait so a
+// saturated archive host defers the copy instead of parking the worker.
+func NewMastersUploaderWithWait(wait time.Duration) *MastersUploader {
+	if wait <= 0 {
+		wait = archiveUploadgWait
+	}
 	return &MastersUploader{
-		uploadg:   NewUploadgUploader(strings.Join(UploadgTokens(), ",")),
-		freedl:    NewFreedlUploader(),
-		mewPocket: NewMewPocketUploader(),
-		goFile:    NewGoFileMasterUploader(),
-		anonDrop:  NewAnonDropUploader(),
-		yukisbox:  NewYukisboxUploader(),
+		uploadg:     NewUploadgUploader(strings.Join(UploadgTokens(), ",")),
+		freedl:      NewFreedlUploader(),
+		mewPocket:   NewMewPocketUploader(),
+		goFile:      NewGoFileMasterUploader(),
+		anonDrop:    NewAnonDropUploader(),
+		yukisbox:    NewYukisboxUploader(),
+		archiveWait: wait,
 	}
 }
 
@@ -231,10 +245,13 @@ func (m *MastersUploader) AvailableMasters() []string {
 			// Master archive uploads must land: wait for one of the two
 			// per-node Uploadg slots instead of skipping after 2 minutes.
 			// Live fleet logs showed almost every session-end master upload
-			// failing with "upload slot busy — deadline exceeded" while a
+			// failing with "upload slot busy - deadline exceeded" while a
 			// multi-GB upload held the slots, then the whole pipeline
 			// retrying in 30s and hitting the same saturated queue.
-			m.available["Uploadg"] = m.uploadg.UploadForArchive
+			wait := m.archiveWait
+			m.available["Uploadg"] = func(filePath string, progress ProgressFunc) (string, error) {
+				return m.uploadg.uploadWithWait(filePath, progress, wait)
+			}
 		}
 		if m.freedl.keys.count() > 0 {
 			m.available["FreeDL"] = m.freedl.UploadWithProgress

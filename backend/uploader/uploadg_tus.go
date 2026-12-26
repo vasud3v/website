@@ -39,7 +39,8 @@ const uploadgTUSChunkSize = 32 << 20
 var uploadgFinalizeRetryBase = 15 * time.Second
 
 func isRetryableFinalizeStatus(code int) bool {
-	if code == http.StatusTooManyRequests || code == http.StatusInternalServerError ||
+	if code == http.StatusTooManyRequests || code == http.StatusConflict ||
+		code == http.StatusInternalServerError ||
 		code == http.StatusBadGateway || code == http.StatusServiceUnavailable ||
 		code == http.StatusGatewayTimeout {
 		return true
@@ -51,7 +52,7 @@ func isRetryableFinalizeStatus(code int) bool {
 func (u *UploadgUploader) tusFinalizeWithRetry(uploadKey, token string) (*http.Response, error) {
 	body, _ := json.Marshal(map[string]string{"uploadKey": uploadKey})
 	var lastErr error
-	const maxAttempts = 4
+	const maxAttempts = 6
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if attempt > 1 {
 			// Linear/capped wait: 15s, 30s, 60s (gives origin ~2+ min extra to finish hashing).
@@ -252,7 +253,10 @@ func tusCreateWithRetry(u *UploadgUploader, createReq *http.Request) (*http.Resp
 			if u.tokenCount() > 1 {
 				return nil, lastErr
 			}
-			continue
+			// Single-account: buffer-full/contention won't clear within a few
+			// seconds. Fail fast so promotion/repair doesn't block the pipeline;
+			// the next backfill/retry attempt will try again after pressure drops.
+			return nil, lastErr
 		}
 		return nil, fmt.Errorf("create tus upload failed with status %d: %s", resp.StatusCode, string(b))
 	}

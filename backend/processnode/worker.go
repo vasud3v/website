@@ -253,7 +253,7 @@ var mewpocketPriorityCache struct {
 	names       []string
 }
 
-const mewpocketAutoRequeueInterval = 30 * time.Minute
+const mewpocketAutoRequeueInterval = 15 * time.Minute
 
 func maybeAutoRequeueMewPocketFailures(client *database.Client, cfg *Config, idx int) {
 	if idx != 0 || strings.TrimSpace(os.Getenv("MEWPOCKET_AUTO_REQUEUE")) == "0" {
@@ -267,7 +267,7 @@ func maybeAutoRequeueMewPocketFailures(client *database.Client, cfg *Config, idx
 	mewpocketPriorityCache.lastRequeue = time.Now()
 	mewpocketPriorityCache.mu.Unlock()
 
-	n, err := client.RequeueTransientMewPocketFailures(mewpocketAutoRequeueInterval, 50)
+	n, err := client.RequeueTransientMewPocketFailures(mewpocketAutoRequeueInterval, 200)
 	if err != nil {
 		cfg.Logger.Warn("[%s/w%d] auto-requeue transient MewPocket failures: %v", cfg.NodeID, idx, err)
 		return
@@ -1533,16 +1533,32 @@ func promoteSoleMasterToArchive(job *database.ProcessingJob, localPath, host str
 			done[e.Host] = true
 		}
 	}
-	mu := uploader.NewMastersUploader()
+	// A synchronous promotion inside the job must not park the worker on a
+	// saturated archive host. scheduleMasterRepair has already queued a durable
+	// backfill holding an active-cache reference, so skipping backed-off hosts
+	// here (and keeping the transfer copy) lets the background repair finish
+	// the move once the host recovers.
+	mu := uploader.NewMastersUploaderWithWait(2 * time.Minute)
 	primary := mu.PrimaryHostsForSize(st.Size())
 	pending := make([]string, 0, len(primary))
+	deferred := make([]string, 0, len(primary))
 	for _, h := range primary {
-		if !done[h] && !strings.EqualFold(h, host) {
-			pending = append(pending, h)
+		if done[h] || strings.EqualFold(h, host) {
+			continue
 		}
+		if uploader.HostBackedOff(h) {
+			deferred = append(deferred, h)
+			continue
+		}
+		pending = append(pending, h)
 	}
 	if len(pending) == 0 {
-		logf("processing: %s kept on %s (no primary master host available to promote to)", job.Filename, host)
+		if len(deferred) > 0 {
+			logf("processing: %s kept on %s (promotion to %s deferred to durable backfill while host is backed off)",
+				job.Filename, host, strings.Join(deferred, ","))
+		} else {
+			logf("processing: %s kept on %s (no primary master host available to promote to)", job.Filename, host)
+		}
 		return false
 	}
 	logf("processing: %s promoting sole %s copy to primary hosts %s", job.Filename, host, strings.Join(pending, ","))
