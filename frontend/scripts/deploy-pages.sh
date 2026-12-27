@@ -52,10 +52,24 @@ if [ -z "$SUPA_ANON" ]; then
 fi
 if [ -z "$SUPA_URL" ]; then SUPA_URL="https://supabase.chuglii.in"; fi
 
+SITE_URL="${VITE_SITE_URL:-$(read_env_key "$ROOT/.env" VITE_SITE_URL || true)}"
+if [ -z "$SITE_URL" ]; then
+  SITE_URL="$(read_env_key "$FRONTEND/.env" VITE_SITE_URL || true)"
+fi
+if [ -z "$SITE_URL" ]; then SITE_URL="https://chuglii.in"; fi
+
+SITE_NAME="${VITE_SITE_NAME:-$(read_env_key "$ROOT/.env" VITE_SITE_NAME || true)}"
+if [ -z "$SITE_NAME" ]; then
+  SITE_NAME="$(read_env_key "$FRONTEND/.env" VITE_SITE_NAME || true)"
+fi
+if [ -z "$SITE_NAME" ]; then SITE_NAME="VAULT"; fi
+
 echo "==> Building video-archive"
 cd "$APP"
 VITE_SUPABASE_URL="$SUPA_URL" \
 VITE_SUPABASE_ANON_KEY="$SUPA_ANON" \
+VITE_SITE_URL="$SITE_URL" \
+VITE_SITE_NAME="$SITE_NAME" \
   node node_modules/vite/bin/vite.js build --config vite.config.ts --configLoader native
 
 echo "==> Deploying to Cloudflare Pages (project: chuglii)"

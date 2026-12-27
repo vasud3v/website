@@ -267,16 +267,35 @@ export function SearchDropdown({ open, onOpenChange }: SearchDropdownProps) {
 
   if (!open) {
     return (
-      <button
-        type="button"
-        onClick={() => onOpenChange(true)}
-        className="nav-btn group cursor-pointer"
-        aria-label="Open search"
-        title="Search ( / )"
-        aria-keyshortcuts="/"
-      >
-        <MagnifyingGlass size={16} weight="regular" className="relative z-10" />
-      </button>
+      <>
+        {/* Compact icon trigger on mobile / tablet */}
+        <button
+          type="button"
+          onClick={() => onOpenChange(true)}
+          className="nav-btn group cursor-pointer lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          aria-label="Open search"
+          title="Search ( / )"
+          aria-keyshortcuts="/"
+        >
+          <MagnifyingGlass size={16} weight="regular" className="relative z-10" />
+        </button>
+
+        {/* Discoverable pill trigger with keyboard hint on desktop */}
+        <button
+          type="button"
+          onClick={() => onOpenChange(true)}
+          className="hidden lg:inline-flex h-8 w-44 xl:w-52 items-center gap-2 rounded-lg border border-border/60 bg-secondary/50 px-2.5 text-xs text-muted-foreground transition-all duration-200 hover:border-border hover:bg-secondary/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 cursor-pointer dark:border-white/[0.08] dark:bg-white/[0.04] dark:hover:border-white/15 dark:hover:bg-white/[0.07]"
+          aria-label="Open search"
+          title="Search archive ( / )"
+          aria-keyshortcuts="/"
+        >
+          <MagnifyingGlass size={13} weight="regular" className="shrink-0 opacity-75" />
+          <span className="flex-1 truncate text-left">Search archive…</span>
+          <kbd className="inline-flex h-4 min-w-[18px] items-center justify-center rounded border border-border/70 bg-background/80 px-1 font-mono text-[10px] font-medium leading-none text-muted-foreground dark:border-white/10 dark:bg-white/[0.06]">
+            /
+          </kbd>
+        </button>
+      </>
     );
   }
 

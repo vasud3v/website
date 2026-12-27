@@ -12,6 +12,7 @@ import { PremiumUpsellPopup } from "@/components/ads/PremiumUpsellPopup";
 import { AdLeaderboard } from "@/components/ads/AdLeaderboard";
 import { useTheme } from "@/contexts/ThemeContext";
 import { getGetStatsQueryKey, useGetStats } from "@workspace/api-client-react";
+import { SITE_NAME } from "@/lib/site";
 
 // Lazy-load components that are heavy or only needed on interaction:
 // - NotificationBell: pulls in notification hooks, only visible for auth users
@@ -127,7 +128,7 @@ export function AgeGate() {
                 Terms of Use
               </DialogPrimitive.Title>
               <DialogPrimitive.Description className="sr-only">
-                Terms and conditions for using the Chuglii recording archive.
+                Terms and conditions for using the {SITE_NAME} recording archive.
               </DialogPrimitive.Description>
               <div className="text-sm text-muted-foreground leading-relaxed space-y-4 max-h-[60vh] overflow-y-auto pr-2 text-left bg-card p-5 rounded-lg border border-border">
                 <p>
@@ -175,14 +176,14 @@ export function AgeGate() {
           ) : (
             <>
               <DialogPrimitive.Title className="sr-only">
-                Chuglii — 18+ Age Verification Warning
+                {SITE_NAME} — 18+ Age Verification Warning
               </DialogPrimitive.Title>
               <DialogPrimitive.Description className="sr-only">
                 Adult content warning. You must confirm that you are at least 18 years old to access this archive.
               </DialogPrimitive.Description>
 
               <a href="/" className="splash-18__logo" onClick={(e) => e.preventDefault()}>
-                Chuglii
+                {SITE_NAME}
               </a>
 
               <div className="site-promo-title" data-testid="star-header">
@@ -273,30 +274,32 @@ export function Navbar() {
 
   return (
     <header
-      className={`sticky top-0 z-[60] w-full ${
-        scrolled ? "glass-panel scrolled" : "glass-panel"
+      className={`sticky top-0 z-[60] w-full backdrop-blur-xl transition-all duration-200 ${
+        scrolled
+          ? "bg-background/90 border-b border-border/70 shadow-sm dark:bg-[#0a0a0a]/88 dark:border-white/[0.08] dark:shadow-[0_6px_28px_rgba(0,0,0,0.5)]"
+          : "bg-background/75 border-b border-border/40 dark:bg-[#0a0a0a]/72 dark:border-white/[0.05]"
       }`}
     >
-      <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/20 to-transparent pointer-events-none" />
-      <div className="absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-primary/12 to-transparent pointer-events-none" />
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/30 to-transparent" />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-primary/15 to-transparent" />
 
-      <div className="nav-inner container mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center gap-4 relative">
+      <div className="nav-inner container mx-auto px-4 sm:px-6 h-14 md:h-[60px] flex items-center gap-3 md:gap-4 relative">
         <Logo />
 
-        <div className="hidden md:block w-px h-5 bg-border/30" />
+        <div className="hidden md:block w-px h-5 bg-border/40 dark:bg-white/10" aria-hidden="true" />
 
         <DesktopNav location={location} onRequestOpen={() => setRequestOpen(true)} />
 
         <div className="flex-1" />
 
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-1 sm:gap-1.5">
           <SearchDropdown open={searchOpen} onOpenChange={setSearchOpen} />
 
           {!searchOpen && (
             <button
               onClick={toggleTheme}
-              className="nav-btn hidden sm:flex cursor-pointer"
-              aria-label="Dark mode"
+              className="nav-btn hidden sm:flex cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
               title={dark ? "Switch to light mode" : "Switch to dark mode"}
               aria-pressed={dark}
               type="button"
@@ -310,7 +313,7 @@ export function Navbar() {
           {premiumOffered && (
             <Link
               href="/premium"
-              className={`nav-btn ${searchOpen ? "hidden sm:flex" : ""}`}
+              className={`nav-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${searchOpen ? "hidden sm:flex" : ""}`}
               aria-label={isPremium ? "Premium member — see benefits" : "Go Premium — see details & upgrade"}
               title={isPremium ? "You're Premium — see benefits" : "Go Premium — see details & upgrade"}
             >
@@ -331,6 +334,10 @@ export function Navbar() {
             </Link>
           )}
 
+          {!searchOpen && (
+            <div className="hidden sm:block w-px h-4 bg-border/50 dark:bg-white/10 mx-1" aria-hidden="true" />
+          )}
+
           <div className={searchOpen ? "hidden sm:block" : ""}>
             <Suspense fallback={null}><NotificationBell /></Suspense>
           </div>
@@ -339,7 +346,7 @@ export function Navbar() {
           <button
             ref={mobileMenuButtonRef}
             type="button"
-            className="flex md:hidden items-center justify-center w-8 h-8 text-muted-foreground hover:text-foreground hover:bg-secondary/50 dark:hover:bg-white/5 rounded-full transition-all relative cursor-pointer"
+            className="flex md:hidden items-center justify-center w-8 h-8 text-muted-foreground hover:text-foreground hover:bg-secondary/50 dark:hover:bg-white/5 rounded-full transition-all relative cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
             onClick={() => setMobileOpen((o) => !o)}
             aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
             aria-controls="mobile-navigation"

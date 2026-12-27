@@ -9,10 +9,21 @@ const port = rawPort ? Number(rawPort) : 3000;
 const rawBase = env.VITE_BASE_PATH || env.BASE_PATH || "/";
 const basePath = rawBase.startsWith("/") && !rawBase.includes(" ") ? rawBase : "/";
 
+const siteUrl = (process.env.VITE_SITE_URL || env.VITE_SITE_URL || "https://chuglii.in").trim().replace(/\/+$/, "");
+const siteName = (process.env.VITE_SITE_NAME || env.VITE_SITE_NAME || "VAULT").trim();
+
 async function getPlugins() {
   const plugins = [
     react(),
     tailwindcss(),
+    {
+      name: "inject-site-meta",
+      transformIndexHtml(html: string) {
+        return html
+          .replaceAll("__SITE_URL__", siteUrl)
+          .replaceAll("__SITE_NAME__", siteName);
+      },
+    },
   ];
 
   if (process.env.REPL_ID !== undefined) {
