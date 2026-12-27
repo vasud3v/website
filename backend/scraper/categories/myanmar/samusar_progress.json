@@ -2,15 +2,15 @@
   "status": "completed",
   "site": "samusar",
   "started_at": "2026-11-26T08:27:17.642375+00:00",
-  "updated_at": "2026-12-27T02:05:40.677757+00:00",
-  "current_page": 374,
+  "updated_at": "2026-12-27T07:41:16.102406+00:00",
+  "current_page": 380,
   "pages_crawled": 1,
   "items_found": 24,
-  "upserted": 24,
+  "upserted": 31,
   "skipped_dead": 0,
   "skipped_unresolved": 0,
   "errors": 0,
   "last_error": null,
-  "finished_at": "2026-12-27T02:05:40.677735+00:00",
-  "total_ingested": 8381
+  "finished_at": "2026-12-27T07:41:16.102386+00:00",
+  "total_ingested": 8525
 }
