@@ -2,13 +2,10 @@ package channel
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math/rand"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -621,43 +618,37 @@ func (ch *Channel) scrapeProfileOnDemand(s site.Site, req *internal.Req) {
 	}()
 }
 
-// fetchCBViewerCount falls back to the cb.xxx public affiliates room list when
-// chatvideocontext omits num_users (seen live: chatvideocontext returns null/0
-// while affiliates API returns the live count). Best-effort; returns 0 on error.
+// fetchCBViewerCount falls back to the cb.xxx affiliate onlinerooms API
+// (using server.Config.AffiliateWM / AFFILIATE_WM and server.Config.Domain)
+// when chatvideocontext omits num_users (seen live: chatvideocontext returns
+// null/0 while the affiliate API returns the live count). Best-effort.
 func fetchCBViewerCount(ctx context.Context, username string) int {
 	username = strings.ToLower(strings.TrimSpace(username))
 	if username == "" {
 		return 0
 	}
-	u := "https://www.cb.xxx/api/public/affiliates/onlinerooms/?format=json&limit=500&client_ip=1.1.1.1"
-	if wm := strings.TrimSpace(os.Getenv("AFFILIATE_WM")); wm != "" {
-		u += "&wm=" + url.QueryEscape(wm)
+	wm := ""
+	domain := ""
+	if server.Config != nil {
+		wm = strings.TrimSpace(server.Config.AffiliateWM)
+		domain = strings.TrimSpace(server.Config.Domain)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if wm == "" {
+		wm = strings.TrimSpace(os.Getenv("AFFILIATE_WM"))
+	}
+	if wm == "" {
+		return 0
+	}
+	if domain == "" {
+		domain = "https://www.cb.xxx/"
+	}
+	models, err := internal.FetchAffiliateOnlineModels(ctx, wm, domain)
 	if err != nil {
 		return 0
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0
-	}
-	var payload struct {
-		Results []struct {
-			Username string `json:"username"`
-			NumUsers int    `json:"num_users"`
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return 0
-	}
-	for _, r := range payload.Results {
-		if strings.EqualFold(r.Username, username) && r.NumUsers > 0 {
-			return r.NumUsers
+	for _, m := range models {
+		if strings.EqualFold(m.Username, username) && m.NumUsers > 0 {
+			return m.NumUsers
 		}
 	}
 	return 0
