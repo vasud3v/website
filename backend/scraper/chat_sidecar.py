@@ -122,6 +122,9 @@ class BucketAggregator:
     def observe_event(self, payload: dict, ts: float | None = None) -> None:
         """Process a single decoded Ably message payload (zero raw text kept)."""
         topic = str(payload.get("_topic") or "")
+        # Ignore replayed history messages from before we attached
+        if payload.get("history") is True:
+            return
         b = self._slot(ts)
         if b is None:
             return
@@ -465,7 +468,7 @@ async def stream_rooms(targets: list[tuple[str, str]], duration_sec: int, flush_
     last_viewer_poll = time.time()
 
     def flush_all() -> None:
-        for u, agg in aggs.items():
+        for u, agg in list(aggs.items()):
             snaps = agg.snapshot()
             if not snaps:
                 continue
@@ -474,43 +477,64 @@ async def stream_rooms(targets: list[tuple[str, str]], duration_sec: int, flush_
                 print(f"[ably:{u}] HTTP {st} | {agg.totals()}", flush=True)
             except urllib.error.HTTPError as e:
                 print(f"[ably:{u}] flush HTTP {e.code}", flush=True)
+            except Exception as e:
+                print(f"[ably:{u}] flush err: {e}", flush=True)
 
-    async with websockets.connect(ws_url, open_timeout=15, ping_interval=20) as ws:
-        for ably_ch in ch_to_user:
-            await ws.send(json.dumps({"action": 10, "channel": ably_ch, "params": {}, "flags": 327680}))
+    reconnect_delay = 3.0
+    while time.time() < deadline:
+        try:
+            async with websockets.connect(ws_url, open_timeout=15, ping_interval=20, ping_timeout=20) as ws:
+                reconnect_delay = 3.0
+                for ably_ch in ch_to_user:
+                    await ws.send(json.dumps({"action": 10, "channel": ably_ch, "params": {}, "flags": 327680}))
 
-        while time.time() < deadline:
+                while time.time() < deadline:
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                        frame = json.loads(raw)
+                        if frame.get("action") == 15:
+                            ch = frame.get("channel", "")
+                            u = ch_to_user.get(ch)
+                            if u and u in aggs:
+                                for m in frame.get("messages", []):
+                                    data = m.get("data")
+                                    if isinstance(data, str):
+                                        try:
+                                            data = json.loads(data)
+                                        except Exception:
+                                            continue
+                                    if isinstance(data, dict):
+                                        aggs[u].observe_event(data)
+                        elif frame.get("action") in (7, 9):  # DISCONNECTED / CLOSED
+                            raise RuntimeError(f"Ably server closed/disconnected (action={frame.get('action')})")
+                    except asyncio.TimeoutError:
+                        pass
+
+                    now = time.time()
+                    if now - last_viewer_poll >= 30:
+                        for u in list(aggs):
+                            _, v = await asyncio.to_thread(fetch_room_meta, u)
+                            if v > 0:
+                                aggs[u].observe_viewers(v)
+                        last_viewer_poll = now
+                    if now - last_flush >= flush_every:
+                        await asyncio.to_thread(flush_all)
+                        last_flush = now
+        except Exception as e:
+            await asyncio.to_thread(flush_all)
+            if time.time() >= deadline:
+                break
+            print(f"[ably] reconnecting in {reconnect_delay:.0f}s ({e})", flush=True)
+            await asyncio.sleep(reconnect_delay)
+            reconnect_delay = min(reconnect_delay * 2.0, 60.0)
+            # Refresh Ably JWT before reconnecting
             try:
-                raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
-                frame = json.loads(raw)
-                if frame.get("action") == 15:
-                    ch = frame.get("channel", "")
-                    u = ch_to_user.get(ch)
-                    if u and u in aggs:
-                        for m in frame.get("messages", []):
-                            data = m.get("data")
-                            if isinstance(data, str):
-                                try:
-                                    data = json.loads(data)
-                                except Exception:
-                                    continue
-                            if isinstance(data, dict):
-                                aggs[u].observe_event(data)
-            except asyncio.TimeoutError:
-                pass
+                token, ch_to_user = await asyncio.to_thread(request_ably_token, room_pairs)
+                ws_url = f"wss://realtime.pa.highwebmedia.com/?access_token={urllib.parse.quote(token, safe='')}&format=json&heartbeats=true&v=3"
+            except Exception as terr:
+                print(f"[ably] token refresh failed: {terr}", flush=True)
 
-            now = time.time()
-            if now - last_viewer_poll >= 30:
-                for u in aggs:
-                    _, v = fetch_room_meta(u)
-                    if v > 0:
-                        aggs[u].observe_viewers(v)
-                last_viewer_poll = now
-            if now - last_flush >= flush_every:
-                flush_all()
-                last_flush = now
-
-    flush_all()
+    await asyncio.to_thread(flush_all)
     return 0
 
 
@@ -519,6 +543,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Zero-browser Ably WebSocket listener for all live cb.xxx engagement signals")
     ap.add_argument("--auto", action="store_true", help="Auto-discover live public rooms and multiplex over ONE WebSocket")
     ap.add_argument("--max-rooms", type=int, default=20, help="Max rooms multiplexed on one WS connection in --auto mode")
+    ap.add_argument("--refresh-rooms", type=int, default=900, help="Seconds before refreshing live room list in --auto mode")
     ap.add_argument("--username", help="Single-room username")
     ap.add_argument("--filename", help="Single-room recording filename")
     ap.add_argument("--duration", type=int, default=300, help="Run duration in seconds (0 = forever)")
@@ -526,8 +551,19 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.auto:
-        targets = discover_live_rooms(args.max_rooms)
-        return asyncio.run(stream_rooms(targets, args.duration, args.flush_every))
+        overall_deadline = time.time() + args.duration if args.duration > 0 else float("inf")
+        cycle_sec = max(60, args.refresh_rooms)
+        while time.time() < overall_deadline:
+            rem = cycle_sec if overall_deadline == float("inf") else min(cycle_sec, int(overall_deadline - time.time()))
+            if rem <= 0:
+                break
+            targets = discover_live_rooms(args.max_rooms)
+            if not targets:
+                print("[ably] no live rooms discovered; retrying in 60s", flush=True)
+                time.sleep(min(60, rem))
+                continue
+            asyncio.run(stream_rooms(targets, rem, args.flush_every))
+        return 0
     if not args.username or not args.filename:
         ap.error("provide either --auto or both --username and --filename")
     return asyncio.run(stream_rooms([(args.username, args.filename)], args.duration, args.flush_every))
