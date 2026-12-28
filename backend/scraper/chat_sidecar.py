@@ -335,47 +335,63 @@ def request_ably_token(rooms: list[tuple[str, str]]) -> tuple[str, dict[str, str
 
 
 def discover_live_rooms(limit: int) -> list[tuple[str, str, float | None]]:
-    """Return [(username, filename, start_ts), ...] prioritizing active public DB channels."""
+    """Return [(username, filename, start_ts), ...] prioritizing the busiest
+    live public rooms (by num_users) so every WebSocket slot captures active
+    chat, tips, hype, and goal events."""
     found: dict[str, tuple[str, float | None]] = {}
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
     url = os.environ.get("SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 
+    # 1. Fetch live public rooms with viewer counts from cb.xxx affiliate API.
+    aff_rooms: list[tuple[str, int]] = []
+    wm = os.environ.get("AFFILIATE_WM", "").strip()
+    aff = f"https://www.cb.xxx/api/public/affiliates/onlinerooms/?format=json&limit={max(limit * 4, 60)}&client_ip=1.1.1.1"
+    if wm:
+        aff += f"&wm={urllib.parse.quote(wm)}"
+    try:
+        req = urllib.request.Request(aff, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = json.loads(resp.read().decode("utf-8", "replace")).get("results", [])
+            for r in raw:
+                if r.get("current_show") == "public":
+                    u = (r.get("username") or "").strip().lower()
+                    if u:
+                        aff_rooms.append((u, int(r.get("num_users") or 0)))
+    except Exception:
+        pass
+    aff_rooms.sort(key=lambda x: x[1], reverse=True)
+    viewer_map = dict(aff_rooms)
+
+    # 2. Prefer our own tracked public channels sorted by live viewer count.
     if url and key:
         headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
         try:
             req = urllib.request.Request(
-                f"{url}/rest/v1/channels?is_paused=eq.false&room_status=eq.public&select=username&order=updated_at.desc&limit={max(limit * 2, 20)}",
+                f"{url}/rest/v1/channels?is_paused=eq.false&room_status=eq.public&select=username&order=updated_at.desc&limit={max(limit * 4, 40)}",
                 headers=headers,
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
-                for row in json.loads(resp.read().decode("utf-8", "replace")):
-                    u = (row.get("username") or "").strip().lower()
-                    if u and u not in found:
-                        found[u] = (f"{u}_live_{today}.mp4", None)
-                        if len(found) >= limit:
-                            break
+                tracked = [
+                    (row.get("username") or "").strip().lower()
+                    for row in json.loads(resp.read().decode("utf-8", "replace"))
+                    if (row.get("username") or "").strip()
+                ]
+            tracked.sort(key=lambda u: viewer_map.get(u, 0), reverse=True)
+            for u in tracked:
+                if viewer_map.get(u, 0) > 0 and u not in found:
+                    found[u] = (f"{u}_live_{today}.mp4", None)
+                    if len(found) >= limit:
+                        break
         except Exception:
             pass
 
-    if len(found) < limit:
-        wm = os.environ.get("AFFILIATE_WM", "").strip()
-        aff = f"https://www.cb.xxx/api/public/affiliates/onlinerooms/?format=json&limit={max(limit * 2, 30)}&client_ip=1.1.1.1"
-        if wm:
-            aff += f"&wm={urllib.parse.quote(wm)}"
-        try:
-            req = urllib.request.Request(aff, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                rooms = [r for r in json.loads(resp.read().decode("utf-8", "replace")).get("results", []) if r.get("current_show") == "public"]
-                rooms.sort(key=lambda r: int(r.get("num_users") or 0), reverse=True)
-                for r in rooms:
-                    u = (r.get("username") or "").strip().lower()
-                    if u and u not in found:
-                        found[u] = (f"{u}_live_{today}.mp4", None)
-                        if len(found) >= limit:
-                            break
-        except Exception:
-            pass
+    # 3. Fill remaining slots with the busiest live public rooms overall.
+    for u, _ in aff_rooms:
+        if len(found) >= limit:
+            break
+        if u not in found:
+            found[u] = (f"{u}_live_{today}.mp4", None)
 
     if url and key and found:
         headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
