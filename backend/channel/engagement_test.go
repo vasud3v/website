@@ -34,3 +34,37 @@ func TestEngagementCollectorBucketsAndDedup(t *testing.T) {
 		t.Fatalf("unexpected bucket 1: %#v", b1)
 	}
 }
+
+func TestObserveRoomTitleGoalDeltasAndHits(t *testing.T) {
+	t0 := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	c := NewEngagementCollector(t0)
+
+	// Real cb.xxx title format seen live on mia_dynasty
+	c.ObserveRoomTitle("Naked pussy playTicket Show after goal [3526 tokens left]", t0)
+	c.ObserveRoomTitle("Naked pussy playTicket Show after goal [3326 tokens left]", t0.Add(30*time.Second))
+	c.ObserveRoomTitle("Goal: dildo [0 tokens left]", t0.Add(60*time.Second))
+	c.ObserveRoomTitle("GOAL REACHED!! Thanks everyone", t0.Add(90*time.Second))
+	// Fraction format
+	c.ObserveRoomTitle("Oil show [200/1000]", t0.Add(120*time.Second))
+	c.ObserveRoomTitle("Oil show [350/1000]", t0.Add(150*time.Second))
+
+	snaps := c.Snapshot()
+	byT := map[int]int{}
+	goalAt := map[int]bool{}
+	for _, b := range snaps {
+		byT[b.T] = b.TipTokens
+		goalAt[b.T] = b.GoalHit
+	}
+	if byT[30] != 200 {
+		t.Fatalf("expected 200 tip tokens at t=30s, got %d (all=%+v)", byT[30], snaps)
+	}
+	if byT[60] != 3326 || !goalAt[60] {
+		t.Fatalf("expected 3326 tip tokens + goalHit at t=60s, got tokens=%d goal=%v", byT[60], goalAt[60])
+	}
+	if !goalAt[90] {
+		t.Fatalf("expected goalHit at t=90s for GOAL REACHED title")
+	}
+	if byT[150] != 150 {
+		t.Fatalf("expected 150 tip tokens from [200/1000]->[350/1000] at t=150s, got %d", byT[150])
+	}
+}

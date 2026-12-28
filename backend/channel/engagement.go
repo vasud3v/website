@@ -1,12 +1,50 @@
 package channel
 
 import (
+	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/teacat/chaturbate-dvr/database"
 )
+
+var (
+	// Matches "[3526 tokens left]", "1200 tk remaining", "Goal: ... [250 tks left]"
+	goalTokensLeftRe = regexp.MustCompile(`(?i)\b(\d{1,6})\s*(?:tokens?|tkns?|tks?)\s+(?:left|remaining|to\s+go)\b`)
+	// Matches "[1200/2000]" goal progress counters
+	goalFractionRe = regexp.MustCompile(`\b(\d{1,6})\s*/\s*(\d{2,6})\b`)
+	// Matches explicit goal completion text in room titles
+	goalReachedRe = regexp.MustCompile(`(?i)\b(?:goal\s+(?:reached|achieved|met|completed|hit)|all\s+goals\s+(?:reached|done))\b`)
+)
+
+// ParseRoomGoalRemaining extracts the remaining token count from a live room
+// title (e.g. "[3526 tokens left]" or "[1200/2000]"), returning (0, false) if
+// no recognizable goal counter is present.
+func ParseRoomGoalRemaining(title string) (remaining int, ok bool) {
+	if title == "" {
+		return 0, false
+	}
+	if m := goalTokensLeftRe.FindStringSubmatch(title); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 {
+			return n, true
+		}
+	}
+	if m := goalFractionRe.FindStringSubmatch(title); len(m) == 3 {
+		cur, err1 := strconv.Atoi(m[1])
+		target, err2 := strconv.Atoi(m[2])
+		if err1 == nil && err2 == nil && target >= 50 && cur >= 0 && cur <= target*2 {
+			rem := target - cur
+			if rem < 0 {
+				rem = 0
+			}
+			return rem, true
+		}
+	}
+	return 0, false
+}
 
 const (
 	engagementBucketSec = 10
@@ -25,9 +63,12 @@ type bucketAccum struct {
 // compact 10-second buckets without storing any raw chat text. All methods
 // are safe for concurrent use and never block the recording loop.
 type EngagementCollector struct {
-	mu      sync.Mutex
-	startAt time.Time
-	buckets map[int]*bucketAccum
+	mu                sync.Mutex
+	startAt           time.Time
+	buckets           map[int]*bucketAccum
+	hasGoalRemaining  bool
+	lastGoalRemaining int
+	lastGoalTitleHit  bool
 }
 
 // NewEngagementCollector starts a new collector anchored to startAt.
@@ -110,6 +151,51 @@ func (e *EngagementCollector) RecordViewers(count int, now time.Time) {
 	if b := e.bucketAtLocked(now); b != nil && count > b.viewers {
 		b.viewers = count
 	}
+}
+
+// ObserveRoomTitle tracks live tip deltas and goal completions directly from
+// room_title goal counters (e.g. "[3526 tokens left]" dropping to "[3326 tokens
+// left]" records 200 tip tokens; hitting 0 or "goal reached" records a goal hit).
+func (e *EngagementCollector) ObserveRoomTitle(title string, now time.Time) {
+	if e == nil || strings.TrimSpace(title) == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if goalReachedRe.MatchString(title) {
+		if !e.lastGoalTitleHit {
+			if b := e.bucketAtLocked(now); b != nil {
+				b.goalHit = true
+			}
+			e.lastGoalTitleHit = true
+		}
+		return
+	}
+	e.lastGoalTitleHit = false
+
+	rem, ok := ParseRoomGoalRemaining(title)
+	if !ok {
+		return
+	}
+	if e.hasGoalRemaining {
+		if rem < e.lastGoalRemaining {
+			delta := e.lastGoalRemaining - rem
+			// Ignore implausibly huge jumps (e.g. performer swapped to a smaller goal)
+			if delta > 0 && delta <= 25000 {
+				if b := e.bucketAtLocked(now); b != nil {
+					b.tipTokens += delta
+				}
+			}
+			if rem == 0 && e.lastGoalRemaining > 0 {
+				if b := e.bucketAtLocked(now); b != nil {
+					b.goalHit = true
+				}
+			}
+		}
+	}
+	e.lastGoalRemaining = rem
+	e.hasGoalRemaining = true
 }
 
 // Snapshot returns sorted compact buckets ready for persistence.

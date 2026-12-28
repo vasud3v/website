@@ -333,8 +333,14 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 		if ferr != nil || si == nil {
 			return "", "", "", ferr
 		}
-		if engagement != nil && si.NumUsers > 0 {
-			engagement.RecordViewers(si.NumUsers, time.Now().UTC())
+		if engagement != nil {
+			now := time.Now().UTC()
+			if si.NumUsers > 0 {
+				engagement.RecordViewers(si.NumUsers, now)
+			}
+			if si.RoomTitle != "" {
+				engagement.ObserveRoomTitle(si.RoomTitle, now)
+			}
 		}
 		fp, ferr := chaturbate.FetchPlaylist(rctx, si.HLSSource, ch.Config.Resolution, ch.Config.Framerate, si.CDNReferer, si.MouflonPDKey)
 		if ferr != nil {
@@ -362,6 +368,9 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 			}
 		}(ch.Config.Username)
 	}
+	if streamInfo.RoomTitle != "" {
+		engagement.ObserveRoomTitle(streamInfo.RoomTitle, time.Now().UTC())
+	}
 	ch.fileMu.Lock()
 	activeFilename := ""
 	if ch.File != nil {
@@ -383,15 +392,21 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 				pctx, pcancel := context.WithTimeout(engPollCtx, 10*time.Second)
 				si, ferr := s.FetchStream(pctx, req, ch.Config.Username)
 				viewers := 0
+				title := ""
 				if ferr == nil && si != nil {
 					viewers = si.NumUsers
+					title = si.RoomTitle
 				}
 				if viewers <= 0 {
 					viewers = fetchCBViewerCount(pctx, ch.Config.Username)
 				}
 				pcancel()
+				now := time.Now().UTC()
 				if viewers > 0 {
-					engagement.RecordViewers(viewers, time.Now().UTC())
+					engagement.RecordViewers(viewers, now)
+				}
+				if title != "" {
+					engagement.ObserveRoomTitle(title, now)
 				}
 			}
 		}
