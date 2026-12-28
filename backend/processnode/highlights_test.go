@@ -183,3 +183,23 @@ func TestFileDitchWAFCooldown(t *testing.T) {
 		t.Fatal("expected cooldown expired after 30m")
 	}
 }
+
+func TestPickBestHighlightWindowViewerSpike(t *testing.T) {
+	// Sudden viewer jump between t=180s and t=210s (+600 viewers) with flat motion.
+	buckets := []database.EngagementBucket{
+		{T: 100, ViewerCount: 500},
+		{T: 150, ViewerCount: 510},
+		{T: 210, ViewerCount: 1110},
+		{T: 260, ViewerCount: 1120},
+	}
+	peak, ok := pickBestHighlightWindowWithEngagement(nil, nil, buckets, 400)
+	if !ok {
+		t.Fatal("expected valid peak for viewer spike")
+	}
+	if peak.Reason != "viewer_spike" {
+		t.Fatalf("expected reason=viewer_spike, got %q", peak.Reason)
+	}
+	if peak.StartSec < 190 || peak.StartSec > 206 {
+		t.Fatalf("expected lag-aligned start near 194-203s, got %d", peak.StartSec)
+	}
+}

@@ -313,8 +313,10 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 	audio := make([]float64, dur)
 	tips := make([]float64, dur)
 	chat := make([]float64, dur)
+	viewerSpike := make([]float64, dur)
 	hasAudio := false
 	hasEngagement := false
+	hasViewerSpike := false
 
 	for i := 0; i < dur; i++ {
 		motion[i] = motionMap[i]
@@ -326,7 +328,9 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 
 	// Shift engagement signals backwards by 10s (human reaction lag): a tip or
 	// chat burst recorded at bucket b.T usually reacts to what happened at b.T-10.
+	// Also compute positive viewer velocity (instant growth spikes Δviewers).
 	const lagSec = 10
+	prevViewers := 0
 	for _, b := range buckets {
 		evStart := b.T - lagSec
 		if evStart < 0 {
@@ -344,12 +348,23 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		if tipVal > 0 || chatVal > 0 {
 			hasEngagement = true
 		}
+		deltaV := 0.0
+		if b.ViewerCount > 0 {
+			if prevViewers > 0 && b.ViewerCount > prevViewers {
+				deltaV = float64(b.ViewerCount - prevViewers)
+				hasViewerSpike = true
+			}
+			prevViewers = b.ViewerCount
+		}
 		for s := evStart; s < evEnd; s++ {
 			if tipVal > tips[s] {
 				tips[s] = tipVal
 			}
 			if chatVal > chat[s] {
 				chat[s] = chatVal
+			}
+			if deltaV > viewerSpike[s] {
+				viewerSpike[s] = deltaV
 			}
 		}
 	}
@@ -358,11 +373,22 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 	normAudio := normalizeSeries(audio)
 	normTips := normalizeSeries(tips)
 	normChat := normalizeSeries(chat)
+	normViewerSpike := normalizeSeries(viewerSpike)
 
 	combined := make([]float64, dur)
 	for i := 0; i < dur; i++ {
 		if hasEngagement {
-			combined[i] = 0.45*normTips[i] + 0.25*normChat[i] + 0.15*normAudio[i] + 0.15*normMotion[i]
+			if hasViewerSpike {
+				combined[i] = 0.40*normTips[i] + 0.22*normChat[i] + 0.13*normViewerSpike[i] + 0.13*normAudio[i] + 0.12*normMotion[i]
+			} else {
+				combined[i] = 0.45*normTips[i] + 0.25*normChat[i] + 0.15*normAudio[i] + 0.15*normMotion[i]
+			}
+		} else if hasViewerSpike {
+			if hasAudio {
+				combined[i] = 0.30*normViewerSpike[i] + 0.45*normMotion[i] + 0.25*normAudio[i]
+			} else {
+				combined[i] = 0.35*normViewerSpike[i] + 0.65*normMotion[i]
+			}
 		} else if hasAudio {
 			combined[i] = 0.65*normMotion[i] + 0.35*normAudio[i]
 		} else {
@@ -404,6 +430,8 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		reason = "tip_spike"
 	} else if hasEngagement && normChat[bestIdx] >= 0.4 {
 		reason = "chat_burst"
+	} else if hasViewerSpike && normViewerSpike[bestIdx] >= 0.4 {
+		reason = "viewer_spike"
 	} else if hasAudio && normAudio[bestIdx] > normMotion[bestIdx] {
 		reason = "audio"
 	}
