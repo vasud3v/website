@@ -76,7 +76,10 @@ func NewCatboxUploader() *CatboxUploader {
 
 	proxyURL := ""
 	if server.Config != nil {
-		proxyURL = strings.Trim(server.Config.CatboxProxyURL, `"`)
+		proxyURL = strings.TrimSpace(strings.Trim(server.Config.CatboxProxyURL, `"`))
+	}
+	if proxyURL == "" {
+		proxyURL = strings.TrimSpace(strings.Trim(os.Getenv("CATBOX_PROXY_URL"), `"`))
 	}
 
 	return &CatboxUploader{
@@ -85,7 +88,7 @@ func NewCatboxUploader() *CatboxUploader {
 			Transport: transport,
 		},
 		proxyURL: proxyURL,
-		userHash: os.Getenv("CATBOX_USERHASH"),
+		userHash: strings.TrimSpace(os.Getenv("CATBOX_USERHASH")),
 	}
 }
 

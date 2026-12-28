@@ -2393,6 +2393,8 @@ func mewPocketAlbumKey(kind string) string {
 	switch kind {
 	case "video":
 		return "archive:mewpocket_album_video"
+	case "clips":
+		return "archive:mewpocket_album_clips"
 	case "thumbnail":
 		return "archive:mewpocket_album_thumbnail"
 	case "sprite":

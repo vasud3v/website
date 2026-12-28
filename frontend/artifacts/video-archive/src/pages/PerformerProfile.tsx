@@ -6,6 +6,7 @@ import { useTrackedMutation } from "@/contexts/SyncStatusContext";
 import { useGetPerformer, getGetPerformerQueryKey } from "@workspace/api-client-react";
 import { Layout } from "@/components/Layout";
 import { VideoCard } from "@/components/VideoCard";
+import { PerformerSpotlight, type PerformerHighlightRow } from "@/components/PerformerSpotlight";
 import { PlatformBadge } from "@/components/PlatformBadge";
 import { AdGridCard } from "@/components/ads/AdGridCard";
 import { isAdCard } from "@/lib/ad-creatives";
@@ -58,6 +59,27 @@ export default function PerformerProfile() {
     query: {
       enabled: !!username,
       queryKey: getGetPerformerQueryKey(username || ""),
+    },
+  });
+
+  // Fetch the performer's single best 15s highlight clip (optional; falls
+  // back seamlessly to the sprite/WebP/thumbnail spotlight if unavailable).
+  const { data: performerHighlight } = useQuery<PerformerHighlightRow | null>({
+    queryKey: ["performer", "highlight", (username || "").toLowerCase()],
+    enabled: !!username,
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const sbUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+      const sbKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+      if (!sbUrl || !sbKey || !username) return null;
+      const key = encodeURIComponent(username.toLowerCase());
+      const res = await fetch(
+        `${sbUrl.replace(/\/$/, "")}/rest/v1/performer_highlights?performer_key=eq.${key}&limit=1`,
+        { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } },
+      );
+      if (!res.ok) return null;
+      const rows = (await res.json()) as PerformerHighlightRow[];
+      return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
     },
   });
 
@@ -341,12 +363,27 @@ export default function PerformerProfile() {
             <div className="absolute inset-0 bg-gradient-to-t from-background via-background/60 to-transparent" />
           </>
         )}
-        <div className="relative container mx-auto px-4 sm:px-6 py-12 sm:py-14 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
-          <div className="flex items-end gap-5">
+        <div className="relative container mx-auto px-4 sm:px-6 py-10 sm:py-12">
+          <a
+            href={backPerformersHref}
+            onClick={handleBackPerformers}
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors mb-4 cursor-pointer"
+          >
+            <ArrowLeft size={12} weight="bold" /> Performers
+          </a>
+
+          <div className="flex flex-col lg:flex-row lg:items-start gap-8">
+            {/* Left: Recu.me-style rotating preview / sprite spotlight */}
             {isLoading ? (
-              <Skeleton className="w-20 h-20 rounded-full shrink-0" />
+              <Skeleton className="w-full max-w-[460px] aspect-video rounded-xl shrink-0" />
+            ) : allRecordings.length > 0 || performerHighlight ? (
+              <PerformerSpotlight
+                recordings={allRecordings}
+                username={profile?.username ?? username ?? ""}
+                highlight={performerHighlight}
+              />
             ) : (
-              <div className="w-20 h-20 rounded-full overflow-hidden shrink-0 ring-2 ring-border/60 bg-secondary shadow-lg">
+              <div className="w-24 h-24 rounded-full overflow-hidden shrink-0 ring-2 ring-border/60 bg-secondary shadow-lg">
                 {profileAvatar ? (
                   <OptimizedImage
                     src={profileAvatar}
@@ -372,77 +409,90 @@ export default function PerformerProfile() {
               </div>
             )}
 
-            <div className="pb-1">
-              <a
-                href={backPerformersHref}
-                onClick={handleBackPerformers}
-                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors mb-2 cursor-pointer"
-              >
-                <ArrowLeft size={12} weight="bold" /> Performers
-              </a>
+            {/* Right: Stats strip, metadata & follow CTA */}
+            <div className="flex-1 min-w-0 space-y-5">
               {isLoading ? (
-                <div className="space-y-2">
-                  <Skeleton className="h-7 w-40" />
-                  <Skeleton className="h-4 w-24" />
+                <div className="space-y-3">
+                  <Skeleton className="h-8 w-48" />
+                  <Skeleton className="h-4 w-64" />
+                  <Skeleton className="h-9 w-28" />
                 </div>
               ) : profile ? (
-                <div>
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">{profile.username}</h1>
-                    <PlatformBadge username={profile.username} variant="simple" className="text-sm text-muted-foreground/75" />
-                  </div>
-                  <div className="flex items-center gap-3 mt-1.5 text-xs text-muted-foreground">
-                    <span className="flex items-center gap-1.5">
-                      <FilmStrip size={13} weight="duotone" className="text-muted-foreground/60" />
-                      <span className="font-medium tabular-nums">{profile.recording_count != null ? profile.recording_count : profile.recordings?.length ?? 0}</span> recordings
-                    </span>
-                    {profile.gender && (
-                      <>
-                        <span className="w-px h-3 bg-border/40" />
-                        <span className="flex items-center gap-1.5 capitalize">
-                          <UsersThree size={13} weight="duotone" className="text-muted-foreground/60" />
-                          {profile.gender}
-                        </span>
-                      </>
+                <>
+                  {/* Top KPI row */}
+                  <div className="flex flex-wrap items-baseline gap-x-7 gap-y-2">
+                    <div>
+                      <div className="text-2xl font-bold tabular-nums text-foreground">
+                        {(profile.recording_count != null ? profile.recording_count : profile.recordings?.length ?? 0).toLocaleString()}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">Recordings</div>
+                    </div>
+                    {allRecordings.filter((r) => Boolean(r.preview_url || r.sprite_url)).length > 0 && (
+                      <div>
+                        <div className="text-2xl font-bold tabular-nums text-foreground">
+                          {allRecordings.filter((r) => Boolean(r.preview_url || r.sprite_url)).length.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">Previews</div>
+                      </div>
                     )}
                     {performerStats && performerStats.count > 0 && (
-                      <>
-                        <span className="w-px h-3 bg-border/40" />
-                        <span className="flex items-center gap-1.5 text-primary/80">
-                          <Heart size={13} weight="fill" />
-                          <span className="font-medium">You watched {performerStats.count} video{performerStats.count === 1 ? "" : "s"}</span>
-                          {performerStats.watchMs > 0 && (
-                            <span className="text-muted-foreground/50">({Math.round(performerStats.watchMs / 60000)} min)</span>
-                          )}
-                        </span>
-                      </>
+                      <div>
+                        <div className="text-2xl font-bold tabular-nums text-primary">
+                          {performerStats.count.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Watched{performerStats.watchMs > 0 ? ` (${Math.round(performerStats.watchMs / 60000)}m)` : ""}
+                        </div>
+                      </div>
                     )}
                   </div>
-                </div>
+
+                  {/* Performer name & metadata rows */}
+                  <div className="space-y-1.5 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-muted-foreground/60">Name:</span>
+                      <h1 className="text-base sm:text-lg font-bold tracking-tight text-foreground">{profile.username}</h1>
+                      <PlatformBadge username={profile.username} variant="simple" className="text-xs text-muted-foreground/75" />
+                    </div>
+                    {profile.gender && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-muted-foreground/60">Gender:</span>
+                        <span className="text-foreground/90 capitalize">{profile.gender}</span>
+                      </div>
+                    )}
+                    {allRecordings[0]?.timestamp && !Number.isNaN(new Date(allRecordings[0].timestamp).getTime()) && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-muted-foreground/60">Last Broadcast:</span>
+                        <span className="text-foreground/90 tabular-nums">
+                          {new Date(allRecordings[0].timestamp).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Follow CTA */}
+                  <button
+                    onClick={handleToggleFollow}
+                    disabled={follow.isPending || unfollow.isPending}
+                    className={`inline-flex items-center gap-1.5 h-9 px-5 text-xs font-semibold rounded-lg border transition-all duration-200 disabled:opacity-60 cursor-pointer ${
+                      user && isFollowing
+                        ? "border-primary/60 text-primary hover:border-destructive/40 hover:text-destructive active:scale-95"
+                        : "bg-primary text-primary-foreground border-primary hover:bg-primary/90 active:scale-95"
+                    }`}
+                  >
+                    <Heart size={15} weight={user && isFollowing ? "fill" : "regular"} className="transition-all" />
+                    {!user ? (
+                      <><SignIn size={13} weight="bold" /> Sign in to Follow</>
+                    ) : isFollowing ? (
+                      "Following"
+                    ) : (
+                      "Follow"
+                    )}
+                  </button>
+                </>
               ) : null}
             </div>
           </div>
-
-          {profile && (
-            <button
-              onClick={handleToggleFollow}
-              disabled={follow.isPending || unfollow.isPending}
-              className={`inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg border transition-all duration-200 disabled:opacity-60 ${
-                user && isFollowing
-                  ? "border-primary/60 text-primary hover:border-destructive/40 hover:text-destructive active:scale-95"
-                  : "border-border/50 text-muted-foreground hover:border-primary/40 hover:text-primary hover:bg-primary/5 active:scale-95"
-              }`}
-            >
-              <Heart size={15} weight={user && isFollowing ? "fill" : "regular"} className="transition-all" />
-              {!user ? (
-                <><SignIn size={13} weight="bold" /> Sign in to Follow</>
-              ) : isFollowing ? (
-                "Following"
-              ) : (
-                "Follow"
-              )}
-            </button>
-          )}
         </div>
       </div>
 

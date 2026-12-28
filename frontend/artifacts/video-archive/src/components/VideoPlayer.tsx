@@ -71,6 +71,8 @@ interface VideoPlayerProps {
   /** Optional "Up next" countdown overlay shown when a VOD finishes. */
   upNextTitle?: string;
   onPlayNext?: () => void;
+  /** Optional start position in seconds (e.g. from ?t= deep-link). */
+  startAt?: number;
 }
 
 const VOL_STORAGE_KEY = "chuglii_player_volume";
@@ -169,6 +171,7 @@ export function VideoPlayer({
   resumeKey,
   upNextTitle,
   onPlayNext,
+  startAt,
 }: VideoPlayerProps) {
   const internalRef = useRef<HTMLVideoElement>(null);
   const videoRef = externalRef || internalRef;
@@ -1069,8 +1072,14 @@ export function VideoPlayer({
           if (mv && mv.videoWidth && mv.videoHeight) setMainDims({ w: mv.videoWidth, h: mv.videoHeight });
           if (effectiveResumeKey && Number.isFinite(d) && d >= 120 && resumeCheckedRef.current !== effectiveResumeKey) {
             resumeCheckedRef.current = effectiveResumeKey;
-            const saved = readResumeTime(effectiveResumeKey);
-            if (saved > 0 && saved < d * 0.95) setResumePrompt(saved);
+            if (startAt && startAt > 0 && startAt < d) {
+              seek(startAt);
+            } else {
+              const saved = readResumeTime(effectiveResumeKey);
+              if (saved > 0 && saved < d * 0.95) setResumePrompt(saved);
+            }
+          } else if (startAt && startAt > 0 && Number.isFinite(d) && startAt < d) {
+            seek(startAt);
           }
           setLoading(false);
         }}

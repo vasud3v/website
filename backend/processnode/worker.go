@@ -802,6 +802,9 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 	}
 	logf("processing: %s processed (%d bytes, %.0fs)", filename, fileSize, dur)
 
+	// ── 4b. Best-effort 15s performer highlight clip (non-fatal, 90s cap) ──
+	maybeGeneratePerformerHighlight(ctx, client, job, rec.ID, processedPath, dur, logf, warnf)
+
 	// ── 5+6. thumbnails / sprite / preview in parallel with playback uploads ──
 	// Thumbnail generation uploads 3 assets to several image hosts; running it
 	// concurrently with the video uploads cuts per-job wall time noticeably.

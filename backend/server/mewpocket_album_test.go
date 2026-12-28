@@ -8,8 +8,12 @@ import "testing"
 // a stale/foreign album id).
 func TestMewPocketAlbumKeysSeparateKinds(t *testing.T) {
 	video := mewPocketAlbumKey("video")
+	clips := mewPocketAlbumKey("clips")
 	thumb := mewPocketAlbumKey("thumbnail")
 	sprite := mewPocketAlbumKey("sprite")
+	if clips == "" || clips == video || clips == thumb || clips == sprite || clips == mewPocketAlbumKey("image") {
+		t.Fatalf("clips album key must be distinct, got %q", clips)
+	}
 	if video != "archive:mewpocket_album_video" {
 		t.Errorf("video key = %q", video)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -324,10 +325,14 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 	// and keeps appending to the same open recording. The callback re-resolves
 	// the live HLS source (new token) the same way the initial playlist was
 	// fetched, so the recording stays one continuous file up to max duration.
+	var engagement *EngagementCollector
 	playlist.RefreshURL = func(rctx context.Context) (string, string, string, error) {
 		si, ferr := s.FetchStream(rctx, req, ch.Config.Username)
 		if ferr != nil || si == nil {
 			return "", "", "", ferr
+		}
+		if engagement != nil && si.NumUsers > 0 {
+			engagement.RecordViewers(si.NumUsers, time.Now().UTC())
 		}
 		fp, ferr := chaturbate.FetchPlaylist(rctx, si.HLSSource, ch.Config.Resolution, ch.Config.Framerate, si.CDNReferer, si.MouflonPDKey)
 		if ferr != nil {
@@ -341,8 +346,52 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 		return fmt.Errorf("next file: %w", err)
 	}
 
-	// Ensure the file is cleaned up when this function exits in any case.
+	// Capture compact 10s engagement buckets (viewer counts now; ready for
+	// live tip/chat/goal feeds) without blocking the recording loop.
+	engagement = NewEngagementCollector(time.Now().UTC())
+	if streamInfo.NumUsers > 0 {
+		engagement.RecordViewers(streamInfo.NumUsers, time.Now().UTC())
+	}
+	ch.fileMu.Lock()
+	activeFilename := ""
+	if ch.File != nil {
+		activeFilename = filepath.Base(ch.File.Name())
+	} else if ch.CurrentFilename != "" {
+		activeFilename = ch.CurrentFilename + ch.FileExt
+	}
+	ch.fileMu.Unlock()
+
+	engPollCtx, engPollCancel := context.WithCancel(ctx)
+	go func() {
+		ticker := time.NewTicker(45 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-engPollCtx.Done():
+				return
+			case <-ticker.C:
+				pctx, pcancel := context.WithTimeout(engPollCtx, 10*time.Second)
+				si, ferr := s.FetchStream(pctx, req, ch.Config.Username)
+				pcancel()
+				if ferr == nil && si != nil && si.NumUsers > 0 {
+					engagement.RecordViewers(si.NumUsers, time.Now().UTC())
+				}
+			}
+		}
+	}()
+
+	// Ensure the file is cleaned up and engagement flushed when this function exits.
 	defer func() {
+		engPollCancel()
+		if activeFilename != "" {
+			if dbClient := server.GetDBClient(); dbClient != nil {
+				go func(c *EngagementCollector, fname, user string) {
+					if ferr := c.Flush(dbClient, fname, user); ferr != nil {
+						ch.Verbose("engagement flush for %s: %v", fname, ferr)
+					}
+				}(engagement, activeFilename, ch.Config.Username)
+			}
+		}
 		if err := ch.Cleanup(CloseProcess); err != nil {
 			ch.Error("cleanup on record stream exit: %s", err.Error())
 		}

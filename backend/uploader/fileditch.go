@@ -200,15 +200,10 @@ func fileDitchStatusError(statusCode int, body []byte) error {
 		detail = strings.TrimSpace(parsed.Error)
 	}
 	if statusCode == http.StatusForbidden {
-		// Any 403 from the anonymous endpoint is a blocked-upload gate, and it
-		// will not resolve by retrying within the same run.  The observed live
-		// shapes: the host's own JSON "Uploads closed until further notice"
-		// (site-wide closure) and a bare "forbidden" body (uploads blocked for
-		// us specifically — IP/UA class).  Previously only the "closed" wording
-		// was classified, so the "forbidden" shape fell through as a generic
-		// retryable error and every file burned its full attempt budget against
-		// a host that had already said no (observed fleet-wide in the
-		// 2026-12-15 tunnel/log audit).
+		low := strings.ToLower(string(body))
+		if strings.Contains(low, "attention required") && strings.Contains(low, "cloudflare") {
+			return fmt.Errorf("fileditch: blocked by Cloudflare WAF (HTTP 403)")
+		}
 		return fmt.Errorf("fileditch: uploads closed (HTTP 403): %s", detail)
 	}
 	return fmt.Errorf("fileditch: upload failed with status %d: %s", statusCode, detail)
@@ -218,5 +213,5 @@ func fileDitchStatusError(statusCode int, body []byte) error {
 // that a same-run retry cannot fix. Rate limits and 5xx stay retryable.
 func isFileDitchFatal(err error) bool {
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "uploads closed (http 403")
+	return strings.Contains(msg, "uploads closed (http 403") || strings.Contains(msg, "blocked by cloudflare waf (http 403)")
 }

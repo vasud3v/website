@@ -740,6 +740,8 @@ func (u *MewPocketUploader) albumFor(filePath string) string {
 	switch kind {
 	case "video":
 		return strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_VIDEO"))
+	case "clips":
+		return strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_CLIPS"))
 	case "thumbnail":
 		if v := strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_THUMBNAIL")); v != "" {
 			return v
@@ -762,6 +764,10 @@ func (u *MewPocketUploader) albumFor(filePath string) string {
 func mewPocketAlbumKind(filePath string) string {
 	switch strings.ToLower(filepath.Ext(filePath)) {
 	case ".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v":
+		base := strings.ToLower(filepath.Base(filePath))
+		if strings.Contains(base, ".highlight.") {
+			return "clips"
+		}
 		return "video"
 	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif":
 		base := strings.ToLower(filepath.Base(filePath))
@@ -1123,6 +1129,9 @@ func (u *MewPocketUploader) createAlbumForKindWithMode(kind, oldShort, fileURL s
 	case "video":
 		title = "Chuglii Videos"
 		desc = "Videos archived by the chuglii fleet"
+	case "clips":
+		title = "Chuglii Highlights"
+		desc = "15-second performer highlight clips for the chuglii fleet"
 	case "sprite":
 		title = "Chuglii Sprites & Previews"
 		desc = "Sprites and previews for the chuglii fleet"

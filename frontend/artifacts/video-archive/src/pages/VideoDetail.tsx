@@ -1,5 +1,5 @@
 import { useRef, useState, useCallback, useEffect, useMemo } from "react";
-import { useParams, Link, useLocation } from "wouter";
+import { useParams, Link, useLocation, useSearch } from "wouter";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import {
   useGetRecording,
@@ -32,6 +32,7 @@ import { useWatchProgress } from "@/hooks/use-watch-progress";
 import { usePreloadRecordings } from "@/hooks/use-preload-recordings";
 import { usePlayQueue } from "@/hooks/use-play-queue";
 import { QueueBar } from "@/components/QueueBar";
+import { EngagementHeatmap } from "@/components/EngagementHeatmap";
 import { advanceQueue, nextQueueItem, toQueueItem } from "@/lib/play-queue";
 import { proxyUrl } from "@/lib/proxy-url";
 import { safeExternalUrl } from "@/lib/safe-url";
@@ -65,6 +66,13 @@ import { cn } from "@/lib/utils";
 export default function VideoDetail() {
   const { id } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
+  const searchString = useSearch();
+  const jumpToSec = useMemo(() => {
+    const raw = new URLSearchParams(searchString).get("t");
+    if (!raw) return 0;
+    const n = Number.parseInt(raw, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [searchString]);
   const backBrowseHref = useMemo(() => getSavedFeedUrl("browse", "/browse"), []);
   const onBackBrowse = useCallback((e?: React.MouseEvent) => {
     if (e && (e.metaKey || e.ctrlKey || e.shiftKey)) return;
@@ -488,8 +496,44 @@ export default function VideoDetail() {
     () => deriveServers(video?.embed_url, video?.links),
     [video?.embed_url, video?.links],
   );
+  const isSameOriginPlayer = (src: string) => src.startsWith("/api/player");
+
+  // When arriving via ?t=<sec> ("Catch this moment"), automatically prefer our
+  // own same-origin /api/player server (e.g. AnonDrop) so exact auto-seek works.
+  const autoPickedJumpServerRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!jumpToSec || jumpToSec <= 0 || !id || servers.length === 0) return;
+    if (autoPickedJumpServerRef.current === `${id}:${jumpToSec}`) return;
+    const ownIdx = servers.findIndex((s) => s.type === "iframe" && isSameOriginPlayer(s.src));
+    if (ownIdx >= 0) {
+      autoPickedJumpServerRef.current = `${id}:${jumpToSec}`;
+      setActiveServer(ownIdx);
+    }
+  }, [jumpToSec, id, servers]);
+
   const resolvedServerIndex = activeServer >= 0 && activeServer < servers.length ? activeServer : 0;
   const currentServer = servers[resolvedServerIndex];
+  const currentServerSupportsAutoSeek = Boolean(currentServer && currentServer.type === "iframe" && isSameOriginPlayer(currentServer.src));
+  const currentIframeSrc = useMemo(() => {
+    if (!currentServer || currentServer.type !== "iframe" || !jumpToSec || jumpToSec <= 0) {
+      return currentServer?.src ?? "";
+    }
+    // Same-origin /api/player (e.g. AnonDrop) supports ?t=<sec> directly and
+    // seeks video.currentTime on loadedmetadata. Third-party cross-origin
+    // embeds only receive the hash fragment (#t=N) so tokenized URLs never break.
+    if (isSameOriginPlayer(currentServer.src)) {
+      const sep = currentServer.src.includes("?") ? "&" : "?";
+      const base = currentServer.src.split("#")[0];
+      return `${base}${sep}t=${jumpToSec}#t=${jumpToSec}`;
+    }
+    try {
+      const u = new URL(currentServer.src);
+      u.hash = `t=${jumpToSec}`;
+      return u.toString();
+    } catch {
+      return `${currentServer.src.split("#")[0]}#t=${jumpToSec}`;
+    }
+  }, [currentServer, jumpToSec]);
 
   const handleSelectServer = useCallback((index: number) => {
     setActiveServer(index);
@@ -995,8 +1039,8 @@ export default function VideoDetail() {
 
                   {currentServer?.type === "iframe" ? (
                     <iframe
-                      key={`${currentServer.src}-${resolvedServerIndex}-${playerReloadKey}`}
-                      src={currentServer.src}
+                      key={`${currentIframeSrc}-${resolvedServerIndex}-${playerReloadKey}`}
+                      src={currentIframeSrc}
                       className="w-full h-full border-0"
                       allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *; accelerometer *; gyroscope *; display-capture *; screen-wake-lock *; clipboard-write *"
                       allowFullScreen
@@ -1082,6 +1126,30 @@ export default function VideoDetail() {
                     </div>
                   )}
                 </div>
+
+                {/* Highlight timestamp hint when arriving via "Catch this moment" */}
+                {jumpToSec > 0 && currentServer?.type === "iframe" && (
+                  <div className="flex items-center gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-[11px] text-amber-200">
+                    <Clock size={13} weight="bold" className="shrink-0 text-amber-400" />
+                    <span>
+                      {currentServerSupportsAutoSeek ? (
+                        <>Starting at highlighted moment <strong className="font-mono tabular-nums text-white">{formatDuration(jumpToSec)}</strong>.</>
+                      ) : (
+                        <>Highlighted moment at <strong className="font-mono tabular-nums text-white">{formatDuration(jumpToSec)}</strong> ({currentServer.label} embeds block external auto-seek — scrub to this time).</>
+                      )}
+                    </span>
+                  </div>
+                )}
+
+                {/* Free engagement sparkline + clickable Top Moments pills */}
+                {id && (video as { filename?: string | null })?.filename && (
+                  <EngagementHeatmap
+                    filename={(video as { filename?: string | null }).filename}
+                    durationSec={video?.duration ?? null}
+                    activeSec={jumpToSec}
+                    onJump={(sec) => setLocation(`/video/${encodeURIComponent(id)}${sec > 0 ? `?t=${sec}` : ""}`)}
+                  />
+                )}
 
                 {/* Recovery hint for a slow / blocked / dead embed */}
                 {playerSlow && currentServer?.type === "iframe" && (
