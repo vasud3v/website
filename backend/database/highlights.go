@@ -35,7 +35,7 @@ func (c *Client) GetPerformerHighlight(username string) (*PerformerHighlight, er
 		return nil, nil
 	}
 	var rows []PerformerHighlight
-	path := fmt.Sprintf("/rest/v1/performer_highlights?performer_key=eq.%s&limit=1", url.QueryEscape(key))
+	path := fmt.Sprintf("/performer_highlights?performer_key=eq.%s&limit=1", url.QueryEscape(key))
 	if err := c.get(path, &rows); err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func (c *Client) UpsertPerformerHighlight(h PerformerHighlight) error {
 
 	resp, err := c.requestPrefer(
 		http.MethodPost,
-		"/rest/v1/performer_highlights?on_conflict=performer_key",
+		"/performer_highlights?on_conflict=performer_key",
 		h,
 		"resolution=merge-duplicates,return=minimal",
 	)

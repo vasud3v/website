@@ -43,7 +43,7 @@ func (c *Client) SaveRecordingEngagement(rec RecordingEngagement) error {
 	}
 	resp, err := c.requestPrefer(
 		http.MethodPost,
-		"/rest/v1/recording_engagement?on_conflict=filename",
+		"/recording_engagement?on_conflict=filename",
 		rec,
 		"resolution=merge-duplicates,return=minimal",
 	)
@@ -66,7 +66,7 @@ func (c *Client) GetRecordingEngagement(filename string) ([]EngagementBucket, er
 		return nil, nil
 	}
 	var rows []RecordingEngagement
-	path := fmt.Sprintf("/rest/v1/recording_engagement?filename=eq.%s&limit=1", url.QueryEscape(filename))
+	path := fmt.Sprintf("/recording_engagement?filename=eq.%s&limit=1", url.QueryEscape(filename))
 	if err := c.get(path, &rows); err != nil {
 		return nil, err
 	}
