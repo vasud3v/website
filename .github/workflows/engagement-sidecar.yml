@@ -1,0 +1,55 @@
+name: Chuglii Engagement Sidecar
+
+on:
+  schedule:
+    # Run every 4 hours for 3.5h (zero-browser Ably WS — minimal CPU/RAM)
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      max_rooms:
+        description: 'Max concurrent live rooms on one WebSocket'
+        required: false
+        default: '25'
+      duration_sec:
+        description: 'Run duration in seconds'
+        required: false
+        default: '12600'
+
+concurrency:
+  group: chuglii-engagement-sidecar
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sidecar:
+    name: Ably Engagement Listener (Zero-Browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 225
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      AFFILIATE_WM: ${{ secrets.AFFILIATE_WM }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install websockets
+        run: pip install --quiet websockets
+
+      - name: Run zero-browser Ably engagement listener
+        run: |
+          MAX_ROOMS="${{ github.event.inputs.max_rooms || '25' }}"
+          DURATION="${{ github.event.inputs.duration_sec || '12600' }}"
+          python backend/scraper/chat_sidecar.py \
+            --auto \
+            --max-rooms "$MAX_ROOMS" \
+            --refresh-rooms 900 \
+            --flush-every 30 \
+            --duration "$DURATION"
