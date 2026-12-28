@@ -32,7 +32,25 @@ const (
 	highlightDarkYAVG        = 22.0
 	highlightBudget          = 90 * time.Second
 	highlightHostTimeout     = 45 * time.Second
+	fileDitchWAFCooldown     = 30 * time.Minute
 )
+
+var (
+	fileDitchCooldownMu    sync.Mutex
+	fileDitchCooldownUntil time.Time
+)
+
+func isFileDitchCoolingDown(now time.Time) bool {
+	fileDitchCooldownMu.Lock()
+	defer fileDitchCooldownMu.Unlock()
+	return now.Before(fileDitchCooldownUntil)
+}
+
+func tripFileDitchWAFCooldown(now time.Time) {
+	fileDitchCooldownMu.Lock()
+	fileDitchCooldownUntil = now.Add(fileDitchWAFCooldown)
+	fileDitchCooldownMu.Unlock()
+}
 
 var (
 	sceneScoreRe  = regexp.MustCompile(`lavfi\.scene_score=([0-9]*\.?[0-9]+)`)
@@ -412,7 +430,25 @@ func analyzeMotionScore(ctx context.Context, videoPath string) (frameQualityStat
 	return parseFrameQuality(stderr.String()), nil
 }
 
+func hasAudioStream(ctx context.Context, videoPath string) bool {
+	cmd := config.FFprobeCommandContext(ctx,
+		"-v", "error",
+		"-select_streams", "a:0",
+		"-show_entries", "stream=codec_type",
+		"-of", "csv=p=0",
+		videoPath,
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		return true // fail open: let ffmpeg attempt audio analysis
+	}
+	return strings.Contains(strings.ToLower(string(out)), "audio")
+}
+
 func analyzeAudioScore(ctx context.Context, videoPath string) map[int]float64 {
+	if !hasAudioStream(ctx, videoPath) {
+		return nil
+	}
 	cmd := config.FFmpegCommandContext(ctx,
 		"-hide_banner", "-nostats",
 		"-i", videoPath,
@@ -540,11 +576,21 @@ func uploadHighlightMirrors(ctx context.Context, clipPath string) (primary strin
 		return uploader.NewMewPocketUploader().Upload(clipPath)
 	})
 
-	// 3. FileDitch (direct fallback mirror; 45-day untouched reclaim)
-	wg.Add(1)
-	go runWithTimeout("FileDitch", func() (string, error) {
-		return uploader.NewFileDitchUploader().Upload(clipPath)
-	})
+	// 3. FileDitch (direct fallback mirror; 45-day untouched reclaim).
+	// Skips for 30m after a Cloudflare WAF 403 block to avoid hammering.
+	if !isFileDitchCoolingDown(time.Now()) {
+		wg.Add(1)
+		go runWithTimeout("FileDitch", func() (string, error) {
+			link, err := uploader.NewFileDitchUploader().Upload(clipPath)
+			if err != nil {
+				msg := strings.ToLower(err.Error())
+				if strings.Contains(msg, "cloudflare waf") || strings.Contains(msg, "http 403") {
+					tripFileDitchWAFCooldown(time.Now())
+				}
+			}
+			return link, err
+		})
+	}
 
 	// 4. AnonDrop (resolve ?download=true URL at upload time)
 	wg.Add(1)

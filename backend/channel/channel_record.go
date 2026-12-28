@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avast/retry-go/v4"
@@ -618,15 +619,33 @@ func (ch *Channel) scrapeProfileOnDemand(s site.Site, req *internal.Req) {
 	}()
 }
 
+var (
+	cbViewerCacheMu    sync.Mutex
+	cbViewerCacheMap   map[string]int
+	cbViewerCacheUntil time.Time
+)
+
+const cbViewerCacheTTL = 30 * time.Second
+
 // fetchCBViewerCount falls back to the cb.xxx affiliate onlinerooms API
 // (using server.Config.AffiliateWM / AFFILIATE_WM and server.Config.Domain)
 // when chatvideocontext omits num_users (seen live: chatvideocontext returns
-// null/0 while the affiliate API returns the live count). Best-effort.
+// null/0 while the affiliate API returns the live count). Uses a shared 30s
+// in-memory snapshot so N concurrent channels share one bulk fetch.
 func fetchCBViewerCount(ctx context.Context, username string) int {
 	username = strings.ToLower(strings.TrimSpace(username))
 	if username == "" {
 		return 0
 	}
+
+	cbViewerCacheMu.Lock()
+	if time.Now().Before(cbViewerCacheUntil) && cbViewerCacheMap != nil {
+		v := cbViewerCacheMap[username]
+		cbViewerCacheMu.Unlock()
+		return v
+	}
+	cbViewerCacheMu.Unlock()
+
 	wm := ""
 	domain := ""
 	if server.Config != nil {
@@ -646,12 +665,19 @@ func fetchCBViewerCount(ctx context.Context, username string) int {
 	if err != nil {
 		return 0
 	}
+	snap := make(map[string]int, len(models))
 	for _, m := range models {
-		if strings.EqualFold(m.Username, username) && m.NumUsers > 0 {
-			return m.NumUsers
+		key := strings.ToLower(strings.TrimSpace(m.Username))
+		if key != "" && m.NumUsers > snap[key] {
+			snap[key] = m.NumUsers
 		}
 	}
-	return 0
+	cbViewerCacheMu.Lock()
+	cbViewerCacheMap = snap
+	cbViewerCacheUntil = time.Now().Add(cbViewerCacheTTL)
+	v := snap[username]
+	cbViewerCacheMu.Unlock()
+	return v
 }
 
 // handleSegmentForMonitor processes and writes segment data for a specific

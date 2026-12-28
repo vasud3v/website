@@ -165,3 +165,21 @@ func TestParseFrameQualityAndBadFramePenalty(t *testing.T) {
 		t.Fatalf("expected bright active window near 215s to beat black window, got %d", peak.StartSec)
 	}
 }
+
+func TestFileDitchWAFCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	fileDitchCooldownMu.Lock()
+	fileDitchCooldownUntil = time.Time{}
+	fileDitchCooldownMu.Unlock()
+
+	if isFileDitchCoolingDown(now) {
+		t.Fatal("expected cooldown inactive initially")
+	}
+	tripFileDitchWAFCooldown(now)
+	if !isFileDitchCoolingDown(now.Add(15 * time.Minute)) {
+		t.Fatal("expected cooldown active at +15m")
+	}
+	if isFileDitchCoolingDown(now.Add(31 * time.Minute)) {
+		t.Fatal("expected cooldown expired after 30m")
+	}
+}
