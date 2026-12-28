@@ -21,6 +21,13 @@ interface HlsVideoPlayerProps {
   /** Seek here as soon as the manifest is parsed (used when hot-swapping
    *  to the remuxed source mid-view so the playhead doesn't jump to 0). */
   startAt?: number;
+  /** Optional one-click mirror switch shown inside the Reconnecting pill. */
+  onNextMirror?: () => void;
+  /** Optional theater-mode toggle rendered next to Fullscreen on desktop. */
+  theaterMode?: boolean;
+  onToggleTheater?: () => void;
+  /** Optional storage key for "Resume from MM:SS". */
+  resumeKey?: string;
  }
 
 const AUTO = "hls:auto";
@@ -48,6 +55,10 @@ export function HlsVideoPlayer({
   live,
   startAt,
   onSegment,
+  onNextMirror,
+  theaterMode,
+  onToggleTheater,
+  resumeKey,
 }: HlsVideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -81,14 +92,24 @@ export function HlsVideoPlayer({
   const watchdogRef = useRef<number | null>(null);
   const userUnmutedRef = useRef(false);
 
+  const nativeMetaHandlerRef = useRef<(() => void) | null>(null);
+
   const destroyHls = useCallback(() => {
+    const v = videoRef.current;
+    if (v && nativeMetaHandlerRef.current) {
+      v.removeEventListener("loadedmetadata", nativeMetaHandlerRef.current);
+      nativeMetaHandlerRef.current = null;
+    }
     if (hlsRef.current) {
+      const dying = hlsRef.current;
       try {
-        hlsRef.current.destroy();
+        dying.destroy();
       } catch {
         /* already destroyed */
       }
       hlsRef.current = null;
+      const win = window as unknown as { __hls?: unknown };
+      if (win.__hls === dying) delete win.__hls;
     }
   }, []);
 
@@ -132,20 +153,19 @@ export function HlsVideoPlayer({
       if (!Hls.isSupported()) {
         // Native HLS (Safari/iOS): direct src on the video element.
         video.src = candidates[idx];
-        video.addEventListener(
-          "loadedmetadata",
-          () => {
-            if (resumeAt > 0) {
-              try {
-                video.currentTime = resumeAt;
-              } catch {
-                /* seek before data */
-              }
+        const onMeta = () => {
+          nativeMetaHandlerRef.current = null;
+          if (resumeAt > 0) {
+            try {
+              video.currentTime = resumeAt;
+            } catch {
+              /* seek before data */
             }
-            video.play().catch(() => {});
-          },
-          { once: true },
-        );
+          }
+          video.play().catch(() => {});
+        };
+        nativeMetaHandlerRef.current = onMeta;
+        video.addEventListener("loadedmetadata", onMeta, { once: true });
         return;
       }
       const hls = new Hls({
@@ -409,8 +429,8 @@ export function HlsVideoPlayer({
           const dur = hls.levels[0]?.details?.totalduration ?? 0;
           if (dur > 120) {
             try {
-              const pos = ((Date.now() / 1000) % dur) - 10;
-              video.currentTime = Math.max(0, pos);
+              const pos = (((Date.now() / 1000) % dur) - 10 + dur) % dur;
+              video.currentTime = pos;
             } catch {
               /* seek before data */
             }
@@ -551,6 +571,10 @@ export function HlsVideoPlayer({
       live={isLive}
       onGoLive={manifestLive ? handleGoLive : undefined}
       statusText={statusText}
+      onNextMirror={onNextMirror}
+      theaterMode={theaterMode}
+      onToggleTheater={onToggleTheater}
+      resumeKey={resumeKey}
     />
   );
 }

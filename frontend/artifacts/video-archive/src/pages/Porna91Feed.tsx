@@ -36,7 +36,7 @@ export default function Porna91Feed() {
   const initialCategory = queryParams.get("cat") || "all";
   const savedPage = getSavedPaginationProgress(FEED_KEY);
   const initialPage = queryParams.has("page")
-    ? parseInt(queryParams.get("page") || "1", 10)
+    ? Math.max(1, Number.parseInt(queryParams.get("page") || "1", 10) || 1)
     : savedPage > 1 ? savedPage : 1;
   const initialSort = (queryParams.get("sort") as Porna91SortOption) || "newest";
   const initialSearch = queryParams.get("q") || "";

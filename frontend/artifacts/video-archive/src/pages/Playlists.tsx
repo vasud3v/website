@@ -95,7 +95,7 @@ export default function Playlists() {
       setNewDesc("");
       setShowCreate(false);
       toast({ title: "Playlist created", description: `"${newName.trim()}" has been created.` });
-      setLocation(`/collections/${col.id}`);
+      setLocation(`/collections/${encodeURIComponent(col.id)}`);
     } catch (err) {
       toast({
         title: "Failed to create playlist",

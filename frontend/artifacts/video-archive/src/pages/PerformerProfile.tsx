@@ -54,7 +54,7 @@ export default function PerformerProfile() {
   });
   const performerStats = watchStats?.topPerformers?.find(p => p.username.toLowerCase() === (username || "").toLowerCase());
 
-  const { data: profileResponse, isLoading, isError } = useGetPerformer(username || "", {
+  const { data: profileResponse, isLoading, isError, refetch: retryProfile } = useGetPerformer(username || "", {
     query: {
       enabled: !!username,
       queryKey: getGetPerformerQueryKey(username || ""),
@@ -97,16 +97,17 @@ export default function PerformerProfile() {
   });
 
   const isFollowing = follows.some(
-    (f: PerformerFollow) => f.performer_username === username,
+    (f: PerformerFollow) => (f.performer_username ?? "").toLowerCase() === (username ?? "").toLowerCase(),
   );
 
   const searchString = useSearch();
   const queryParams = new URLSearchParams(searchString);
   const feedKey = `performer_${username}`;
   const savedPerformerPage = getSavedPaginationProgress(feedKey);
+  const parsedUrlPage = Number.parseInt(queryParams.get("page") || "", 10);
   const initialPage = queryParams.has("page")
-    ? parseInt(queryParams.get("page") || "1", 10)
-    : (savedPerformerPage > 1 ? savedPerformerPage : 1);
+    ? (Number.isFinite(parsedUrlPage) && parsedUrlPage >= 1 ? parsedUrlPage : 1)
+    : (Number.isFinite(savedPerformerPage) && savedPerformerPage > 1 ? savedPerformerPage : 1);
 
   // Paginate recordings client-side from the full list
   const [page, setPage] = useState(initialPage);
@@ -128,8 +129,8 @@ export default function PerformerProfile() {
 
   useEffect(() => {
     const params = new URLSearchParams(searchString);
-    const p = parseInt(params.get("page") || "1", 10);
-    if (p > 0 && p !== page) {
+    const p = Number.parseInt(params.get("page") || "1", 10);
+    if (Number.isFinite(p) && p > 0 && p !== page) {
       setPage(p);
     }
   }, [searchString]);
@@ -141,7 +142,7 @@ export default function PerformerProfile() {
     if (newPage > 1) params.set("page", String(newPage));
     else params.delete("page");
     const qs = params.toString();
-    setLocation(`/performers/${username}${qs ? "?" + qs : ""}`, { replace: true });
+    setLocation(`/performers/${encodeURIComponent(username || "")}${qs ? "?" + qs : ""}`, { replace: true });
     gridRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
@@ -152,11 +153,16 @@ export default function PerformerProfile() {
     handleSmartBack("/performers", "performers", setLocation);
   }, [setLocation]);
 
-  // Reset pagination whenever we browse a different performer.
+  // Reset pagination only when navigating to a DIFFERENT performer (not on
+  // initial mount, so deep-linked ?page=N and saved pagination survive reload).
+  const prevUsernameRef = useRef(username);
   useEffect(() => {
-    setPage(1);
-    savePaginationProgress(feedKey, 1);
-  }, [username]);
+    if (prevUsernameRef.current !== username) {
+      prevUsernameRef.current = username;
+      setPage(1);
+      savePaginationProgress(feedKey, 1);
+    }
+  }, [username, feedKey]);
 
   // Warm the media of ALL loaded recordings (capped at MAX_WARM_ITEMS
   // inside the hook), not just the visible client-side page — pages 2+ of
@@ -287,23 +293,36 @@ export default function PerformerProfile() {
 
   usePageSeo(seoConfig);
 
-  if (isError) {
+  if (isError || (!isLoading && !profile)) {
     return (
       <Layout>
         <div className="container mx-auto px-4 sm:px-6 py-20 text-center animate-fade-in-up">
           <div className="w-14 h-14 rounded-full bg-secondary/50 flex items-center justify-center mx-auto mb-4">
             <WarningCircle size={28} weight="duotone" className="text-muted-foreground/40" />
           </div>
-          <h1 className="text-xl font-bold mb-2">Performer not found</h1>
-          <p className="text-sm text-muted-foreground mb-6">No records for this performer.</p>
-          <a
-            href={backPerformersHref}
-            onClick={handleBackPerformers}
-            className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-medium text-primary hover:text-primary/80 border border-primary/20 hover:border-primary/40 rounded-lg transition-colors cursor-pointer"
-          >
-            <ArrowLeft size={13} weight="bold" />
-            Back to directory
-          </a>
+          <h1 className="text-xl font-bold mb-2">{isError ? "Couldn’t load performer" : "Performer not found"}</h1>
+          <p className="text-sm text-muted-foreground mb-6">
+            {isError ? "There may be a temporary connection issue or no records for this performer." : "No records for this performer."}
+          </p>
+          <div className="flex items-center justify-center gap-3 flex-wrap">
+            {isError && (
+              <button
+                type="button"
+                onClick={() => void retryProfile()}
+                className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-medium text-primary border border-primary/30 hover:border-primary/60 rounded-lg transition-colors cursor-pointer"
+              >
+                Try again
+              </button>
+            )}
+            <a
+              href={backPerformersHref}
+              onClick={handleBackPerformers}
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-medium text-primary hover:text-primary/80 border border-primary/20 hover:border-primary/40 rounded-lg transition-colors cursor-pointer"
+            >
+              <ArrowLeft size={13} weight="bold" />
+              Back to directory
+            </a>
+          </div>
         </div>
       </Layout>
     );
@@ -317,7 +336,7 @@ export default function PerformerProfile() {
           <>
             <div
               className="absolute inset-0 bg-cover bg-center opacity-[0.06] scale-105"
-              style={{ backgroundImage: `url(${profileAvatar})` }}
+              style={{ backgroundImage: `url("${profileAvatar}")` }}
             />
             <div className="absolute inset-0 bg-gradient-to-t from-background via-background/60 to-transparent" />
           </>

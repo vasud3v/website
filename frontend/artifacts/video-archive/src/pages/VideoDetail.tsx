@@ -19,7 +19,7 @@ import { VideoCard } from "@/components/VideoCard";
 import { PlatformBadge } from "@/components/PlatformBadge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { OptimizedImage } from "@/components/ui/optimized-image";
-import { formatBytes, formatRelativeTime, formatDuration } from "@/lib/formatters";
+import { formatRelativeTime, formatDuration } from "@/lib/formatters";
 import { getSessionId } from "@/lib/session";
 import { trackView, useListRecommendations } from "@/lib/api";
 import { trackActivity } from "@/lib/rum";
@@ -39,7 +39,6 @@ import { getSavedFeedUrl, handleSmartBack } from "@/lib/pagination-progress";
 import { deriveServers, detectHostLabel, iframeReferrerPolicy } from "@/lib/video-hosts";
 import { AdBanner } from "@/components/ads/AdBanner";
 import { AdLeaderboard } from "@/components/ads/AdLeaderboard";
-import { usePremium } from "@/contexts/PremiumContext";
 import {
   absoluteUrl,
   canonicalUrl,
@@ -54,9 +53,9 @@ import {
 import {
   WarningCircle, ArrowLeft,
   UserCircle, FilmStrip, ThumbsUp, ThumbsDown, BookmarkSimple, ShareNetwork,
-  Check, HardDrives, DownloadSimple, Clock, Play, Code, Playlist, Shuffle,
+  Check, DownloadSimple, Clock, Play, Code, Playlist,
   FolderSimplePlus, Plus, CaretDown, CaretLeft, CaretRight, ArrowSquareOut, SignIn, CheckCircle, ArrowClockwise,
-  SlidersHorizontal, Sparkle, Info, MonitorPlay, Heart, ArrowsOutSimple, ArrowsInSimple,
+  Info, MonitorPlay, Heart, ArrowsOutSimple, ArrowsInSimple,
 } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 
@@ -148,6 +147,29 @@ export default function VideoDetail() {
   const [creatingCol, setCreatingCol] = useState(false);
   const [addingColId, setAddingColId] = useState<string | null>(null);
 
+  const serverToastTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  const embedCopiedTimerRef = useRef<number | null>(null);
+  const colCloseTimerRef = useRef<number | null>(null);
+
+  const showServerToast = useCallback((msg: string, ms = 2400) => {
+    if (serverToastTimerRef.current !== null) window.clearTimeout(serverToastTimerRef.current);
+    setServerToast(msg);
+    serverToastTimerRef.current = window.setTimeout(() => {
+      setServerToast(null);
+      serverToastTimerRef.current = null;
+    }, ms);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (serverToastTimerRef.current !== null) window.clearTimeout(serverToastTimerRef.current);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      if (embedCopiedTimerRef.current !== null) window.clearTimeout(embedCopiedTimerRef.current);
+      if (colCloseTimerRef.current !== null) window.clearTimeout(colCloseTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     if (!collectionOpen) return;
     const handler = (e: MouseEvent) => {
@@ -155,8 +177,15 @@ export default function VideoDetail() {
         setCollectionOpen(false);
       }
     };
+    const keyHandler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCollectionOpen(false);
+    };
     document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    document.addEventListener("keydown", keyHandler);
+    return () => {
+      document.removeEventListener("mousedown", handler);
+      document.removeEventListener("keydown", keyHandler);
+    };
   }, [collectionOpen]);
   const [recPage, setRecPage] = useState(1);
   const REC_PAGE_SIZE = 12;
@@ -175,7 +204,8 @@ export default function VideoDetail() {
 
   const isFollowing = useMemo(() => {
     if (!video?.username) return false;
-    return (follows as PerformerFollow[]).some((f: PerformerFollow) => f.performer_username === video.username);
+    const target = video.username.toLowerCase();
+    return (follows as PerformerFollow[]).some((f: PerformerFollow) => (f.performer_username ?? "").toLowerCase() === target);
   }, [follows, video?.username]);
 
   const followMutation = useTrackedMutation({
@@ -277,7 +307,7 @@ export default function VideoDetail() {
     return 600; // 10 min fallback for unknown duration
   }, [video?.duration, video?.filesize]);
 
-  const { data: reactions, refetch: refetchReactions } = useGetReactions(
+  const { data: reactions } = useGetReactions(
     { recording_id: id || "", session_id: sessionId },
     { query: { enabled: !!id, queryKey: getGetReactionsQueryKey({ recording_id: id || "", session_id: sessionId }) } },
   );
@@ -297,23 +327,28 @@ export default function VideoDetail() {
   const toggleReaction = useToggleReaction();
 
   useEffect(() => {
-    setActiveServer(0);
     setCollectionOpen(false);
     setAddedToCol(null);
+    setRecPage(1);
     setBookmarked(false);
     bookmarkedRef.current = false;
     setWatchLater(false);
     watchLaterRef.current = false;
-    setRecPage(1);
-    if (id && user) {
-      userApi.getSaved().then((items) => {
-        setBookmarked(items.some((i) => i.recording_id === id));
-      }).catch(() => {});
-      userApi.getWatchLater().then((items) => {
-        setWatchLater(items.some((i) => i.recording_id === id));
-      }).catch(() => {});
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!id || !user) return;
+    let cancelled = false;
+    userApi.getSaved().then((items) => {
+      if (cancelled) return;
+      const saved = items.some((i) => i.recording_id === id);
+      bookmarkedRef.current = saved;
+      setBookmarked(saved);
+    }).catch(() => {});
+    userApi.getWatchLater().then((items) => {
+      if (cancelled) return;
+      const queued = items.some((i) => i.recording_id === id);
+      watchLaterRef.current = queued;
+      setWatchLater(queued);
+    }).catch(() => {});
+    return () => { cancelled = true; };
   }, [id, user]);
 
   useEffect(() => {
@@ -324,9 +359,12 @@ export default function VideoDetail() {
   }, [recPage]);
 
   useEffect(() => {
-    if (collectionOpen && user) {
-      userApi.getCollections().then(setCloudCollections).catch(() => {});
-    }
+    if (!collectionOpen || !user) return;
+    let cancelled = false;
+    userApi.getCollections().then((cols) => {
+      if (!cancelled) setCloudCollections(cols);
+    }).catch(() => {});
+    return () => { cancelled = true; };
   }, [collectionOpen, user]);
 
   const getVideoMeta = () => {
@@ -356,9 +394,11 @@ export default function VideoDetail() {
       queryClient.invalidateQueries({ queryKey: ["public-playlists"] });
       queryClient.invalidateQueries({ queryKey: ["public-playlist-items", colId] });
       setAddedToCol(colId);
-      setTimeout(() => {
+      if (colCloseTimerRef.current !== null) window.clearTimeout(colCloseTimerRef.current);
+      colCloseTimerRef.current = window.setTimeout(() => {
         setCollectionOpen(false);
         setAddedToCol(null);
+        colCloseTimerRef.current = null;
       }, 1200);
     } catch (err) {
       console.error("Failed to add to collection:", err);
@@ -383,9 +423,11 @@ export default function VideoDetail() {
       setCloudCollections((prev) => [{ ...col, item_count: 1 }, ...prev]);
       setAddedToCol(col.id);
       setNewColName("");
-      setTimeout(() => {
+      if (colCloseTimerRef.current !== null) window.clearTimeout(colCloseTimerRef.current);
+      colCloseTimerRef.current = window.setTimeout(() => {
         setCollectionOpen(false);
         setAddedToCol(null);
+        colCloseTimerRef.current = null;
       }, 1200);
     } catch (err) {
       console.error("Failed to create collection and add video:", err);
@@ -446,7 +488,8 @@ export default function VideoDetail() {
     () => deriveServers(video?.embed_url, video?.links),
     [video?.embed_url, video?.links],
   );
-  const currentServer = servers[activeServer] ?? servers[0];
+  const resolvedServerIndex = activeServer >= 0 && activeServer < servers.length ? activeServer : 0;
+  const currentServer = servers[resolvedServerIndex];
 
   const handleSelectServer = useCallback((index: number) => {
     setActiveServer(index);
@@ -454,22 +497,20 @@ export default function VideoDetail() {
     setPlayerReloadKey((k) => k + 1);
     const target = servers[index];
     if (target) {
-      setServerToast(`Switched to Server ${index + 1}: ${target.label}`);
-      setTimeout(() => setServerToast(null), 2400);
+      showServerToast(`Switched to Server ${index + 1}: ${target.label}`, 2400);
     }
-  }, [servers]);
+  }, [servers, showServerToast]);
 
   const handleNextServer = useCallback(() => {
     if (servers.length <= 1) return;
-    const nextIdx = (activeServer + 1) % servers.length;
+    const nextIdx = (resolvedServerIndex + 1) % servers.length;
     handleSelectServer(nextIdx);
-  }, [servers.length, activeServer, handleSelectServer]);
+  }, [servers.length, resolvedServerIndex, handleSelectServer]);
 
   const handleReloadPlayer = useCallback(() => {
     setPlayerReloadKey((k) => k + 1);
-    setServerToast(`Reloading ${currentServer?.label || "Player"}...`);
-    setTimeout(() => setServerToast(null), 2000);
-  }, [currentServer?.label]);
+    showServerToast(`Reloading ${currentServer?.label || "Player"}...`, 2000);
+  }, [currentServer?.label, showServerToast]);
 
   // Arm the "player not loading" hint for iframe sources; reset whenever the
   // source or reload generation changes so a working switch never shows it.
@@ -513,11 +554,18 @@ export default function VideoDetail() {
     }
   }, [queue, nextInQueue, id, effectiveNext, setLocation]);
 
-  // Handle postMessage events from embeds reporting ended playback
+  // Handle postMessage events from the active embed reporting ended playback
   useEffect(() => {
-    if (!effectiveNext) return;
+    if (!effectiveNext || currentServer?.type !== "iframe" || !currentServer.src) return;
+    let allowedOrigin: string | null = null;
+    try {
+      allowedOrigin = new URL(currentServer.src).origin;
+    } catch {
+      return;
+    }
 
     const handleMessage = (e: MessageEvent) => {
+      if (e.origin !== allowedOrigin) return;
       try {
         let data = e.data;
         if (typeof data === "string") {
@@ -550,7 +598,7 @@ export default function VideoDetail() {
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [effectiveNext, handleAdvance]);
+  }, [effectiveNext, handleAdvance, currentServer?.src, currentServer?.type]);
 
   // Count estimated watch time only while the video is active
   // `effectiveDuration` falls back to a filesize-derived estimate when the
@@ -772,10 +820,17 @@ export default function VideoDetail() {
   };
 
   const handleShare = async () => {
+    const markCopied = () => {
+      setCopied(true);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copiedTimerRef.current = null;
+      }, 2500);
+    };
     try {
       await navigator.clipboard.writeText(window.location.href);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      markCopied();
     } catch {
       // Fallback: select from a temporary textarea for HTTP or denied clipboard
       try {
@@ -787,19 +842,30 @@ export default function VideoDetail() {
         ta.select();
         document.execCommand("copy");
         document.body.removeChild(ta);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2500);
+        markCopied();
       } catch { /* clipboard unavailable */ }
     }
   };
 
   const handleCopyEmbed = async () => {
     if (!currentServer?.src) return;
-    const code = `<iframe src="${currentServer.src}" width="960" height="540" frameborder="0" allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *" allowfullscreen></iframe>`;
+    const escapedSrc = currentServer.src
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    const code = `<iframe src="${escapedSrc}" width="960" height="540" frameborder="0" allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *" allowfullscreen></iframe>`;
+    const markEmbedCopied = () => {
+      setEmbedCopied(true);
+      if (embedCopiedTimerRef.current !== null) window.clearTimeout(embedCopiedTimerRef.current);
+      embedCopiedTimerRef.current = window.setTimeout(() => {
+        setEmbedCopied(false);
+        embedCopiedTimerRef.current = null;
+      }, 2500);
+    };
     try {
       await navigator.clipboard.writeText(code);
-      setEmbedCopied(true);
-      setTimeout(() => setEmbedCopied(false), 2500);
+      markEmbedCopied();
     } catch {
       try {
         const ta = document.createElement("textarea");
@@ -810,8 +876,7 @@ export default function VideoDetail() {
         ta.select();
         document.execCommand("copy");
         document.body.removeChild(ta);
-        setEmbedCopied(true);
-        setTimeout(() => setEmbedCopied(false), 2500);
+        markEmbedCopied();
       } catch { /* clipboard unavailable */ }
     }
   };
@@ -821,7 +886,7 @@ export default function VideoDetail() {
   const totalReactions = (reactions?.likes ?? 0) + (reactions?.dislikes ?? 0);
   const likePercent = totalReactions > 0 ? Math.round(((reactions?.likes ?? 0) / totalReactions) * 100) : null;
 
-  if (isError) {
+  if (isError || (!isLoading && !video)) {
     // A recording can vanish from the archive while it sits in a playback
     // queue â€” offer the next queued item instead of dead-ending.
     const deadNext = queue ? nextQueueItem(queue, id) : null;
@@ -930,7 +995,7 @@ export default function VideoDetail() {
 
                   {currentServer?.type === "iframe" ? (
                     <iframe
-                      key={`${currentServer.src}-${activeServer}-${playerReloadKey}`}
+                      key={`${currentServer.src}-${resolvedServerIndex}-${playerReloadKey}`}
                       src={currentServer.src}
                       className="w-full h-full border-0"
                       allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *; accelerometer *; gyroscope *; display-capture *; screen-wake-lock *; clipboard-write *"
@@ -943,7 +1008,7 @@ export default function VideoDetail() {
                       {posterUrl && (
                         <div
                           className="absolute inset-0 bg-cover bg-center opacity-15 blur-2xl scale-110 pointer-events-none"
-                          style={{ backgroundImage: `url(${posterProxy})` }}
+                          style={{ backgroundImage: `url("${posterProxy}")` }}
                         />
                       )}
                       <div className="absolute inset-0 bg-radial from-transparent via-black/60 to-black pointer-events-none" />
@@ -977,7 +1042,7 @@ export default function VideoDetail() {
                               window.open(
                                 currentServer.src,
                                 "anonmp4_player",
-                                "width=1120,height=680,menubar=no,toolbar=no,location=no,status=no,resizable=yes"
+                                "noopener,noreferrer,width=1120,height=680,menubar=no,toolbar=no,location=no,status=no,resizable=yes"
                               );
                             }}
                             className="w-full sm:flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs sm:text-sm font-semibold shadow-lg shadow-primary/20 hover:shadow-primary/30 active:scale-95 transition-all cursor-pointer"
@@ -1038,7 +1103,7 @@ export default function VideoDetail() {
                           onClick={handleNextServer}
                           className="font-medium text-primary hover:underline cursor-pointer"
                         >
-                          Try {servers[(activeServer + 1) % servers.length]?.label}
+                          Try {servers[(resolvedServerIndex + 1) % servers.length]?.label}
                         </button>
                       </>
                     )}
@@ -1054,10 +1119,10 @@ export default function VideoDetail() {
                         <button
                           key={i}
                           onClick={() => handleSelectServer(i)}
-                          aria-pressed={activeServer === i}
+                          aria-pressed={resolvedServerIndex === i}
                           className={cn(
                             "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
-                            activeServer === i
+                            resolvedServerIndex === i
                               ? "bg-primary text-primary-foreground font-semibold shadow-xs"
                               : "bg-secondary/70 text-muted-foreground hover:text-foreground hover:bg-secondary"
                           )}
@@ -1117,7 +1182,7 @@ export default function VideoDetail() {
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                     {/* Performer Profile Identity & Follow Button */}
                     <div className="flex items-center gap-3 min-w-0">
-                      <Link href={`/performers/${video.username}`} className="relative shrink-0 group/avatar">
+                      <Link href={`/performers/${encodeURIComponent(video.username)}`} className="relative shrink-0 group/avatar">
                         <div className="w-12 h-12 rounded-full overflow-hidden bg-neutral-800 border-2 border-white/10 group-hover/avatar:border-primary/60 transition-colors flex items-center justify-center">
                           {proxyUrl(video.thumbnail_url) ? (
                             <OptimizedImage
@@ -1137,7 +1202,7 @@ export default function VideoDetail() {
                       <div className="min-w-0 flex flex-col">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <Link
-                            href={`/performers/${video.username}`}
+                            href={`/performers/${encodeURIComponent(video.username)}`}
                             className="text-lg sm:text-xl font-bold tracking-tight text-white hover:text-primary transition-colors truncate"
                           >
                             {video.username}
@@ -1148,7 +1213,7 @@ export default function VideoDetail() {
 
                         {/* Telemetry line */}
                         <div className="flex items-center gap-1.5 text-xs text-white/50 flex-wrap">
-                          {video.timestamp && (
+                          {video.timestamp && !Number.isNaN(new Date(video.timestamp).getTime()) && (
                             <span className="tabular-nums">{new Date(video.timestamp).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</span>
                           )}
                           {video.viewers != null && video.viewers > 0 && (
@@ -1475,7 +1540,7 @@ export default function VideoDetail() {
                 {samePerformer
                   .filter((r) => r.id !== id)
                   .map((rec, i) => (
-                    <Link key={rec.id} href={`/video/${rec.id}`} className="group flex gap-3 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background">
+                    <Link key={rec.id} href={`/video/${encodeURIComponent(rec.id)}`} className="group flex gap-3 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background">
                       <div className="w-28 aspect-video shrink-0 overflow-hidden bg-secondary rounded-lg border border-border/40 relative">
                         {proxyUrl(rec.thumbnail_url) ? (
                           <OptimizedImage
@@ -1522,7 +1587,7 @@ export default function VideoDetail() {
 
                 {video?.username && (
                   <Link
-                    href={`/performers/${video.username}`}
+                    href={`/performers/${encodeURIComponent(video.username)}`}
                     className="block pt-2 text-[11px] text-primary/70 hover:text-primary transition-colors"
                   >
                     All recordings by {video.username} →
@@ -1559,13 +1624,17 @@ export default function VideoDetail() {
               </div>
             ) : recError ? (
               <p className="text-xs text-destructive/60">Could not load recommendations.</p>
-            ) : recData && recommendationRail.length > 0 ? (
+            ) : recData && (recommendationRail.length > 0 || recData.totalPages > 1) ? (
               <>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-                  {recommendationRail.map((rec) => (
-                    <VideoCard key={rec.id} recording={rec} isWatched={recentlyWatched.has(rec.id)} showAdd />
-                  ))}
-                </div>
+                {recommendationRail.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                    {recommendationRail.map((rec) => (
+                      <VideoCard key={rec.id} recording={rec} isWatched={recentlyWatched.has(rec.id)} showAdd />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground/40">All items on this page are shown above.</p>
+                )}
 
                 {recData.totalPages > 1 && (
                   <div className="flex items-center justify-center gap-1.5 pt-3 flex-wrap">

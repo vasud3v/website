@@ -605,7 +605,7 @@ export default function OnlyfansWatch() {
             ) : (
               <div className="relative flex flex-col items-center justify-center h-full text-center p-8 space-y-4 overflow-hidden">
                 {cleanPosterUrl && (
-                  <div className="absolute inset-0 bg-cover bg-center filter blur-xl opacity-20 scale-105 pointer-events-none" style={{ backgroundImage: `url(${cleanPosterUrl})` }} />
+                  <div className="absolute inset-0 bg-cover bg-center filter blur-xl opacity-20 scale-105 pointer-events-none" style={{ backgroundImage: `url("${cleanPosterUrl}")` }} />
                 )}
                 <div className="relative z-10 w-12 h-12 rounded-full bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shadow-inner">
                   <WarningCircle size={26} weight="bold" />

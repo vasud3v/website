@@ -84,7 +84,7 @@ export default function Following() {
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  <Link href={`/performers/${f.performer_username}`}>
+                  <Link href={`/performers/${encodeURIComponent(f.performer_username)}`}>
                     <span className="flex items-center gap-1 h-7 px-2.5 text-[11px] text-muted-foreground hover:text-primary border border-border/40 hover:border-primary/40 rounded-lg transition-all">
                       View <ArrowRight size={12} weight="bold" />
                     </span>

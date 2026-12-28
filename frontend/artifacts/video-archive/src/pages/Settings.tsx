@@ -61,7 +61,9 @@ export default function Settings() {
 
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
     userApi.getProfile().then((p) => {
+      if (cancelled) return;
       setProfile(p);
       setDisplayName(p.display_name ?? "");
       setBio(p.bio ?? "");
@@ -69,16 +71,19 @@ export default function Settings() {
     }).catch(() => {});
 
     userApi.getNotificationPreferences().then((prefs) => {
+      if (cancelled) return;
       setNotifPrefs(prefs.map((p) => ({ type: p.type, enabled: p.enabled, email_enabled: p.email_enabled })));
       setNotifPrefsLoading(false);
     }).catch(() => {
-      setNotifPrefsLoading(false);
+      if (!cancelled) setNotifPrefsLoading(false);
     });
 
     fetchSoundPreferences().then((prefs) => {
+      if (cancelled) return;
       setSoundOn(prefs.sound_enabled);
       setVibrateOn(prefs.vibration_enabled);
     });
+    return () => { cancelled = true; };
   }, [user, loading]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -134,7 +139,11 @@ export default function Settings() {
 
   useEffect(() => {
     if (!cacheStats) return;
-    getCacheStats().then(setCacheSize);
+    let cancelled = false;
+    getCacheStats().then((stats) => {
+      if (!cancelled) setCacheSize(stats);
+    });
+    return () => { cancelled = true; };
   }, [cacheStats?.totalLookups]); // re-fetch when lookup count changes
 
   const handleClearCache = async () => {

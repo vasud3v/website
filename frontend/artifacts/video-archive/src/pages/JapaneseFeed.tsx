@@ -50,7 +50,7 @@ export default function JapaneseFeed() {
   const initialTag = queryParams.get("tag") || "All";
   const savedJapanesePage = getSavedPaginationProgress("japanese");
   const initialPage = queryParams.has("page")
-    ? parseInt(queryParams.get("page") || "1", 10)
+    ? Math.max(1, Number.parseInt(queryParams.get("page") || "1", 10) || 1)
     : (savedJapanesePage > 1 ? savedJapanesePage : 1);
   const initialSort = (queryParams.get("sort") as JapaneseSortOption) || "newest";
   const initialSearch = queryParams.get("q") || "";
@@ -75,7 +75,8 @@ export default function JapaneseFeed() {
     const params = new URLSearchParams(searchString);
     const cat = params.get("category") || "All";
     const tag = params.get("tag") || "All";
-    const p = parseInt(params.get("page") || "1", 10);
+    const rawP = Number.parseInt(params.get("page") || "1", 10);
+    const p = Number.isFinite(rawP) && rawP > 0 ? rawP : 1;
     const s = (params.get("sort") as JapaneseSortOption) || "newest";
     const q = params.get("q") || "";
     setActiveTab(cat !== "All" ? cat : tag);

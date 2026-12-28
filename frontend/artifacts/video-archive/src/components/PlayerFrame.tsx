@@ -151,7 +151,7 @@ export function PlayerFrame({
           {poster && (
             <div
               className="absolute inset-0 bg-cover bg-center opacity-15 blur-xl scale-105 pointer-events-none"
-              style={{ backgroundImage: `url(${poster})` }}
+              style={{ backgroundImage: `url("${poster}")` }}
             />
           )}
           <div className="relative flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/15 text-amber-400">

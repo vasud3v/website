@@ -248,7 +248,7 @@ export default function Collections() {
                   )}
                 </div>
 
-                <Link href={`/collections/${col.id}`} className="flex-1 min-w-0 py-3 pr-2">
+                <Link href={`/collections/${encodeURIComponent(col.id)}`} className="flex-1 min-w-0 py-3 pr-2">
                   <div className="text-sm font-semibold group-hover:text-primary transition-colors truncate">
                     {col.name}
                   </div>
@@ -263,7 +263,7 @@ export default function Collections() {
                 </Link>
 
                 <div className="flex items-center gap-1 pr-3 shrink-0">
-                  <Link href={`/collections/${col.id}`}>
+                  <Link href={`/collections/${encodeURIComponent(col.id)}`}>
                     <span className="flex items-center justify-center w-8 h-8 text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-all rounded-lg">
                       <CaretRight size={14} weight="bold" />
                     </span>

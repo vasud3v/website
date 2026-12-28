@@ -40,7 +40,8 @@ export default function Tanhua911Feed() {
   );
   const initialQuery = queryParams.get("q") || "";
   const initialCategory = queryParams.get("cat") || "all";
-  const urlPage = parseInt(queryParams.get("page") || "0", 10);
+  const rawUrlPage = Number.parseInt(queryParams.get("page") || "0", 10);
+  const urlPage = Number.isFinite(rawUrlPage) && rawUrlPage > 0 ? rawUrlPage : 0;
   const savedPage = getSavedPaginationProgress(FEED_KEY);
   const initialPage = urlPage > 0 ? urlPage : savedPage > 1 ? savedPage : 1;
   const initialSort =

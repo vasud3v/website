@@ -278,7 +278,7 @@ export default function CollectionDetail() {
     setQueue(title, items);
     sessionStorage.setItem("vauto", items[startIndex].id);
     window.scrollTo({ top: 0, behavior: "auto" });
-    setLocation(`/video/${items[startIndex].id}`);
+    setLocation(`/video/${encodeURIComponent(items[startIndex].id)}`);
   };
 
   const handlePlayAll = () => {

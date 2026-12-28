@@ -425,7 +425,7 @@ export default function LeakWatch() {
                   )}
                   {video.published_at && (
                     <span>
-                      Added {new Date(video.published_at).toLocaleDateString()}
+                      Added {Number.isNaN(new Date(video.published_at).getTime()) ? video.published_at : new Date(video.published_at).toLocaleDateString()}
                     </span>
                   )}
                   <span className="px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20 text-[11px] font-semibold uppercase">

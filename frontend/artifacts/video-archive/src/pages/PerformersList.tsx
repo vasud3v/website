@@ -24,9 +24,10 @@ export default function PerformersList() {
   const [, setLocation] = useLocation();
   const queryParams = new URLSearchParams(searchString);
   const savedPerformersPage = getSavedPaginationProgress("performers");
+  const parsedUrlPage = Number.parseInt(queryParams.get("page") || "", 10);
   const initialPage = queryParams.has("page")
-    ? parseInt(queryParams.get("page") || "1", 10)
-    : (savedPerformersPage > 1 ? savedPerformersPage : 1);
+    ? (Number.isFinite(parsedUrlPage) && parsedUrlPage >= 1 ? parsedUrlPage : 1)
+    : (Number.isFinite(savedPerformersPage) && savedPerformersPage > 1 ? savedPerformersPage : 1);
 
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -41,8 +42,8 @@ export default function PerformersList() {
 
   useEffect(() => {
     const params = new URLSearchParams(searchString);
-    const p = parseInt(params.get("page") || "1", 10);
-    if (p > 0 && p !== page) {
+    const p = Number.parseInt(params.get("page") || "1", 10);
+    if (Number.isFinite(p) && p > 0 && p !== page) {
       setPage(p);
     }
   }, [searchString]);
@@ -67,6 +68,25 @@ export default function PerformersList() {
   const totalPages = data?.totalPages ?? 1;
 
   const hasFilters = !!(search || gender || sort !== "count");
+
+  const resetToFirstPage = () => {
+    setPage(1);
+    savePaginationProgress("performers", 1);
+    const params = new URLSearchParams(searchString);
+    if (params.has("page")) {
+      params.delete("page");
+      const qs = params.toString();
+      setLocation(`/performers${qs ? "?" + qs : ""}`, { replace: true });
+    }
+  };
+
+  const clearAllFilters = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setGender("");
+    setSort("count");
+    resetToFirstPage();
+  };
 
   const handlePageChange = (newPage: number) => {
     setPage(newPage);
@@ -114,7 +134,7 @@ export default function PerformersList() {
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
-                  setPage(1);
+                  resetToFirstPage();
                 }}
                 className="h-9 w-full bg-secondary border border-border/50 hover:border-border/80 focus:border-primary/50 rounded-lg pl-8 pr-8 text-xs outline-none transition-all duration-200 placeholder:text-muted-foreground/40 focus:ring-2 focus:ring-primary/8"
                 aria-label="Search performers"
@@ -123,7 +143,8 @@ export default function PerformersList() {
                 <button
                   onClick={() => {
                     setSearch("");
-                    setPage(1);
+                    setDebouncedSearch("");
+                    resetToFirstPage();
                   }}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/40 hover:text-foreground transition-colors"
                   aria-label="Clear search"
@@ -138,7 +159,7 @@ export default function PerformersList() {
                 value={gender}
                 onChange={(e) => {
                   setGender(e.target.value);
-                  setPage(1);
+                  resetToFirstPage();
                 }}
                 className="h-9 appearance-none bg-secondary border border-border/50 hover:border-border/80 rounded-lg pl-3 pr-8 text-xs text-foreground outline-none transition-colors cursor-pointer"
                 aria-label="Filter by gender"
@@ -158,7 +179,7 @@ export default function PerformersList() {
                 value={sort}
                 onChange={(e) => {
                   setSort(e.target.value as SortOption);
-                  setPage(1);
+                  resetToFirstPage();
                 }}
                 className="h-9 appearance-none bg-secondary border border-border/50 hover:border-border/80 rounded-lg pl-3 pr-8 text-xs text-foreground outline-none transition-colors cursor-pointer"
                 aria-label="Sort performers"
@@ -171,12 +192,7 @@ export default function PerformersList() {
 
             {hasFilters && (
               <button
-                onClick={() => {
-                  setSearch("");
-                  setGender("");
-                  setSort("count");
-                  setPage(1);
-                }}
+                onClick={clearAllFilters}
                 className="h-9 flex items-center gap-1.5 px-3.5 text-xs text-muted-foreground hover:text-foreground border border-border/50 hover:border-border/80 rounded-lg transition-colors"
               >
                 <X size={12} weight="bold" />
@@ -286,18 +302,15 @@ export default function PerformersList() {
                 <p className="text-xs text-muted-foreground/40 mb-5 max-w-xs mx-auto">
                   Try a different name or adjust your filters.
                 </p>
-                <button
-                  onClick={() => {
-                    setSearch("");
-                    setGender("");
-                    setSort("count");
-                    setPage(1);
-                  }}
-                  className="inline-flex items-center gap-1.5 h-8 px-4 text-xs font-medium text-primary hover:text-primary/80 border border-primary/20 hover:border-primary/40 rounded-lg transition-colors"
-                >
-                  <X size={12} weight="bold" />
-                  Clear all filters
-                </button>
+                {hasFilters && (
+                  <button
+                    onClick={clearAllFilters}
+                    className="inline-flex items-center gap-1.5 h-8 px-4 text-xs font-medium text-primary hover:text-primary/80 border border-primary/20 hover:border-primary/40 rounded-lg transition-colors"
+                  >
+                    <X size={12} weight="bold" />
+                    Clear all filters
+                  </button>
+                )}
               </div>
             )}
           </div>

@@ -23,7 +23,7 @@ export default function TagsPage() {
     () => filterTagsByQuery(sorted, tagSearch),
     [sorted, tagSearch],
   );
-  const maxCount = sorted[0]?.count ?? 1;
+  const maxCount = Math.max(1, sorted[0]?.count ?? 0);
   const hasSearch = tagSearch.trim().length > 0;
 
   return (
@@ -36,7 +36,7 @@ export default function TagsPage() {
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">Browse recordings by tag</h1>
           <p className="text-sm text-muted-foreground mt-2 max-w-2xl">Use topic tags to explore the public recording catalogue. Select a tag to open matching listings, then refine your results with the browse filters. Adults 18+ only.</p>
-          {tags && (
+          {sorted.length > 0 && (
             <p className="text-sm text-muted-foreground mt-2">
               {sorted.length.toLocaleString()} categories across the archive
             </p>
@@ -46,7 +46,7 @@ export default function TagsPage() {
         {/* Top ad — 728×90 / 468×60 / 300×250 on phones */}
         <AdLeaderboard mobile="medium-rect-300x250" className="mb-10" />
 
-        {!isLoading && !isError && sorted.length > 0 && (
+        {!isLoading && !(isError && !tags) && sorted.length > 0 && (
           <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div role="search" className="relative w-full sm:max-w-sm">
               <MagnifyingGlass size={15} weight="regular" className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/50 pointer-events-none" />
@@ -58,7 +58,7 @@ export default function TagsPage() {
                 aria-label="Search tags"
                 aria-controls="tag-results"
                 autoComplete="off"
-                className="h-10 w-full appearance-none bg-secondary border border-border/60 hover:border-border focus:border-primary/60 rounded-lg pl-9 pr-10 text-sm outline-none transition-colors placeholder:text-muted-foreground/50 focus:ring-2 focus:ring-primary/10"
+                className="h-10 w-full appearance-none [&::-webkit-search-cancel-button]:hidden bg-secondary border border-border/60 hover:border-border focus:border-primary/60 rounded-lg pl-9 pr-10 text-sm outline-none transition-colors placeholder:text-muted-foreground/50 focus:ring-2 focus:ring-primary/10"
               />
               {tagSearch && (
                 <button
@@ -83,7 +83,7 @@ export default function TagsPage() {
         {isLoading ? (
           <div className="flex flex-wrap gap-2">
             {[...Array(40)].map((_, i) => (
-              <Skeleton key={i} className="h-8 rounded-lg" style={{ width: `${60 + Math.random() * 100}px` }} />
+              <Skeleton key={i} className="h-8 rounded-lg" style={{ width: `${60 + ((i * 37) % 100)}px` }} />
             ))}
           </div>
         ) : isError && !tags ? (
@@ -120,7 +120,7 @@ export default function TagsPage() {
                 >
                   <Hash size={11} weight="bold" className={`opacity-40 self-center ${weight > 0.5 ? "inline" : "hidden sm:inline"}`} />
                   {tag}
-                  <span className="text-[10px] text-muted-foreground/50 font-normal tabular-nums">{count}</span>
+                  <span className="text-[10px] text-muted-foreground/50 font-normal tabular-nums">{count.toLocaleString()}</span>
                 </Link>
               );
             })}

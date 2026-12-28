@@ -500,7 +500,7 @@ export default function Browse() {
                     onChange={(e) => setSearch(e.target.value)}
                     onFocus={() => setShowRecentSearches(true)}
                     onBlur={() => window.setTimeout(() => setShowRecentSearches(false), 180)}
-                    className="h-9 w-full sm:w-64 bg-secondary border border-border/60 hover:border-border focus:border-primary/60 rounded-lg pl-8 pr-16 text-xs outline-none transition-all duration-200 placeholder:text-muted-foreground/40 focus:ring-2 focus:ring-primary/5"
+                    className="h-9 w-full sm:w-64 [&::-webkit-search-cancel-button]:hidden bg-secondary border border-border/60 hover:border-border focus:border-primary/60 rounded-lg pl-8 pr-16 text-xs outline-none transition-all duration-200 placeholder:text-muted-foreground/40 focus:ring-2 focus:ring-primary/5"
                     aria-label="Search recordings"
                     aria-keyshortcuts="/"
                     aria-expanded={

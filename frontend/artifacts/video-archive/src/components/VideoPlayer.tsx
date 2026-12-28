@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, type ReactNode } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { isDirectVideoUrl } from "../lib/video-source";
 import {
   Play,
@@ -8,12 +8,13 @@ import {
   SpeakerSlash,
   CornersOut,
   CornersIn,
-  Broadcast,
   ArrowUUpRight,
   PictureInPicture,
   GearSix,
   ArrowClockwise,
   ArrowCounterClockwise,
+  ArrowRight,
+  Rectangle,
   SpinnerGap,
   WarningCircle,
 } from "@phosphor-icons/react";
@@ -60,6 +61,60 @@ interface VideoPlayerProps {
   /** Transient status pill (e.g. "Reconnecting…") shown over the video while
    *  the engine is auto-recovering a stall. */
   statusText?: string | null;
+  /** Optional one-click mirror switch shown inside the Reconnecting pill. */
+  onNextMirror?: () => void;
+  /** Optional theater-mode toggle rendered next to Fullscreen on desktop. */
+  theaterMode?: boolean;
+  onToggleTheater?: () => void;
+  /** Optional storage key for "Resume from MM:SS" (defaults to src). */
+  resumeKey?: string;
+}
+
+const VOL_STORAGE_KEY = "chuglii_player_volume";
+const MUTED_STORAGE_KEY = "chuglii_player_muted";
+const RESUME_PREFIX = "chuglii_resume:";
+
+function readStoredVolume(): number {
+  if (typeof window === "undefined") return 1;
+  try {
+    const raw = window.localStorage.getItem(VOL_STORAGE_KEY);
+    const n = raw !== null ? Number.parseFloat(raw) : NaN;
+    return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function readStoredMuted(fallback: boolean): boolean {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(MUTED_STORAGE_KEY);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch { /* ignore */ }
+  return fallback;
+}
+
+function readResumeTime(key: string | undefined): number {
+  if (!key || typeof window === "undefined") return 0;
+  try {
+    const raw = window.localStorage.getItem(RESUME_PREFIX + key);
+    const n = raw ? Number.parseFloat(raw) : NaN;
+    return Number.isFinite(n) && n >= 15 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeResumeTime(key: string | undefined, time: number, dur: number): void {
+  if (!key || typeof window === "undefined" || !Number.isFinite(dur) || dur < 120) return;
+  try {
+    if (time < 15 || time > dur * 0.95) {
+      window.localStorage.removeItem(RESUME_PREFIX + key);
+    } else {
+      window.localStorage.setItem(RESUME_PREFIX + key, String(Math.floor(time)));
+    }
+  } catch { /* storage full/blocked */ }
 }
 
 // Scale guard: skip all background warming/prefetch for data-saver users
@@ -105,6 +160,10 @@ export function VideoPlayer({
   live = false,
   onGoLive,
   statusText = null,
+  onNextMirror,
+  theaterMode = false,
+  onToggleTheater,
+  resumeKey,
 }: VideoPlayerProps) {
   const internalRef = useRef<HTMLVideoElement>(null);
   const videoRef = externalRef || internalRef;
@@ -117,13 +176,18 @@ export function VideoPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(startMuted);
+  const [volume, setVolume] = useState<number>(() => readStoredVolume());
+  const [muted, setMuted] = useState<boolean>(() => (autoPlay ? startMuted : readStoredMuted(startMuted)));
+  const [resumePrompt, setResumePrompt] = useState<number | null>(null);
+  const resumeCheckedRef = useRef<string | null>(null);
+  const lastResumeSavedAtRef = useRef(0);
+  const effectiveResumeKey = !live ? (resumeKey || src || "") : "";
   const [needsTap, setNeedsTap] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const errorRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -150,6 +214,7 @@ export function VideoPlayer({
   const lastProgressValue = useRef(0);
   // Probed total byte size of the current direct media (from Content-Range).
   const mediaSizeRef = useRef(0);
+  const prefetchKickoffTimerRef = useRef<number | null>(null);
 
   const clearHideTimer = useCallback(() => {
     if (hideTimer.current) { window.clearTimeout(hideTimer.current); hideTimer.current = null; }
@@ -182,16 +247,27 @@ export function VideoPlayer({
   }, [onProgress]);
 
   useEffect(() => {
-    setError(false); setLoading(true); setPlaying(false); setCurrentTime(0); setDuration(0); setBuffered(0);
-    setErrorMessage(null); setStallNotice(null); setNeedsTap(false); setMuted(startMuted);
+    setError(false); errorRef.current = false; setLoading(true); setPlaying(false); setCurrentTime(0); setDuration(0); setBuffered(0);
+    setErrorMessage(null); setStallNotice(null); setNeedsTap(false);
+    setMuted(autoPlay ? startMuted : readStoredMuted(startMuted));
+    setResumePrompt(null);
+    resumeCheckedRef.current = null;
+    lastResumeSavedAtRef.current = 0;
     if (stallTimer.current) { window.clearTimeout(stallTimer.current); stallTimer.current = null; }
     if (startupStallTimer.current) { window.clearTimeout(startupStallTimer.current); startupStallTimer.current = null; }
+    if (prefetchKickoffTimerRef.current) { window.clearTimeout(prefetchKickoffTimerRef.current); prefetchKickoffTimerRef.current = null; }
     clearNoticeTimer();
-    // Reset the hover preview engine so it re-initializes for the new source.
+    // Reset hover preview & prefetch state so a new source never reuses the
+    // previous video's segment list, byte size, or aborted controller.
     previewInitRef.current = false;
     lastPreviewSeekRef.current = 0;
     warmerAbortRef.current = true;
     warmStartedRef.current = null;
+    warmSegmentsRef.current = null;
+    mediaSizeRef.current = 0;
+    prefetchStartedRef.current = false;
+    prefetchAbortRef.current?.abort();
+    prefetchAbortRef.current = null;
     if (previewHlsRef.current) { try { previewHlsRef.current.destroy(); } catch { /* noop */ } previewHlsRef.current = null; }
     playRequested.current = autoPlay;
     lastProgressValue.current = 0;
@@ -201,6 +277,7 @@ export function VideoPlayer({
     if (stallTimer.current) window.clearTimeout(stallTimer.current);
     if (startupStallTimer.current) window.clearTimeout(startupStallTimer.current);
     if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+    if (prefetchKickoffTimerRef.current) window.clearTimeout(prefetchKickoffTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -251,7 +328,7 @@ export function VideoPlayer({
     clearStartupStallTimer();
     startupStallTimer.current = window.setTimeout(() => {
       const v = videoRef.current;
-      if (!v || error) return;
+      if (!v || errorRef.current) return;
       const noProgress = !Number.isFinite(v.currentTime) || v.currentTime <= 0.1;
       const notReady = v.readyState < 2;
       const noBuffer = !v.buffered.length || v.buffered.end(0) < 0.5;
@@ -259,7 +336,7 @@ export function VideoPlayer({
         triggerStartupRecovery("Stream taking too long - retrying...");
       }
     }, delay);
-  }, [clearStartupStallTimer, error, triggerStartupRecovery, videoRef]);
+  }, [clearStartupStallTimer, triggerStartupRecovery, videoRef]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current; if (!v) return;
@@ -284,13 +361,22 @@ export function VideoPlayer({
   const toggleMute = useCallback(() => {
     const v = videoRef.current; if (!v) return;
     v.muted = !v.muted; setMuted(v.muted);
-    if (!v.muted && v.volume === 0) { v.volume = 0.5; setVolume(0.5); }
+    if (!v.muted && v.volume === 0) {
+      v.volume = 0.5;
+      setVolume(0.5);
+      try { window.localStorage.setItem(VOL_STORAGE_KEY, "0.5"); } catch { /* ignore */ }
+    }
+    try { window.localStorage.setItem(MUTED_STORAGE_KEY, v.muted ? "1" : "0"); } catch { /* ignore */ }
   }, [videoRef]);
 
   const changeVolume = useCallback((val: number) => {
     const v = videoRef.current; if (!v) return;
     const next = Math.min(1, Math.max(0, val));
     v.volume = next; v.muted = next === 0; setVolume(next); setMuted(next === 0);
+    try {
+      window.localStorage.setItem(VOL_STORAGE_KEY, String(next));
+      window.localStorage.setItem(MUTED_STORAGE_KEY, next === 0 ? "1" : "0");
+    } catch { /* ignore */ }
   }, [videoRef]);
 
   const seek = useCallback((time: number) => {
@@ -501,7 +587,10 @@ export function VideoPlayer({
         }
       } catch { /* prefetch is best-effort */ }
     };
-    window.setTimeout(kickoff, 8000);
+    prefetchKickoffTimerRef.current = window.setTimeout(() => {
+      prefetchKickoffTimerRef.current = null;
+      void kickoff();
+    }, 8000);
   }, [src, videoRef]);
 
   useEffect(() => () => {
@@ -726,6 +815,13 @@ export function VideoPlayer({
       lastProgressValue.current = v.currentTime;
       setNeedsTap(false);
     }
+    if (effectiveResumeKey && Number.isFinite(v.duration) && v.duration >= 120) {
+      const now = Date.now();
+      if (now - lastResumeSavedAtRef.current >= 5000) {
+        lastResumeSavedAtRef.current = now;
+        writeResumeTime(effectiveResumeKey, v.currentTime, v.duration);
+      }
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -865,7 +961,23 @@ export function VideoPlayer({
         onTimeUpdate={onTimeUpdate}
         onVolumeChange={() => { const v = videoRef.current; if (v) { setMuted(v.muted); setVolume(v.volume); } }}
         onDurationChange={() => setDuration(videoRef.current?.duration || 0)}
-        onLoadedMetadata={() => { const mv = videoRef.current; setDuration(mv?.duration || 0); if (mv && mv.videoWidth && mv.videoHeight) setMainDims({ w: mv.videoWidth, h: mv.videoHeight }); setLoading(false); }}
+        onLoadedMetadata={() => {
+          const mv = videoRef.current;
+          if (mv) {
+            const storedVol = readStoredVolume();
+            mv.volume = storedVol;
+            setVolume(storedVol);
+          }
+          const d = mv?.duration || 0;
+          setDuration(d);
+          if (mv && mv.videoWidth && mv.videoHeight) setMainDims({ w: mv.videoWidth, h: mv.videoHeight });
+          if (effectiveResumeKey && Number.isFinite(d) && d >= 120 && resumeCheckedRef.current !== effectiveResumeKey) {
+            resumeCheckedRef.current = effectiveResumeKey;
+            const saved = readResumeTime(effectiveResumeKey);
+            if (saved > 0 && saved < d * 0.95) setResumePrompt(saved);
+          }
+          setLoading(false);
+        }}
         onLoadedData={() => { setLoading(false); if (playRequested.current) armStartupStallTimer(9000); }}
         onWaiting={() => {
           setLoading(true);
@@ -883,12 +995,12 @@ export function VideoPlayer({
           }, 2800);
           if (playRequested.current) armStartupStallTimer(9000);
         }}
-        onCanPlay={() => { setLoading(false); setError(false); if (stallTimer.current) { window.clearTimeout(stallTimer.current); stallTimer.current = null; } }}
+        onCanPlay={() => { setLoading(false); setError(false); errorRef.current = false; if (stallTimer.current) { window.clearTimeout(stallTimer.current); stallTimer.current = null; } }}
         onPlaying={() => { setLoading(false); emitProgress(true); clearStartupStallTimer(); playRequested.current = false; setNeedsTap(false); if (stallTimer.current) { window.clearTimeout(stallTimer.current); stallTimer.current = null; } }}
         onStalled={() => { setLoading(true); if (playRequested.current) armStartupStallTimer(7000); }}
         onError={() => {
           const v = videoRef.current;
-          setLoading(false); setError(true);
+          setLoading(false); setError(true); errorRef.current = true;
           setErrorMessage(v?.error?.message || null);
           clearStartupStallTimer(); clearNoticeTimer();
           playRequested.current = false;
@@ -910,10 +1022,47 @@ export function VideoPlayer({
       )}
 
       {statusText && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-16 z-20 pointer-events-none">
-          <div className="inline-flex items-center gap-2 rounded-lg bg-black/75 backdrop-blur-md border border-amber-400/30 px-3 py-1.5 text-[11px] sm:text-xs text-white/90 shadow-lg">
-            <SpinnerGap size={13} className="animate-spin text-amber-400" />
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-16 z-20">
+          <div className="inline-flex items-center gap-2 rounded-lg bg-black/80 backdrop-blur-md border border-amber-400/30 px-3 py-1.5 text-[11px] sm:text-xs text-white/90 shadow-lg">
+            <SpinnerGap size={13} className="animate-spin text-amber-400 shrink-0" />
             <span>{statusText}</span>
+            {onNextMirror && /reconnect/i.test(statusText) && (
+              <button
+                type="button"
+                onClick={onNextMirror}
+                className="ml-1 inline-flex items-center gap-1 rounded-md bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+              >
+                Next mirror <ArrowRight size={11} weight="bold" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {resumePrompt !== null && !live && (
+        <div className="absolute left-3 sm:left-4 bottom-20 z-20">
+          <div className="inline-flex items-center gap-2 rounded-xl bg-black/85 backdrop-blur-md border border-white/15 px-3 py-2 text-[11px] sm:text-xs text-white shadow-xl">
+            <span>Resume from <strong className="tabular-nums font-semibold">{formatTime(resumePrompt)}</strong>?</span>
+            <button
+              type="button"
+              onClick={() => {
+                seek(resumePrompt);
+                setResumePrompt(null);
+              }}
+              className="rounded-md bg-cyan-500 hover:bg-cyan-400 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+            >
+              Resume
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                writeResumeTime(effectiveResumeKey, 0, duration);
+                setResumePrompt(null);
+              }}
+              className="rounded-md bg-white/10 hover:bg-white/20 px-2 py-1 text-[11px] text-white/80 hover:text-white transition-colors cursor-pointer"
+            >
+              Start over
+            </button>
           </div>
         </div>
       )}
@@ -1012,6 +1161,8 @@ export function VideoPlayer({
         <div ref={seekRowRef} className="group/seek relative mb-2 sm:mb-3 h-6 sm:h-5 flex items-center touch-none"
           onMouseMove={(e) => { const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect(); const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)); setHoverTime(pct * duration); setHoverX(e.clientX - rect.left); if (duration > 0) { updatePreviewSeek(pct * duration); prefetchHoverRegion(pct * duration); } }}
           onMouseLeave={() => { setHoverTime(null); resumePreviewFollow(); }}
+          onTouchMove={(e) => { const touch = e.touches[0]; if (!touch) return; const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect(); const pct = Math.min(1, Math.max(0, (touch.clientX - rect.left) / rect.width)); setHoverTime(pct * duration); setHoverX(touch.clientX - rect.left); if (duration > 0) { updatePreviewSeek(pct * duration); prefetchHoverRegion(pct * duration); } }}
+          onTouchEnd={() => { setHoverTime(null); resumePreviewFollow(); }}
         >
           {/* Live hover preview: the muted low-rendition decoder plays at
               the hovered position right above the seek bar. Always mounted
@@ -1094,6 +1245,17 @@ export function VideoPlayer({
           <div className="flex-1 min-w-[4px]" />
           {typeof document !== "undefined" && document.pictureInPictureEnabled && (
             <button type="button" onClick={togglePiP} className="hidden sm:inline-flex p-1.5 sm:p-2 rounded-lg text-white/85 hover:text-white hover:bg-white/10 transition-colors shrink-0" aria-label="Picture in picture"><PictureInPicture size={20} /></button>
+          )}
+          {onToggleTheater && (
+            <button
+              type="button"
+              onClick={onToggleTheater}
+              className="hidden sm:inline-flex p-1.5 sm:p-2 rounded-lg text-white/85 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+              aria-label={theaterMode ? "Exit theater mode" : "Theater mode"}
+              aria-pressed={theaterMode}
+            >
+              <Rectangle size={20} weight={theaterMode ? "fill" : "regular"} />
+            </button>
           )}
           <button type="button" onClick={toggleFullscreen} className="p-1.5 sm:p-2 rounded-lg text-white/85 hover:text-white hover:bg-white/10 transition-colors shrink-0" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}>
             {fullscreen ? <CornersIn size={20} weight="bold" /> : <CornersOut size={20} weight="bold" />}

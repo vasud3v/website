@@ -59,7 +59,7 @@ export default function StudiosFeed({ site: siteProp }: { site?: string }) {
   const initialCategory = queryParams.get("cat") || "all";
   const savedStudiosPage = getSavedPaginationProgress(feedKey);
   const initialPage = queryParams.has("page")
-    ? parseInt(queryParams.get("page") || "1", 10)
+    ? Math.max(1, Number.parseInt(queryParams.get("page") || "1", 10) || 1)
     : (savedStudiosPage > 1 ? savedStudiosPage : 1);
   const initialSort = (queryParams.get("sort") as StudiosSortOption) || "newest";
   const initialSearch = queryParams.get("q") || "";
@@ -100,7 +100,8 @@ export default function StudiosFeed({ site: siteProp }: { site?: string }) {
       return;
     }
     const params = new URLSearchParams(searchString);
-    const p = parseInt(params.get("page") || "1", 10);
+    const rawP = Number.parseInt(params.get("page") || "1", 10);
+    const p = Number.isFinite(rawP) && rawP > 0 ? rawP : 1;
     if (p > 0 && p !== currentPage) {
       setCurrentPage(p);
     }

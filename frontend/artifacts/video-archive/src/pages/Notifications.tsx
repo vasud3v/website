@@ -213,7 +213,7 @@ export default function Notifications() {
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="Search notifications"
                 aria-label="Search notifications"
-                className="h-10 w-full rounded-xl border border-border/50 bg-card/70 pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/20"
+                className="h-10 w-full [&::-webkit-search-cancel-button]:hidden rounded-xl border border-border/50 bg-card/70 pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/20"
               />
               {search && (
                 <button

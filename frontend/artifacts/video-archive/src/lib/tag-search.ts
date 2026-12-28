@@ -13,20 +13,34 @@ function normalizeTagSearch(value: unknown): string {
 function getValidTags(value: unknown): TagCount[] {
   if (!Array.isArray(value)) return [];
 
-  return value.filter((item): item is TagCount => {
+  const merged = new Map<string, TagCount>();
+  for (const item of value) {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
-      return false;
+      continue;
     }
 
     const candidate = item as Record<string, unknown>;
-    return (
-      typeof candidate.tag === "string" &&
-      candidate.tag.trim().length > 0 &&
-      typeof candidate.count === "number" &&
-      Number.isFinite(candidate.count) &&
-      candidate.count >= 0
-    );
-  });
+    if (
+      typeof candidate.tag !== "string" ||
+      typeof candidate.count !== "number" ||
+      !Number.isFinite(candidate.count) ||
+      candidate.count < 0
+    ) {
+      continue;
+    }
+
+    const label = candidate.tag.trim();
+    if (!label) continue;
+
+    const existing = merged.get(label);
+    if (existing) {
+      existing.count += candidate.count;
+    } else {
+      merged.set(label, { tag: label, count: candidate.count });
+    }
+  }
+
+  return Array.from(merged.values());
 }
 
 /** Return valid tags whose names contain the normalized query, preserving input order. */

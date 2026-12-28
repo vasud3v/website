@@ -66,7 +66,7 @@ export default function WatchLater() {
     setQueue(title, items);
     sessionStorage.setItem("vauto", items[startIndex].id);
     window.scrollTo({ top: 0, behavior: "auto" });
-    setLocation(`/video/${items[startIndex].id}`);
+    setLocation(`/video/${encodeURIComponent(items[startIndex].id)}`);
   };
 
   /** Queue the whole watch-later list and start from the first recording. */
