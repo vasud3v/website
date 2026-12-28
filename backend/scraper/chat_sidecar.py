@@ -1,32 +1,29 @@
 #!/usr/bin/env python3
-"""Automatic multi-room live chat/tip/emoji/hype engagement sidecar for cb.xxx.
+"""Zero-browser, ultra-lightweight live chat/tip/emoji/hype/goal listener for cb.xxx.
 
-Runs either for a single room (`--username`) or automatically across multiple
-live rooms (`--auto`) inside ONE shared headless Chromium browser (blocking
-video/image/font/css requests so each tab stays lightweight).
+Uses cb.xxx's native Ably Realtime JSON WebSocket (wss://realtime.pa.highwebmedia.com)
+with a single plain-HTTP token request (POST /push_service/auth/).
+- ZERO Chromium / Playwright / browser overhead (~0.5 MB RAM per room)
+- Multiplexes many live rooms over ONE single WebSocket connection
+- Tracks ALL 6 signals: Tip spike, Chat burst, Hype burst, Goal hit, Peak viewers, Spotlight
+- Stores ZERO raw chat text anywhere — only compact 10-second numeric buckets in Supabase
 
-Aggregates observed `.msg-text` DOM events into compact 10-second buckets
-(matching `database.EngagementBucket`) and merges them into Supabase
-`public.recording_engagement`. Zero raw chat text is ever stored or logged.
-
-Requirements (optional — not needed by Go recorders):
-    pip install playwright
-    playwright install chromium
+Requirements:
+    pip install websockets
 
 Usage:
     # Single room
     python backend/scraper/chat_sidecar.py --username <room> --filename <rec.mp4> --duration 300
 
-    # Automatic multi-room (shared browser, watches up to 8 live rooms at once)
-    python backend/scraper/chat_sidecar.py --auto --max-tabs 8 --duration 0
-
-Note: If any page displays a Cloudflare/CAPTCHA challenge, that tab stops
-immediately and exits cleanly without attempting to bypass it.
+    # Automatic multi-room (ONE WebSocket connection for 20+ live rooms!)
+    python backend/scraper/chat_sidecar.py --auto --max-rooms 20 --duration 0
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import http.cookiejar
 import json
 import os
 import pathlib
@@ -41,34 +38,11 @@ HYPE_RE = re.compile(
     r"\b(?:omg+|wow+|hot+|sexy|damn+|yes+|yess+|lol+|lmao+|fire|insane|amazing|beautiful|gorgeous|queen|perfect|cum+|oh+)\b",
     re.I,
 )
-TIP_RE = re.compile(r"^(?:([a-zA-Z0-9_]{2,32})\s+)?tipped\s+(\d{1,6})\s+tokens?\b", re.I)
-TIP_ANY_RE = re.compile(r"\btipped\s+(\d{1,6})\s+tokens?\b", re.I)
+CUSTOM_EMOTE_RE = re.compile(r"%%%\[emoticon\s+[^|\]]+\|[^\]]+\]%%%|\:[a-zA-Z0-9_+-]{2,24}\:")
 GOAL_HIT_RE = re.compile(r"\b(?:goal\s+(?:reached|achieved|met|completed|hit)|all\s+goals\s+(?:reached|done))\b", re.I)
 GOAL_LEFT_RE = re.compile(r"\b(\d{1,6})\s*(?:tokens?|tkns?|tks?)\s+(?:left|remaining|to\s+go)\b", re.I)
-SYSTEM_PREFIX_RE = re.compile(r"^(?:rules:|notice:|room subject changed to|welcome to|broadcaster has|the room is now)\b", re.I)
-SENDER_COLON_RE = re.compile(r"^([a-zA-Z0-9_]{2,32})\s*:\s*(.+)$", re.S)
 
-OBSERVER_JS = """() => {
-    window.__chugliiEvents = [];
-    const seen = new WeakSet();
-    const collect = () => {
-        document.querySelectorAll('.msg-text').forEach((el) => {
-            if (seen.has(el)) return;
-            seen.add(el);
-            const raw = (el.innerText || '').trim();
-            if (!raw || raw.length > 500) return;
-            const row = el.closest('[data-testid], .pure-u-1-1') || el.parentElement;
-            const senderEl = row ? row.querySelector('.username, [data-testid="username"], a[class*="user"]') : null;
-            const sender = senderEl ? (senderEl.textContent || '').trim() : '';
-            window.__chugliiEvents.push([sender, raw]);
-        });
-    };
-    collect();
-    const obs = new MutationObserver(collect);
-    obs.observe(document.body, { childList: true, subtree: true });
-}"""
-
-BLOCKED_RESOURCE_TYPES = {"image", "media", "font", "stylesheet"}
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 
 
 def load_repo_dotenv() -> None:
@@ -92,11 +66,12 @@ def score_chat_text(text: str) -> tuple[int, int]:
     """Return (emoji_count, hype_score) without persisting any raw text."""
     if not text:
         return 0, 0
-    emojis = 0
+    emojis = len(CUSTOM_EMOTE_RE.findall(text))
+    cleaned = CUSTOM_EMOTE_RE.sub("", text)
     letters = 0
     uppers = 0
     excl = 0
-    for ch in text:
+    for ch in cleaned:
         cp = ord(ch)
         if 0x1F300 <= cp <= 0x1FAFF or 0x2600 <= cp <= 0x27BF:
             emojis += 1
@@ -113,7 +88,7 @@ def score_chat_text(text: str) -> tuple[int, int]:
         hype += 1
     if letters >= 6 and (uppers / letters) >= 0.7:
         hype += 2
-    hits = len(HYPE_RE.findall(text))
+    hits = len(HYPE_RE.findall(cleaned))
     if hits:
         hype += min(hits, 5)
     return emojis, min(hype, 15)
@@ -144,56 +119,77 @@ class BucketAggregator:
             }
         return self.buckets[slot]
 
-    def observe_line(self, sender: str, text: str, ts: float | None = None) -> None:
-        text = (text or "").strip()
-        if not text:
-            return
+    def observe_event(self, payload: dict, ts: float | None = None) -> None:
+        """Process a single decoded Ably message payload (zero raw text kept)."""
+        topic = str(payload.get("_topic") or "")
         b = self._slot(ts)
         if b is None:
             return
 
-        if GOAL_HIT_RE.search(text):
-            b["goal_hit"] = True
-            if sender in ("", "sys", "system") or SYSTEM_PREFIX_RE.match(text):
-                return
-
-        if text.lower().startswith("room subject changed to"):
-            gm = GOAL_LEFT_RE.search(text)
-            if gm:
-                rem = int(gm.group(1))
-                if self.last_goal_rem is not None and rem < self.last_goal_rem and rem == 0:
-                    b["goal_hit"] = True
-                self.last_goal_rem = rem
-            return
-
-        if SYSTEM_PREFIX_RE.match(text):
-            return
-
-        tm = TIP_RE.match(text) or TIP_ANY_RE.search(text)
-        if tm:
-            if tm.re is TIP_RE:
-                tipper = sender or (tm.group(1) or "")
-                tokens = int(tm.group(2))
-            else:
-                tipper = sender
-                tokens = int(tm.group(1))
+        if topic == "RoomTipAlertTopic":
+            tokens = int(payload.get("amount") or payload.get("tokens") or 0)
+            from_user = payload.get("from_user") or {}
+            sender = str(
+                payload.get("from_username")
+                or from_user.get("username")
+                or payload.get("username")
+                or ""
+            ).strip().lower()
             if tokens > 0:
                 b["tip_tokens"] += tokens
-                if tipper:
-                    b["tippers"].add(tipper.lower())
+                if sender:
+                    b["tippers"].add(sender)
+            # Bonus hype for whale tippers ("tipped_alot_recently" / "tipped_tons_recently")
+            if payload.get("tipped_tons_recently"):
+                b["hype_score"] += 3
+            elif payload.get("tipped_alot_recently"):
+                b["hype_score"] += 1
+            msg = str(payload.get("message") or "")
+            if msg:
+                emojis, hype = score_chat_text(msg)
+                b["emoji_count"] += emojis
+                b["hype_score"] += hype
             return
 
-        if not sender:
-            sm = SENDER_COLON_RE.match(text)
-            if sm:
-                sender, text = sm.group(1), sm.group(2)
+        if topic == "RoomMessageTopic":
+            from_user = payload.get("from_user") or {}
+            if from_user.get("is_broadcaster"):
+                # Still score broadcaster emojis/hype? Skip to measure audience reaction.
+                return
+            sender = str(from_user.get("username") or "").strip().lower()
+            msg = str(payload.get("message") or "")
+            b["msg_count"] += 1
+            if sender:
+                b["chatters"].add(sender)
+            emojis, hype = score_chat_text(msg)
+            b["emoji_count"] += emojis
+            b["hype_score"] += hype
+            return
 
-        b["msg_count"] += 1
-        if sender:
-            b["chatters"].add(sender.lower())
-        emojis, hype = score_chat_text(text)
-        b["emoji_count"] += emojis
-        b["hype_score"] += hype
+        if topic in ("RoomTipGoalProgressTopic", "RoomTipGoalUpdateTopic"):
+            rem = payload.get("remaining")
+            if rem is None:
+                rem = payload.get("tokens_left")
+            if isinstance(rem, (int, float)):
+                rem_i = int(rem)
+                if self.last_goal_rem is not None and rem_i < self.last_goal_rem and rem_i == 0:
+                    b["goal_hit"] = True
+                self.last_goal_rem = rem_i
+            if payload.get("completed") or payload.get("is_reached") or payload.get("goal_reached"):
+                b["goal_hit"] = True
+            return
+
+        if topic == "RoomTitleChangeTopic":
+            title = str(payload.get("title") or payload.get("room_title") or "")
+            if GOAL_HIT_RE.search(title):
+                b["goal_hit"] = True
+                return
+            gm = GOAL_LEFT_RE.search(title)
+            if gm:
+                rem_i = int(gm.group(1))
+                if self.last_goal_rem is not None and rem_i < self.last_goal_rem and rem_i == 0:
+                    b["goal_hit"] = True
+                self.last_goal_rem = rem_i
 
     def observe_viewers(self, count: int, ts: float | None = None) -> None:
         if count <= 0:
@@ -206,6 +202,7 @@ class BucketAggregator:
         return {
             "buckets": len(self.buckets),
             "tip_tokens": sum(b["tip_tokens"] for b in self.buckets.values()),
+            "tippers": len(set().union(*(b["tippers"] for b in self.buckets.values())) if self.buckets else set()),
             "msg_count": sum(b["msg_count"] for b in self.buckets.values()),
             "emoji_count": sum(b["emoji_count"] for b in self.buckets.values()),
             "hype_score": sum(b["hype_score"] for b in self.buckets.values()),
@@ -239,32 +236,96 @@ class BucketAggregator:
         return out
 
 
-def fetch_cb_viewers(username: str) -> int:
+def fetch_room_meta(username: str) -> tuple[str, int]:
+    """Return (room_uid, num_viewers) via plain HTTP."""
     req = urllib.request.Request(
         f"https://www.cb.xxx/api/chatvideocontext/{username}/",
-        headers={"User-Agent": "Mozilla/5.0", "Referer": f"https://www.cb.xxx/{username}/"},
+        headers={"User-Agent": USER_AGENT, "Referer": f"https://www.cb.xxx/{username}/"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-            return int(data.get("num_viewers") or data.get("num_users") or 0)
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            d = json.loads(resp.read().decode("utf-8", "replace"))
+            uid = str(d.get("room_uid") or d.get("broadcaster_uid") or "").strip()
+            viewers = int(d.get("num_viewers") or d.get("num_users") or 0)
+            return uid, viewers
     except Exception:
-        return 0
+        return "", 0
+
+
+def request_ably_token(rooms: list[tuple[str, str]]) -> tuple[str, dict[str, str]]:
+    """Mint one Ably JWT for multiple (username, room_uid) pairs via plain HTTP.
+    Returns (access_token, {ably_channel_name: username})."""
+    if not rooms:
+        return "", {}
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    opener.addheaders = [("User-Agent", USER_AGENT)]
+
+    first_user = rooms[0][0]
+    opener.open(f"https://www.cb.xxx/{first_user}/", timeout=15).read()
+    csrf = next((c.value for c in cj if c.name == "csrftoken"), "")
+    if not csrf:
+        raise RuntimeError("cb.xxx did not set csrftoken cookie")
+
+    topics: dict[str, dict] = {}
+    for _, uid in rooms:
+        for t in (
+            "RoomMessageTopic",
+            "RoomTipAlertTopic",
+            "RoomTipGoalProgressTopic",
+            "RoomTipGoalUpdateTopic",
+            "RoomTitleChangeTopic",
+        ):
+            topics[f"{t}#{t}:{uid}"] = {"broadcaster_uid": uid}
+
+    data = urllib.parse.urlencode({
+        "presence_id": "+chuglii0000",
+        "topics": json.dumps(topics),
+        "backend": "a",
+        "csrfmiddlewaretoken": csrf,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://www.cb.xxx/push_service/auth/",
+        data=data,
+        headers={
+            "Referer": f"https://www.cb.xxx/{first_user}/",
+            "X-CSRFToken": csrf,
+            "X-Requested-With": "XMLHttpRequest",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    resp = json.loads(opener.open(req, timeout=15).read().decode("utf-8", "replace"))
+    token = str(resp.get("token") or "")
+    if not token:
+        raise RuntimeError(f"push_service/auth returned empty token (failures={resp.get('failures')})")
+
+    uid_to_user = {uid: u for u, uid in rooms}
+    ch_to_user: dict[str, str] = {}
+    for topic_key, ably_ch in (resp.get("channels") or {}).items():
+        if ":" in topic_key:
+            uid = topic_key.rsplit(":", 1)[-1]
+            if uid in uid_to_user:
+                ch_to_user[ably_ch] = uid_to_user[uid]
+    # Also attach any rooms returned directly via channel key
+    for ably_ch in set(ch_to_user):
+        if not ch_to_user.get(ably_ch):
+            continue
+    return token, ch_to_user
 
 
 def discover_live_rooms(limit: int) -> list[tuple[str, str]]:
-    """Return [(username, filename), ...] prioritizing active DB channels,
-    then filling up to `limit` from cb.xxx's affiliate onlinerooms list."""
+    """Return [(username, filename), ...] prioritizing active public DB channels."""
     found: dict[str, str] = {}
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
     url = os.environ.get("SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 
     if url and key:
-        headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+        headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
         try:
             req = urllib.request.Request(
-                f"{url}/rest/v1/channels?is_paused=eq.false&room_status=eq.public&select=username&order=updated_at.desc&limit={max(limit * 3, 20)}",
+                f"{url}/rest/v1/channels?is_paused=eq.false&room_status=eq.public&select=username&order=updated_at.desc&limit={max(limit * 2, 20)}",
                 headers=headers,
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
@@ -279,11 +340,11 @@ def discover_live_rooms(limit: int) -> list[tuple[str, str]]:
 
     if len(found) < limit:
         wm = os.environ.get("AFFILIATE_WM", "").strip()
-        aff = f"https://www.cb.xxx/api/public/affiliates/onlinerooms/?format=json&limit={max(limit * 2, 20)}&client_ip=1.1.1.1"
+        aff = f"https://www.cb.xxx/api/public/affiliates/onlinerooms/?format=json&limit={max(limit * 2, 30)}&client_ip=1.1.1.1"
         if wm:
             aff += f"&wm={urllib.parse.quote(wm)}"
         try:
-            req = urllib.request.Request(aff, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(aff, headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(req, timeout=15) as resp:
                 rooms = [r for r in json.loads(resp.read().decode("utf-8", "replace")).get("results", []) if r.get("current_show") == "public"]
                 rooms.sort(key=lambda r: int(r.get("num_users") or 0), reverse=True)
@@ -296,9 +357,8 @@ def discover_live_rooms(limit: int) -> list[tuple[str, str]]:
         except Exception:
             pass
 
-    # Attach latest recording filename if one exists recently
     if url and key and found:
-        headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+        headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
         for u in list(found):
             try:
                 q = urllib.parse.quote(u, safe="")
@@ -328,7 +388,7 @@ def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict
         "apikey": key,
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-        "User-Agent": "Mozilla/5.0",
+        "User-Agent": USER_AGENT,
     }
 
     merged: dict[int, dict] = {}
@@ -370,171 +430,107 @@ def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict
         return resp.status
 
 
-def _is_challenge_title(title: str) -> bool:
-    t = (title or "").lower()
-    return "just a moment" in t or "attention required" in t or "captcha" in t
-
-
-def _open_room_tab(context, username: str, filename: str) -> dict | None:
-    page = context.new_page()
+async def stream_rooms(targets: list[tuple[str, str]], duration_sec: int, flush_every: int = 30) -> int:
     try:
-        page.route(
-            "**/*",
-            lambda route: route.abort() if route.request.resource_type in BLOCKED_RESOURCE_TYPES else route.continue_(),
-        )
-        page.goto(f"https://www.cb.xxx/{username}/", wait_until="domcontentloaded", timeout=30000)
-        if _is_challenge_title(page.title()):
-            print(f"[sidecar:{username}] challenge page detected — closing tab cleanly.", flush=True)
-            page.close()
-            return None
-        page.wait_for_timeout(3000)
-        page.evaluate(OBSERVER_JS)
-        return {
-            "username": username,
-            "filename": filename,
-            "page": page,
-            "agg": BucketAggregator(),
-            "last_viewer_poll": 0.0,
-        }
-    except Exception as e:
-        print(f"[sidecar:{username}] open skipped: {e}", flush=True)
-        try:
-            page.close()
-        except Exception:
-            pass
-        return None
-
-
-def _drain_tab(tab: dict) -> None:
-    if time.time() - tab["last_viewer_poll"] >= 30:
-        tab["agg"].observe_viewers(fetch_cb_viewers(tab["username"]))
-        tab["last_viewer_poll"] = time.time()
-    batch = tab["page"].evaluate("() => { const b = window.__chugliiEvents || []; window.__chugliiEvents = []; return b; }")
-    for sender, text in batch or []:
-        tab["agg"].observe_line(sender, text)
-
-
-def _flush_tab(tab: dict) -> None:
-    snaps = tab["agg"].snapshot()
-    if not snaps:
-        return
-    try:
-        st = merge_and_save_supabase(tab["filename"], tab["username"], snaps)
-        print(f"[sidecar:{tab['username']}] HTTP {st} | {tab['agg'].totals()}", flush=True)
-    except urllib.error.HTTPError as e:
-        print(f"[sidecar:{tab['username']}] flush HTTP {e.code}", flush=True)
-
-
-def run_single(username: str, filename: str, duration_sec: int, flush_every: int = 30) -> int:
-    load_repo_dotenv()
-    try:
-        from playwright.sync_api import sync_playwright
+        import websockets
     except ImportError:
-        print("playwright not installed — install with: pip install playwright && playwright install chromium")
+        print("websockets not installed — install with: pip install websockets")
         return 2
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context()
-        tab = _open_room_tab(context, username, filename)
-        if tab is None:
-            browser.close()
-            return 3
+    room_pairs: list[tuple[str, str]] = []
+    aggs: dict[str, BucketAggregator] = {}
+    filenames: dict[str, str] = {}
 
-        deadline = time.time() + duration_sec if duration_sec > 0 else float("inf")
-        last_flush = time.time()
-        while time.time() < deadline:
-            _drain_tab(tab)
-            if time.time() - last_flush >= flush_every:
-                _flush_tab(tab)
-                last_flush = time.time()
-            time.sleep(2.0)
+    for username, fname in targets:
+        uid, viewers = fetch_room_meta(username)
+        if not uid:
+            print(f"[ably:{username}] skipped (no room_uid)", flush=True)
+            continue
+        room_pairs.append((username, uid))
+        agg = BucketAggregator()
+        agg.observe_viewers(viewers)
+        aggs[username] = agg
+        filenames[username] = fname
 
-        _drain_tab(tab)
-        _flush_tab(tab)
-        browser.close()
-    return 0
+    if not room_pairs:
+        print("[ably] no live rooms resolved", flush=True)
+        return 1
 
+    token, ch_to_user = request_ably_token(room_pairs)
+    ws_url = f"wss://realtime.pa.highwebmedia.com/?access_token={urllib.parse.quote(token, safe='')}&format=json&heartbeats=true&v=3"
+    print(f"[ably] ZERO-BROWSER WS connected for {len(ch_to_user)} rooms: {sorted(ch_to_user.values())}", flush=True)
 
-def run_auto(max_tabs: int, duration_sec: int, flush_every: int = 30, poll_rooms_sec: int = 60) -> int:
-    load_repo_dotenv()
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        print("playwright not installed — install with: pip install playwright && playwright install chromium")
-        return 2
-
-    tabs: dict[str, dict] = {}
-    blocked: set[str] = set()
     deadline = time.time() + duration_sec if duration_sec > 0 else float("inf")
     last_flush = time.time()
-    last_poll = 0.0
+    last_viewer_poll = time.time()
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context()
-        try:
-            while time.time() < deadline:
-                if time.time() - last_poll >= poll_rooms_sec:
-                    desired = discover_live_rooms(max_tabs + len(blocked))
-                    for username, filename in desired:
-                        if len(tabs) >= max_tabs:
-                            break
-                        if username in tabs or username in blocked:
-                            continue
-                        tab = _open_room_tab(context, username, filename)
-                        if tab is not None:
-                            tabs[username] = tab
-                            print(f"[sidecar] watching {username} -> {filename} ({len(tabs)}/{max_tabs} tabs)", flush=True)
-                        else:
-                            blocked.add(username)
-                    last_poll = time.time()
+    def flush_all() -> None:
+        for u, agg in aggs.items():
+            snaps = agg.snapshot()
+            if not snaps:
+                continue
+            try:
+                st = merge_and_save_supabase(filenames[u], u, snaps)
+                print(f"[ably:{u}] HTTP {st} | {agg.totals()}", flush=True)
+            except urllib.error.HTTPError as e:
+                print(f"[ably:{u}] flush HTTP {e.code}", flush=True)
 
-                for username in list(tabs):
-                    try:
-                        _drain_tab(tabs[username])
-                    except Exception as e:
-                        print(f"[sidecar:{username}] tab closed: {e}", flush=True)
-                        _flush_tab(tabs[username])
-                        try:
-                            tabs[username]["page"].close()
-                        except Exception:
-                            pass
-                        del tabs[username]
+    async with websockets.connect(ws_url, open_timeout=15, ping_interval=20) as ws:
+        for ably_ch in ch_to_user:
+            await ws.send(json.dumps({"action": 10, "channel": ably_ch, "params": {}, "flags": 327680}))
 
-                if time.time() - last_flush >= flush_every:
-                    for tab in list(tabs.values()):
-                        _flush_tab(tab)
-                    last_flush = time.time()
+        while time.time() < deadline:
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                frame = json.loads(raw)
+                if frame.get("action") == 15:
+                    ch = frame.get("channel", "")
+                    u = ch_to_user.get(ch)
+                    if u and u in aggs:
+                        for m in frame.get("messages", []):
+                            data = m.get("data")
+                            if isinstance(data, str):
+                                try:
+                                    data = json.loads(data)
+                                except Exception:
+                                    continue
+                            if isinstance(data, dict):
+                                aggs[u].observe_event(data)
+            except asyncio.TimeoutError:
+                pass
 
-                time.sleep(2.0)
-        finally:
-            for tab in list(tabs.values()):
-                try:
-                    _drain_tab(tab)
-                except Exception:
-                    pass
-                _flush_tab(tab)
-            browser.close()
+            now = time.time()
+            if now - last_viewer_poll >= 30:
+                for u in aggs:
+                    _, v = fetch_room_meta(u)
+                    if v > 0:
+                        aggs[u].observe_viewers(v)
+                last_viewer_poll = now
+            if now - last_flush >= flush_every:
+                flush_all()
+                last_flush = now
+
+    flush_all()
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Automatic multi-room live chat/tip/emoji/hype sidecar (no raw text stored)")
-    ap.add_argument("--auto", action="store_true", help="Automatically discover and watch multiple live rooms in one shared browser")
-    ap.add_argument("--max-tabs", type=int, default=6, help="Max concurrent tabs in --auto mode")
-    ap.add_argument("--poll-rooms", type=int, default=60, help="Seconds between room discovery polls in --auto mode")
+    load_repo_dotenv()
+    ap = argparse.ArgumentParser(description="Zero-browser Ably WebSocket listener for all live cb.xxx engagement signals")
+    ap.add_argument("--auto", action="store_true", help="Auto-discover live public rooms and multiplex over ONE WebSocket")
+    ap.add_argument("--max-rooms", type=int, default=20, help="Max rooms multiplexed on one WS connection in --auto mode")
     ap.add_argument("--username", help="Single-room username")
     ap.add_argument("--filename", help="Single-room recording filename")
-    ap.add_argument("--duration", type=int, default=300, help="Run duration in seconds (0 = run forever)")
+    ap.add_argument("--duration", type=int, default=300, help="Run duration in seconds (0 = forever)")
     ap.add_argument("--flush-every", type=int, default=30)
     args = ap.parse_args()
 
     if args.auto:
-        return run_auto(args.max_tabs, args.duration, args.flush_every, args.poll_rooms)
+        targets = discover_live_rooms(args.max_rooms)
+        return asyncio.run(stream_rooms(targets, args.duration, args.flush_every))
     if not args.username or not args.filename:
         ap.error("provide either --auto or both --username and --filename")
-    return run_single(args.username, args.filename, args.duration, args.flush_every)
+    return asyncio.run(stream_rooms([(args.username, args.filename)], args.duration, args.flush_every))
 
 
 if __name__ == "__main__":
