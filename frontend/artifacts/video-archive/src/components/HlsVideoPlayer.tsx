@@ -28,6 +28,9 @@ interface HlsVideoPlayerProps {
   onToggleTheater?: () => void;
   /** Optional storage key for "Resume from MM:SS". */
   resumeKey?: string;
+  /** Optional "Up next" countdown overlay when a VOD finishes. */
+  upNextTitle?: string;
+  onPlayNext?: () => void;
  }
 
 const AUTO = "hls:auto";
@@ -59,6 +62,8 @@ export function HlsVideoPlayer({
   theaterMode,
   onToggleTheater,
   resumeKey,
+  upNextTitle,
+  onPlayNext,
 }: HlsVideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -575,6 +580,8 @@ export function HlsVideoPlayer({
       theaterMode={theaterMode}
       onToggleTheater={onToggleTheater}
       resumeKey={resumeKey}
+      upNextTitle={upNextTitle}
+      onPlayNext={onPlayNext}
     />
   );
 }

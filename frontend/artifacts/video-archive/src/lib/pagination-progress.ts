@@ -65,6 +65,18 @@ export function savePaginationProgress(
 }
 
 /**
+ * Parse a `?page=` query string value safely into a positive integer >= 1.
+ */
+export function parsePageParam(
+  raw: string | null | undefined,
+  fallback = 1,
+): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+/**
  * Retrieve saved pagination progress for a feed. Returns 1 if not saved.
  */
 export function getSavedPaginationProgress(feedKey: string): number {

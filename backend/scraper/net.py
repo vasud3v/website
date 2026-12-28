@@ -815,7 +815,16 @@ def _plain_get(
         kwargs["proxy"] = proxy
     try:
         resp = Fetcher.get(url, **kwargs)
-    except Exception:
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "could not resolve host" in msg or "name or service not known" in msg:
+            with _HOST_DOWN_LOCK:
+                _HOST_DOWN_UNTIL[host] = time.time() + HOST_DOWN_COOLDOWN
+                _HOST_DOWN_STRIKES[host] = 0
+            print(
+                f"    [!] {host} DNS resolution failed; cooling down for "
+                f"{int(HOST_DOWN_COOLDOWN / 60)} min."
+            )
         return None
 
     body = bytes(getattr(resp, "body", b"") or b"")

@@ -68,6 +68,9 @@ interface VideoPlayerProps {
   onToggleTheater?: () => void;
   /** Optional storage key for "Resume from MM:SS" (defaults to src). */
   resumeKey?: string;
+  /** Optional "Up next" countdown overlay shown when a VOD finishes. */
+  upNextTitle?: string;
+  onPlayNext?: () => void;
 }
 
 const VOL_STORAGE_KEY = "chuglii_player_volume";
@@ -164,6 +167,8 @@ export function VideoPlayer({
   theaterMode = false,
   onToggleTheater,
   resumeKey,
+  upNextTitle,
+  onPlayNext,
 }: VideoPlayerProps) {
   const internalRef = useRef<HTMLVideoElement>(null);
   const videoRef = externalRef || internalRef;
@@ -179,6 +184,13 @@ export function VideoPlayer({
   const [volume, setVolume] = useState<number>(() => readStoredVolume());
   const [muted, setMuted] = useState<boolean>(() => (autoPlay ? startMuted : readStoredMuted(startMuted)));
   const [resumePrompt, setResumePrompt] = useState<number | null>(null);
+  const [volumeHud, setVolumeHud] = useState<string | null>(null);
+  const [speedBoost, setSpeedBoost] = useState(false);
+  const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
+  const volumeHudTimerRef = useRef<number | null>(null);
+  const holdBoostTimerRef = useRef<number | null>(null);
+  const preBoostRateRef = useRef(1);
+  const upNextTimerRef = useRef<number | null>(null);
   const resumeCheckedRef = useRef<string | null>(null);
   const lastResumeSavedAtRef = useRef(0);
   const effectiveResumeKey = !live ? (resumeKey || src || "") : "";
@@ -251,6 +263,10 @@ export function VideoPlayer({
     setErrorMessage(null); setStallNotice(null); setNeedsTap(false);
     setMuted(autoPlay ? startMuted : readStoredMuted(startMuted));
     setResumePrompt(null);
+    setUpNextCountdown(null);
+    setSpeedBoost(false);
+    if (upNextTimerRef.current) { window.clearInterval(upNextTimerRef.current); upNextTimerRef.current = null; }
+    if (holdBoostTimerRef.current) { window.clearTimeout(holdBoostTimerRef.current); holdBoostTimerRef.current = null; }
     resumeCheckedRef.current = null;
     lastResumeSavedAtRef.current = 0;
     if (stallTimer.current) { window.clearTimeout(stallTimer.current); stallTimer.current = null; }
@@ -278,6 +294,9 @@ export function VideoPlayer({
     if (startupStallTimer.current) window.clearTimeout(startupStallTimer.current);
     if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     if (prefetchKickoffTimerRef.current) window.clearTimeout(prefetchKickoffTimerRef.current);
+    if (volumeHudTimerRef.current) window.clearTimeout(volumeHudTimerRef.current);
+    if (holdBoostTimerRef.current) window.clearTimeout(holdBoostTimerRef.current);
+    if (upNextTimerRef.current) window.clearInterval(upNextTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -358,6 +377,15 @@ export function VideoPlayer({
     }
   }, [armStartupStallTimer, clearStartupStallTimer, videoRef]);
 
+  const showVolumeHud = useCallback((label: string) => {
+    setVolumeHud(label);
+    if (volumeHudTimerRef.current) window.clearTimeout(volumeHudTimerRef.current);
+    volumeHudTimerRef.current = window.setTimeout(() => {
+      setVolumeHud(null);
+      volumeHudTimerRef.current = null;
+    }, 900);
+  }, []);
+
   const toggleMute = useCallback(() => {
     const v = videoRef.current; if (!v) return;
     v.muted = !v.muted; setMuted(v.muted);
@@ -367,7 +395,8 @@ export function VideoPlayer({
       try { window.localStorage.setItem(VOL_STORAGE_KEY, "0.5"); } catch { /* ignore */ }
     }
     try { window.localStorage.setItem(MUTED_STORAGE_KEY, v.muted ? "1" : "0"); } catch { /* ignore */ }
-  }, [videoRef]);
+    showVolumeHud(v.muted ? "Muted" : `${Math.round(v.volume * 100)}%`);
+  }, [showVolumeHud, videoRef]);
 
   const changeVolume = useCallback((val: number) => {
     const v = videoRef.current; if (!v) return;
@@ -377,7 +406,8 @@ export function VideoPlayer({
       window.localStorage.setItem(VOL_STORAGE_KEY, String(next));
       window.localStorage.setItem(MUTED_STORAGE_KEY, next === 0 ? "1" : "0");
     } catch { /* ignore */ }
-  }, [videoRef]);
+    showVolumeHud(next === 0 ? "Muted" : `${Math.round(next * 100)}%`);
+  }, [showVolumeHud, videoRef]);
 
   const seek = useCallback((time: number) => {
     const v = videoRef.current; if (!v || !Number.isFinite(time)) return;
@@ -930,14 +960,80 @@ export function VideoPlayer({
     }
   }, [showControls, revealControls, seekRelative, toggleFullscreen]);
 
+  const startHoldBoost = useCallback(() => {
+    const v = videoRef.current;
+    if (!v || live || v.paused || v.ended) return;
+    if (holdBoostTimerRef.current) window.clearTimeout(holdBoostTimerRef.current);
+    holdBoostTimerRef.current = window.setTimeout(() => {
+      holdBoostTimerRef.current = null;
+      const cur = videoRef.current;
+      if (!cur || cur.paused || cur.ended) return;
+      preBoostRateRef.current = cur.playbackRate || 1;
+      cur.playbackRate = 2;
+      setSpeedBoost(true);
+    }, 450);
+  }, [live, videoRef]);
+
+  const endHoldBoost = useCallback(() => {
+    if (holdBoostTimerRef.current) {
+      window.clearTimeout(holdBoostTimerRef.current);
+      holdBoostTimerRef.current = null;
+    }
+    if (speedBoost && videoRef.current) {
+      videoRef.current.playbackRate = preBoostRateRef.current || 1;
+      setSpeedBoost(false);
+    }
+  }, [speedBoost, videoRef]);
+
+  const cancelUpNext = useCallback(() => {
+    if (upNextTimerRef.current) {
+      window.clearInterval(upNextTimerRef.current);
+      upNextTimerRef.current = null;
+    }
+    setUpNextCountdown(null);
+  }, []);
+
+  const handleEndedWithCountdown = useCallback(() => {
+    setPlaying(false);
+    emitProgress(false);
+    setShowControls(true);
+    playRequested.current = false;
+    clearStartupStallTimer();
+    if (effectiveResumeKey) writeResumeTime(effectiveResumeKey, 0, duration);
+    if (!live && onPlayNext && upNextTitle) {
+      cancelUpNext();
+      setUpNextCountdown(5);
+      upNextTimerRef.current = window.setInterval(() => {
+        setUpNextCountdown((prev) => {
+          if (prev === null || prev <= 1) {
+            if (upNextTimerRef.current) {
+              window.clearInterval(upNextTimerRef.current);
+              upNextTimerRef.current = null;
+            }
+            onPlayNext();
+            return null;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+  }, [cancelUpNext, clearStartupStallTimer, duration, effectiveResumeKey, emitProgress, live, onPlayNext, upNextTitle]);
+
   return (
     <div
       ref={containerRef}
       className={`group/player relative w-full h-full bg-black overflow-hidden select-none outline-none touch-manipulation ${className}`}
       onMouseMove={revealControls}
-      onMouseLeave={() => { if (playing) { setShowControls(false); setShowSettings(false); } }}
-      onTouchStart={revealControls}
-      onTouchEnd={handleTouchEnd}
+      onMouseLeave={() => { endHoldBoost(); if (playing) { setShowControls(false); setShowSettings(false); } }}
+      onTouchStart={() => { revealControls(); startHoldBoost(); }}
+      onTouchEnd={(e) => { endHoldBoost(); handleTouchEnd(e); }}
+      onTouchCancel={endHoldBoost}
+      onWheel={(e) => {
+        if (!playing || !showControls) return;
+        if (Math.abs(e.deltaY) < 4) return;
+        e.preventDefault();
+        changeVolume(volume + (e.deltaY < 0 ? 0.05 : -0.05));
+      }}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       role="region"
@@ -957,7 +1053,7 @@ export function VideoPlayer({
         onDoubleClick={handleVideoSurfaceDoubleClick}
         onPlay={() => { setPlaying(true); emitProgress(true); scheduleHide(); if (playRequested.current) armStartupStallTimer(9000); }}
         onPause={() => { setPlaying(false); emitProgress(false); setShowControls(true); clearHideTimer(); }}
-        onEnded={() => { setPlaying(false); emitProgress(false); setShowControls(true); playRequested.current = false; clearStartupStallTimer(); }}
+        onEnded={handleEndedWithCountdown}
         onTimeUpdate={onTimeUpdate}
         onVolumeChange={() => { const v = videoRef.current; if (v) { setMuted(v.muted); setVolume(v.volume); } }}
         onDurationChange={() => setDuration(videoRef.current?.duration || 0)}
@@ -1011,6 +1107,47 @@ export function VideoPlayer({
 
       <div className={`pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/70 via-black/20 to-transparent transition-opacity duration-300 ${showControls || !playing ? "opacity-100" : "opacity-0"}`} />
       <div className={`pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/80 via-black/30 to-transparent transition-opacity duration-300 ${showControls || !playing ? "opacity-100" : "opacity-0"}`} />
+
+      {volumeHud && (
+        <div className="absolute left-1/2 -translate-x-1/2 top-14 sm:top-16 z-20 pointer-events-none">
+          <div className="inline-flex items-center gap-1.5 rounded-lg bg-black/75 backdrop-blur-md border border-white/10 px-3 py-1 text-xs font-semibold text-white tabular-nums shadow-lg">
+            <span>{volumeHud}</span>
+          </div>
+        </div>
+      )}
+
+      {speedBoost && (
+        <div className="absolute left-1/2 -translate-x-1/2 top-4 z-20 pointer-events-none">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-black/80 backdrop-blur-md border border-cyan-400/40 px-3 py-1 text-xs font-bold text-cyan-300 shadow-lg">
+            <span>2x speed</span>
+          </div>
+        </div>
+      )}
+
+      {upNextCountdown !== null && upNextTitle && onPlayNext && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+          <div className="max-w-sm w-full rounded-2xl bg-zinc-950/95 border border-white/15 p-5 text-center shadow-2xl space-y-3">
+            <p className="text-[11px] uppercase tracking-wider text-white/50">Up next in {upNextCountdown}s</p>
+            <p className="text-sm font-semibold text-white line-clamp-2">{upNextTitle}</p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => { cancelUpNext(); onPlayNext(); }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
+              >
+                <Play size={13} weight="fill" /> Play now
+              </button>
+              <button
+                type="button"
+                onClick={cancelUpNext}
+                className="rounded-xl bg-white/10 hover:bg-white/20 px-4 py-2 text-xs font-medium text-white/80 hover:text-white transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {stallNotice && (
         <div className="absolute left-3 top-14 sm:left-4 sm:top-16 z-20 pointer-events-none">

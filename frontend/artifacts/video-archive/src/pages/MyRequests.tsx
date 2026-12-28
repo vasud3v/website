@@ -112,7 +112,7 @@ export default function MyRequests() {
   const { user } = useAuth();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [page, setPage] = useState(1);
-  const { data: requests = [], isLoading, isError } = useMyRequests({ enabled: !!user });
+  const { data: requests = [], isLoading, isError, refetch } = useMyRequests({ enabled: !!user });
 
   // Reset to page 1 when filter changes
   useEffect(() => {
@@ -211,7 +211,14 @@ export default function MyRequests() {
           <div className="py-20 text-center">
             <XCircle size={36} weight="duotone" className="text-destructive/40 mx-auto mb-3" />
             <p className="text-sm text-muted-foreground">Failed to load requests.</p>
-            <p className="text-xs text-muted-foreground/50 mt-1">Please try again later.</p>
+            <p className="text-xs text-muted-foreground/50 mt-1 mb-4">Please try again later.</p>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-medium border border-primary/30 text-primary hover:border-primary/60 rounded-lg transition-colors cursor-pointer"
+            >
+              Try again
+            </button>
           </div>
         ) : requests.length === 0 ? (
           <div className="py-20 text-center border border-border/30 rounded-xl bg-card/50">
