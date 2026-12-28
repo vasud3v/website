@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Optional live chat/tip/emoji/hype engagement sidecar for cb.xxx rooms.
 
-Aggregates observed room chat DOM events into compact 10-second buckets
-(matching database.EngagementBucket) and merges them into Supabase
-`public.recording_engagement`. Zero raw chat text is ever stored.
+Observes live `.msg-text` elements inside a standard Playwright Chromium page,
+aggregates signals into compact 10-second buckets (matching
+`database.EngagementBucket`), and merges them into Supabase
+`public.recording_engagement`. Zero raw chat text is ever stored or logged.
 
 Requirements (optional — not needed by Go recorders):
     pip install playwright
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pathlib
 import re
 import time
 import urllib.error
@@ -32,8 +34,29 @@ HYPE_RE = re.compile(
     r"\b(?:omg+|wow+|hot+|sexy|damn+|yes+|yess+|lol+|lmao+|fire|insane|amazing|beautiful|gorgeous|queen|perfect|cum+|oh+)\b",
     re.I,
 )
-TIP_RE = re.compile(r"\btipped\s+(\d{1,6})\s+tokens?\b", re.I)
+TIP_RE = re.compile(r"^(?:([a-zA-Z0-9_]{2,32})\s+)?tipped\s+(\d{1,6})\s+tokens?\b", re.I)
+TIP_ANY_RE = re.compile(r"\btipped\s+(\d{1,6})\s+tokens?\b", re.I)
 GOAL_HIT_RE = re.compile(r"\b(?:goal\s+(?:reached|achieved|met|completed|hit)|all\s+goals\s+(?:reached|done))\b", re.I)
+GOAL_LEFT_RE = re.compile(r"\b(\d{1,6})\s*(?:tokens?|tkns?|tks?)\s+(?:left|remaining|to\s+go)\b", re.I)
+SYSTEM_PREFIX_RE = re.compile(r"^(?:rules:|notice:|room subject changed to|welcome to|broadcaster has|the room is now)\b", re.I)
+SENDER_COLON_RE = re.compile(r"^([a-zA-Z0-9_]{2,32})\s*:\s*(.+)$", re.S)
+
+
+def load_repo_dotenv() -> None:
+    """Load missing env vars from backend/.env, frontend/.env, or .env."""
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    for p in (repo_root / "backend" / ".env", repo_root / "frontend" / ".env", repo_root / ".env"):
+        if not p.exists():
+            continue
+        for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and not os.environ.get(k):
+                os.environ[k] = v
 
 
 def score_chat_text(text: str) -> tuple[int, int]:
@@ -72,6 +95,7 @@ class BucketAggregator:
         self.start_ts = start_ts if start_ts is not None else time.time()
         self.max_buckets = max_buckets
         self.buckets: dict[int, dict] = {}
+        self.last_goal_rem: int | None = None
 
     def _slot(self, ts: float | None = None) -> dict | None:
         t = ts if ts is not None else time.time()
@@ -92,24 +116,58 @@ class BucketAggregator:
         return self.buckets[slot]
 
     def observe_line(self, sender: str, text: str, ts: float | None = None) -> None:
+        text = (text or "").strip()
+        if not text:
+            return
         b = self._slot(ts)
         if b is None:
             return
+
+        # 1. Explicit goal completion
         if GOAL_HIT_RE.search(text):
             b["goal_hit"] = True
-            if sender in ("", "sys", "system"):
+            if sender in ("", "sys", "system") or SYSTEM_PREFIX_RE.match(text):
                 return
-        tm = TIP_RE.search(text)
+
+        # 2. Room-subject goal counter updates (track remaining tokens without counting as chat)
+        if text.lower().startswith("room subject changed to"):
+            gm = GOAL_LEFT_RE.search(text)
+            if gm:
+                rem = int(gm.group(1))
+                if self.last_goal_rem is not None and rem < self.last_goal_rem:
+                    if rem == 0:
+                        b["goal_hit"] = True
+                self.last_goal_rem = rem
+            return
+
+        # 3. Skip Rules/Notice/system boilerplate from chat & hype counts
+        if SYSTEM_PREFIX_RE.match(text):
+            return
+
+        # 4. Live tip alerts (e.g. "not_sure__ tipped 555 tokens")
+        tm = TIP_RE.match(text) or TIP_ANY_RE.search(text)
         if tm:
-            tokens = int(tm.group(1))
+            if tm.re is TIP_RE:
+                tipper = sender or (tm.group(1) or "")
+                tokens = int(tm.group(2))
+            else:
+                tipper = sender
+                tokens = int(tm.group(1))
             if tokens > 0:
                 b["tip_tokens"] += tokens
-                if sender:
-                    b["tippers"].add(sender)
+                if tipper:
+                    b["tippers"].add(tipper.lower())
             return
+
+        # 5. Regular chat message — extract sender if formatted "user: message"
+        if not sender:
+            sm = SENDER_COLON_RE.match(text)
+            if sm:
+                sender, text = sm.group(1), sm.group(2)
+
         b["msg_count"] += 1
         if sender:
-            b["chatters"].add(sender)
+            b["chatters"].add(sender.lower())
         emojis, hype = score_chat_text(text)
         b["emoji_count"] += emojis
         b["hype_score"] += hype
@@ -120,6 +178,17 @@ class BucketAggregator:
         b = self._slot(ts)
         if b is not None and count > b["viewers"]:
             b["viewers"] = int(count)
+
+    def totals(self) -> dict:
+        return {
+            "buckets": len(self.buckets),
+            "tip_tokens": sum(b["tip_tokens"] for b in self.buckets.values()),
+            "msg_count": sum(b["msg_count"] for b in self.buckets.values()),
+            "emoji_count": sum(b["emoji_count"] for b in self.buckets.values()),
+            "hype_score": sum(b["hype_score"] for b in self.buckets.values()),
+            "goal_hits": sum(1 for b in self.buckets.values() if b["goal_hit"]),
+            "max_viewers": max((b["viewers"] for b in self.buckets.values()), default=0),
+        }
 
     def snapshot(self) -> list[dict]:
         out: list[dict] = []
@@ -147,6 +216,19 @@ class BucketAggregator:
         return out
 
 
+def fetch_cb_viewers(username: str) -> int:
+    req = urllib.request.Request(
+        f"https://www.cb.xxx/api/chatvideocontext/{username}/",
+        headers={"User-Agent": "Mozilla/5.0", "Referer": f"https://www.cb.xxx/{username}/"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+            return int(data.get("num_viewers") or data.get("num_users") or 0)
+    except Exception:
+        return 0
+
+
 def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict]) -> int:
     if not new_buckets:
         return 0
@@ -162,7 +244,6 @@ def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict
         "User-Agent": "Mozilla/5.0",
     }
 
-    # Fetch existing buckets so we merge with recorder viewer/goal buckets
     merged: dict[int, dict] = {}
     q = urllib.parse.quote(filename, safe="")
     try:
@@ -203,6 +284,7 @@ def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict
 
 
 def run_sidecar(username: str, filename: str, duration_sec: int, flush_every: int = 30) -> int:
+    load_repo_dotenv()
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -212,6 +294,7 @@ def run_sidecar(username: str, filename: str, duration_sec: int, flush_every: in
     agg = BucketAggregator()
     room_url = f"https://www.cb.xxx/{username}/"
     last_flush = time.time()
+    last_viewer_poll = 0.0
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -224,27 +307,34 @@ def run_sidecar(username: str, filename: str, duration_sec: int, flush_every: in
             browser.close()
             return 3
 
-        # Observe incoming chat rows inside the standard DOM without persisting raw text.
+        page.wait_for_timeout(4000)
+
+        # Track only `.msg-text` elements inside cb.xxx's chat list (no raw text persisted).
         page.evaluate("""() => {
             window.__chugliiEvents = [];
             const seen = new WeakSet();
-            const obs = new MutationObserver(() => {
-                document.querySelectorAll('[data-testid="chat-message"], .msg-text, .pure-u-1-1').forEach((el) => {
+            const collect = () => {
+                document.querySelectorAll('.msg-text').forEach((el) => {
                     if (seen.has(el)) return;
                     seen.add(el);
                     const raw = (el.innerText || '').trim();
                     if (!raw || raw.length > 500) return;
-                    const senderEl = el.querySelector('.username, [data-testid="username"]');
+                    const row = el.closest('[data-testid], .pure-u-1-1') || el.parentElement;
+                    const senderEl = row ? row.querySelector('.username, [data-testid="username"], a[class*="user"]') : null;
                     const sender = senderEl ? (senderEl.textContent || '').trim() : '';
                     window.__chugliiEvents.push([sender, raw]);
                 });
-            });
+            };
+            collect();
+            const obs = new MutationObserver(collect);
             obs.observe(document.body, { childList: true, subtree: true });
         }""")
 
         deadline = time.time() + duration_sec
         while time.time() < deadline:
-            time.sleep(2.0)
+            if time.time() - last_viewer_poll >= 30:
+                agg.observe_viewers(fetch_cb_viewers(username))
+                last_viewer_poll = time.time()
             batch = page.evaluate("() => { const b = window.__chugliiEvents || []; window.__chugliiEvents = []; return b; }")
             for sender, text in batch or []:
                 agg.observe_line(sender, text)
@@ -253,17 +343,20 @@ def run_sidecar(username: str, filename: str, duration_sec: int, flush_every: in
                 if snaps:
                     try:
                         st = merge_and_save_supabase(filename, username, snaps)
-                        print(f"[sidecar] flushed {len(snaps)} buckets (HTTP {st})", flush=True)
+                        print(f"[sidecar] flushed HTTP {st} | totals={agg.totals()}", flush=True)
                     except urllib.error.HTTPError as e:
                         print(f"[sidecar] flush HTTP {e.code}", flush=True)
                 last_flush = time.time()
+            time.sleep(2.0)
 
         browser.close()
 
     snaps = agg.snapshot()
     if snaps:
         st = merge_and_save_supabase(filename, username, snaps)
-        print(f"[sidecar] final flush {len(snaps)} buckets (HTTP {st})", flush=True)
+        print(f"[sidecar] final flush HTTP {st} | totals={agg.totals()}", flush=True)
+    else:
+        print(f"[sidecar] done | no events observed | totals={agg.totals()}", flush=True)
     return 0
 
 
