@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Optional live chat/tip/emoji/hype engagement sidecar for cb.xxx rooms.
+"""Automatic multi-room live chat/tip/emoji/hype engagement sidecar for cb.xxx.
 
-Observes live `.msg-text` elements inside a standard Playwright Chromium page,
-aggregates signals into compact 10-second buckets (matching
-`database.EngagementBucket`), and merges them into Supabase
+Runs either for a single room (`--username`) or automatically across multiple
+live rooms (`--auto`) inside ONE shared headless Chromium browser (blocking
+video/image/font/css requests so each tab stays lightweight).
+
+Aggregates observed `.msg-text` DOM events into compact 10-second buckets
+(matching `database.EngagementBucket`) and merges them into Supabase
 `public.recording_engagement`. Zero raw chat text is ever stored or logged.
 
 Requirements (optional — not needed by Go recorders):
@@ -11,9 +14,13 @@ Requirements (optional — not needed by Go recorders):
     playwright install chromium
 
 Usage:
+    # Single room
     python backend/scraper/chat_sidecar.py --username <room> --filename <rec.mp4> --duration 300
 
-Note: If a page displays a Cloudflare/CAPTCHA challenge, this script stops
+    # Automatic multi-room (shared browser, watches up to 8 live rooms at once)
+    python backend/scraper/chat_sidecar.py --auto --max-tabs 8 --duration 0
+
+Note: If any page displays a Cloudflare/CAPTCHA challenge, that tab stops
 immediately and exits cleanly without attempting to bypass it.
 """
 
@@ -40,6 +47,28 @@ GOAL_HIT_RE = re.compile(r"\b(?:goal\s+(?:reached|achieved|met|completed|hit)|al
 GOAL_LEFT_RE = re.compile(r"\b(\d{1,6})\s*(?:tokens?|tkns?|tks?)\s+(?:left|remaining|to\s+go)\b", re.I)
 SYSTEM_PREFIX_RE = re.compile(r"^(?:rules:|notice:|room subject changed to|welcome to|broadcaster has|the room is now)\b", re.I)
 SENDER_COLON_RE = re.compile(r"^([a-zA-Z0-9_]{2,32})\s*:\s*(.+)$", re.S)
+
+OBSERVER_JS = """() => {
+    window.__chugliiEvents = [];
+    const seen = new WeakSet();
+    const collect = () => {
+        document.querySelectorAll('.msg-text').forEach((el) => {
+            if (seen.has(el)) return;
+            seen.add(el);
+            const raw = (el.innerText || '').trim();
+            if (!raw || raw.length > 500) return;
+            const row = el.closest('[data-testid], .pure-u-1-1') || el.parentElement;
+            const senderEl = row ? row.querySelector('.username, [data-testid="username"], a[class*="user"]') : null;
+            const sender = senderEl ? (senderEl.textContent || '').trim() : '';
+            window.__chugliiEvents.push([sender, raw]);
+        });
+    };
+    collect();
+    const obs = new MutationObserver(collect);
+    obs.observe(document.body, { childList: true, subtree: true });
+}"""
+
+BLOCKED_RESOURCE_TYPES = {"image", "media", "font", "stylesheet"}
 
 
 def load_repo_dotenv() -> None:
@@ -123,28 +152,23 @@ class BucketAggregator:
         if b is None:
             return
 
-        # 1. Explicit goal completion
         if GOAL_HIT_RE.search(text):
             b["goal_hit"] = True
             if sender in ("", "sys", "system") or SYSTEM_PREFIX_RE.match(text):
                 return
 
-        # 2. Room-subject goal counter updates (track remaining tokens without counting as chat)
         if text.lower().startswith("room subject changed to"):
             gm = GOAL_LEFT_RE.search(text)
             if gm:
                 rem = int(gm.group(1))
-                if self.last_goal_rem is not None and rem < self.last_goal_rem:
-                    if rem == 0:
-                        b["goal_hit"] = True
+                if self.last_goal_rem is not None and rem < self.last_goal_rem and rem == 0:
+                    b["goal_hit"] = True
                 self.last_goal_rem = rem
             return
 
-        # 3. Skip Rules/Notice/system boilerplate from chat & hype counts
         if SYSTEM_PREFIX_RE.match(text):
             return
 
-        # 4. Live tip alerts (e.g. "not_sure__ tipped 555 tokens")
         tm = TIP_RE.match(text) or TIP_ANY_RE.search(text)
         if tm:
             if tm.re is TIP_RE:
@@ -159,7 +183,6 @@ class BucketAggregator:
                     b["tippers"].add(tipper.lower())
             return
 
-        # 5. Regular chat message — extract sender if formatted "user: message"
         if not sender:
             sm = SENDER_COLON_RE.match(text)
             if sm:
@@ -229,6 +252,70 @@ def fetch_cb_viewers(username: str) -> int:
         return 0
 
 
+def discover_live_rooms(limit: int) -> list[tuple[str, str]]:
+    """Return [(username, filename), ...] prioritizing active DB channels,
+    then filling up to `limit` from cb.xxx's affiliate onlinerooms list."""
+    found: dict[str, str] = {}
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+
+    if url and key:
+        headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+        try:
+            req = urllib.request.Request(
+                f"{url}/rest/v1/channels?is_paused=eq.false&room_status=eq.public&select=username&order=updated_at.desc&limit={max(limit * 3, 20)}",
+                headers=headers,
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                for row in json.loads(resp.read().decode("utf-8", "replace")):
+                    u = (row.get("username") or "").strip().lower()
+                    if u and u not in found:
+                        found[u] = f"{u}_live_{today}.mp4"
+                        if len(found) >= limit:
+                            break
+        except Exception:
+            pass
+
+    if len(found) < limit:
+        wm = os.environ.get("AFFILIATE_WM", "").strip()
+        aff = f"https://www.cb.xxx/api/public/affiliates/onlinerooms/?format=json&limit={max(limit * 2, 20)}&client_ip=1.1.1.1"
+        if wm:
+            aff += f"&wm={urllib.parse.quote(wm)}"
+        try:
+            req = urllib.request.Request(aff, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                rooms = [r for r in json.loads(resp.read().decode("utf-8", "replace")).get("results", []) if r.get("current_show") == "public"]
+                rooms.sort(key=lambda r: int(r.get("num_users") or 0), reverse=True)
+                for r in rooms:
+                    u = (r.get("username") or "").strip().lower()
+                    if u and u not in found:
+                        found[u] = f"{u}_live_{today}.mp4"
+                        if len(found) >= limit:
+                            break
+        except Exception:
+            pass
+
+    # Attach latest recording filename if one exists recently
+    if url and key and found:
+        headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+        for u in list(found):
+            try:
+                q = urllib.parse.quote(u, safe="")
+                req = urllib.request.Request(
+                    f"{url}/rest/v1/recordings?username=eq.{q}&select=filename&order=timestamp.desc&limit=1",
+                    headers=headers,
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    rows = json.loads(resp.read().decode("utf-8", "replace"))
+                    if rows and rows[0].get("filename"):
+                        found[u] = rows[0]["filename"]
+            except Exception:
+                pass
+
+    return list(found.items())[:limit]
+
+
 def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict]) -> int:
     if not new_buckets:
         return 0
@@ -283,7 +370,62 @@ def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict
         return resp.status
 
 
-def run_sidecar(username: str, filename: str, duration_sec: int, flush_every: int = 30) -> int:
+def _is_challenge_title(title: str) -> bool:
+    t = (title or "").lower()
+    return "just a moment" in t or "attention required" in t or "captcha" in t
+
+
+def _open_room_tab(context, username: str, filename: str) -> dict | None:
+    page = context.new_page()
+    try:
+        page.route(
+            "**/*",
+            lambda route: route.abort() if route.request.resource_type in BLOCKED_RESOURCE_TYPES else route.continue_(),
+        )
+        page.goto(f"https://www.cb.xxx/{username}/", wait_until="domcontentloaded", timeout=30000)
+        if _is_challenge_title(page.title()):
+            print(f"[sidecar:{username}] challenge page detected — closing tab cleanly.", flush=True)
+            page.close()
+            return None
+        page.wait_for_timeout(3000)
+        page.evaluate(OBSERVER_JS)
+        return {
+            "username": username,
+            "filename": filename,
+            "page": page,
+            "agg": BucketAggregator(),
+            "last_viewer_poll": 0.0,
+        }
+    except Exception as e:
+        print(f"[sidecar:{username}] open skipped: {e}", flush=True)
+        try:
+            page.close()
+        except Exception:
+            pass
+        return None
+
+
+def _drain_tab(tab: dict) -> None:
+    if time.time() - tab["last_viewer_poll"] >= 30:
+        tab["agg"].observe_viewers(fetch_cb_viewers(tab["username"]))
+        tab["last_viewer_poll"] = time.time()
+    batch = tab["page"].evaluate("() => { const b = window.__chugliiEvents || []; window.__chugliiEvents = []; return b; }")
+    for sender, text in batch or []:
+        tab["agg"].observe_line(sender, text)
+
+
+def _flush_tab(tab: dict) -> None:
+    snaps = tab["agg"].snapshot()
+    if not snaps:
+        return
+    try:
+        st = merge_and_save_supabase(tab["filename"], tab["username"], snaps)
+        print(f"[sidecar:{tab['username']}] HTTP {st} | {tab['agg'].totals()}", flush=True)
+    except urllib.error.HTTPError as e:
+        print(f"[sidecar:{tab['username']}] flush HTTP {e.code}", flush=True)
+
+
+def run_single(username: str, filename: str, duration_sec: int, flush_every: int = 30) -> int:
     load_repo_dotenv()
     try:
         from playwright.sync_api import sync_playwright
@@ -291,83 +433,108 @@ def run_sidecar(username: str, filename: str, duration_sec: int, flush_every: in
         print("playwright not installed — install with: pip install playwright && playwright install chromium")
         return 2
 
-    agg = BucketAggregator()
-    room_url = f"https://www.cb.xxx/{username}/"
-    last_flush = time.time()
-    last_viewer_poll = 0.0
-
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        page.goto(room_url, wait_until="domcontentloaded", timeout=30000)
-
-        title = (page.title() or "").lower()
-        if "just a moment" in title or "attention required" in title or "captcha" in title:
-            print(f"BLOCKED: {room_url} returned a challenge page ({page.title()!r}); stopping cleanly.")
+        context = browser.new_context()
+        tab = _open_room_tab(context, username, filename)
+        if tab is None:
             browser.close()
             return 3
 
-        page.wait_for_timeout(4000)
-
-        # Track only `.msg-text` elements inside cb.xxx's chat list (no raw text persisted).
-        page.evaluate("""() => {
-            window.__chugliiEvents = [];
-            const seen = new WeakSet();
-            const collect = () => {
-                document.querySelectorAll('.msg-text').forEach((el) => {
-                    if (seen.has(el)) return;
-                    seen.add(el);
-                    const raw = (el.innerText || '').trim();
-                    if (!raw || raw.length > 500) return;
-                    const row = el.closest('[data-testid], .pure-u-1-1') || el.parentElement;
-                    const senderEl = row ? row.querySelector('.username, [data-testid="username"], a[class*="user"]') : null;
-                    const sender = senderEl ? (senderEl.textContent || '').trim() : '';
-                    window.__chugliiEvents.push([sender, raw]);
-                });
-            };
-            collect();
-            const obs = new MutationObserver(collect);
-            obs.observe(document.body, { childList: true, subtree: true });
-        }""")
-
-        deadline = time.time() + duration_sec
+        deadline = time.time() + duration_sec if duration_sec > 0 else float("inf")
+        last_flush = time.time()
         while time.time() < deadline:
-            if time.time() - last_viewer_poll >= 30:
-                agg.observe_viewers(fetch_cb_viewers(username))
-                last_viewer_poll = time.time()
-            batch = page.evaluate("() => { const b = window.__chugliiEvents || []; window.__chugliiEvents = []; return b; }")
-            for sender, text in batch or []:
-                agg.observe_line(sender, text)
+            _drain_tab(tab)
             if time.time() - last_flush >= flush_every:
-                snaps = agg.snapshot()
-                if snaps:
-                    try:
-                        st = merge_and_save_supabase(filename, username, snaps)
-                        print(f"[sidecar] flushed HTTP {st} | totals={agg.totals()}", flush=True)
-                    except urllib.error.HTTPError as e:
-                        print(f"[sidecar] flush HTTP {e.code}", flush=True)
+                _flush_tab(tab)
                 last_flush = time.time()
             time.sleep(2.0)
 
+        _drain_tab(tab)
+        _flush_tab(tab)
         browser.close()
+    return 0
 
-    snaps = agg.snapshot()
-    if snaps:
-        st = merge_and_save_supabase(filename, username, snaps)
-        print(f"[sidecar] final flush HTTP {st} | totals={agg.totals()}", flush=True)
-    else:
-        print(f"[sidecar] done | no events observed | totals={agg.totals()}", flush=True)
+
+def run_auto(max_tabs: int, duration_sec: int, flush_every: int = 30, poll_rooms_sec: int = 60) -> int:
+    load_repo_dotenv()
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("playwright not installed — install with: pip install playwright && playwright install chromium")
+        return 2
+
+    tabs: dict[str, dict] = {}
+    blocked: set[str] = set()
+    deadline = time.time() + duration_sec if duration_sec > 0 else float("inf")
+    last_flush = time.time()
+    last_poll = 0.0
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context()
+        try:
+            while time.time() < deadline:
+                if time.time() - last_poll >= poll_rooms_sec:
+                    desired = discover_live_rooms(max_tabs + len(blocked))
+                    for username, filename in desired:
+                        if len(tabs) >= max_tabs:
+                            break
+                        if username in tabs or username in blocked:
+                            continue
+                        tab = _open_room_tab(context, username, filename)
+                        if tab is not None:
+                            tabs[username] = tab
+                            print(f"[sidecar] watching {username} -> {filename} ({len(tabs)}/{max_tabs} tabs)", flush=True)
+                        else:
+                            blocked.add(username)
+                    last_poll = time.time()
+
+                for username in list(tabs):
+                    try:
+                        _drain_tab(tabs[username])
+                    except Exception as e:
+                        print(f"[sidecar:{username}] tab closed: {e}", flush=True)
+                        _flush_tab(tabs[username])
+                        try:
+                            tabs[username]["page"].close()
+                        except Exception:
+                            pass
+                        del tabs[username]
+
+                if time.time() - last_flush >= flush_every:
+                    for tab in list(tabs.values()):
+                        _flush_tab(tab)
+                    last_flush = time.time()
+
+                time.sleep(2.0)
+        finally:
+            for tab in list(tabs.values()):
+                try:
+                    _drain_tab(tab)
+                except Exception:
+                    pass
+                _flush_tab(tab)
+            browser.close()
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Live chat/tip/emoji/hype engagement sidecar (no raw text stored)")
-    ap.add_argument("--username", required=True)
-    ap.add_argument("--filename", required=True)
-    ap.add_argument("--duration", type=int, default=300)
+    ap = argparse.ArgumentParser(description="Automatic multi-room live chat/tip/emoji/hype sidecar (no raw text stored)")
+    ap.add_argument("--auto", action="store_true", help="Automatically discover and watch multiple live rooms in one shared browser")
+    ap.add_argument("--max-tabs", type=int, default=6, help="Max concurrent tabs in --auto mode")
+    ap.add_argument("--poll-rooms", type=int, default=60, help="Seconds between room discovery polls in --auto mode")
+    ap.add_argument("--username", help="Single-room username")
+    ap.add_argument("--filename", help="Single-room recording filename")
+    ap.add_argument("--duration", type=int, default=300, help="Run duration in seconds (0 = run forever)")
     ap.add_argument("--flush-every", type=int, default=30)
     args = ap.parse_args()
-    return run_sidecar(args.username, args.filename, args.duration, args.flush_every)
+
+    if args.auto:
+        return run_auto(args.max_tabs, args.duration, args.flush_every, args.poll_rooms)
+    if not args.username or not args.filename:
+        ap.error("provide either --auto or both --username and --filename")
+    return run_single(args.username, args.filename, args.duration, args.flush_every)
 
 
 if __name__ == "__main__":
