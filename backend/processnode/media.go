@@ -665,10 +665,17 @@ func buildTranscodeArgs(in, out string, plan processingPlan, o transcodeOpts) []
 
 func runFFmpeg(ctx context.Context, args []string, warnf func(string, ...any)) error {
 	cmd := config.FFmpegCommandContext(ctx, args...)
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = "no stderr/stdout output"
+		}
 		if len(msg) > 600 {
 			msg = msg[len(msg)-600:]
 		}

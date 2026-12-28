@@ -674,7 +674,11 @@ func generateThumbnailForFile(videoPath string, info, warn, errFn func(string, .
 				// node-13 show "tile 9 at 6076s: exit status 1" on long
 				// recordings where a mid-stream IDR frame is unreadable.
 				if err != nil || !fileExists(tilePath) {
-					errFn("sprite: tile %d at %.0fs skipped (both seeks failed): %v", i, pos, err)
+					cause := "ffmpeg exited 0 but wrote no frame (seek past decodable EOF?)"
+					if err != nil {
+						cause = err.Error()
+					}
+					errFn("sprite: tile %d at %.0fs skipped (both seeks failed): %s", i, pos, cause)
 					blankArgs := []string{
 						"-y",
 						"-f", "lavfi",

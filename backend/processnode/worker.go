@@ -358,12 +358,21 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 		// job that cannot fit.
 		if cfg.MinFreeGB > 0 {
 			if free, ferr := freeDiskBytes(cfg.WorkDir); ferr == nil && free < uint64(cfg.MinFreeGB)<<30 {
-				cfg.Logger.Warn("[%s/w%d] low disk space on %s: %.1f GB free (< %d GB) — pausing claims",
-					cfg.NodeID, idx, cfg.WorkDir, float64(free)/(1<<30), cfg.MinFreeGB)
-				if !sleepCtx(ctx, 2*time.Minute) {
-					return
+				if freed := evictInactiveCache(cfg); freed > 0 {
+					cfg.Logger.Info("[%s/w%d] low disk space on %s: evicted %.2f GB of inactive cache",
+						cfg.NodeID, idx, cfg.WorkDir, float64(freed)/(1<<30))
+					if free2, ferr2 := freeDiskBytes(cfg.WorkDir); ferr2 == nil {
+						free = free2
+					}
 				}
-				continue
+				if free < uint64(cfg.MinFreeGB)<<30 {
+					cfg.Logger.Warn("[%s/w%d] low disk space on %s: %.1f GB free (< %d GB) — pausing claims",
+						cfg.NodeID, idx, cfg.WorkDir, float64(free)/(1<<30), cfg.MinFreeGB)
+					if !sleepCtx(ctx, 2*time.Minute) {
+						return
+					}
+					continue
+				}
 			}
 		}
 		// Uploadg daily download-quota breaker. Old behaviour paused ALL claims
@@ -980,6 +989,45 @@ func isActiveCachePath(path string) bool {
 	activeCacheMu.Lock()
 	defer activeCacheMu.Unlock()
 	return activeCacheRefs[path] > 0
+}
+
+// evictInactiveCache removes all non-active cached files and stale .part files
+// (> 1h old) when the work volume runs below MinFreeGB, preventing workers from
+// stalling forever in "pausing claims" until the job timeout hits.
+func evictInactiveCache(cfg *Config) int64 {
+	if cfg == nil {
+		return 0
+	}
+	entries, err := os.ReadDir(cfg.cacheDir())
+	if err != nil {
+		return 0
+	}
+	var freed int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		full := filepath.Join(cfg.cacheDir(), e.Name())
+		if strings.HasSuffix(e.Name(), ".part") {
+			if !isActiveCachePath(strings.TrimSuffix(full, ".part")) && time.Since(info.ModTime()) > time.Hour {
+				if os.Remove(full) == nil {
+					freed += info.Size()
+				}
+			}
+			continue
+		}
+		if isActiveCachePath(full) {
+			continue
+		}
+		if os.Remove(full) == nil {
+			freed += info.Size()
+		}
+	}
+	return freed
 }
 
 func pruneCache(cfg *Config) {

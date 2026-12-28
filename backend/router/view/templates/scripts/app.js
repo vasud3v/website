@@ -966,7 +966,7 @@ function esc(s) {
 
 function getConfiguredDomain() {
     var el = document.getElementById('add-channel-site');
-    return (el && el.dataset.domain) || 'https://chaturbate.com/';
+    return (el && el.dataset.domain) || 'https://www.cb.xxx/';
 }
 
 function updateDomainPrefix() {

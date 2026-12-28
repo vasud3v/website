@@ -95,6 +95,44 @@ func TestPruneCacheSkipsActiveFiles(t *testing.T) {
 	}
 }
 
+func TestEvictInactiveCacheSkipsActiveFiles(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{WorkDir: dir}
+	if err := os.MkdirAll(cfg.cacheDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	active := filepath.Join(cfg.cacheDir(), "active.mp4")
+	idle := filepath.Join(cfg.cacheDir(), "idle.mp4")
+	stalePart := filepath.Join(cfg.cacheDir(), "stale.mp4.part")
+	freshPart := filepath.Join(cfg.cacheDir(), "fresh.mp4.part")
+	for _, p := range []string{active, idle, stalePart, freshPart} {
+		if err := os.WriteFile(p, []byte("0123456789"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stalePart, old, old); err != nil {
+		t.Fatal(err)
+	}
+	acquireActiveCache(active)
+	defer releaseActiveCache(active)
+	freed := evictInactiveCache(cfg)
+	if freed != 20 {
+		t.Fatalf("expected 20 bytes freed (idle + stale .part), got %d", freed)
+	}
+	if _, err := os.Stat(active); err != nil {
+		t.Fatalf("active cache file was evicted: %v", err)
+	}
+	if _, err := os.Stat(freshPart); err != nil {
+		t.Fatalf("fresh .part file was evicted: %v", err)
+	}
+	for _, p := range []string{idle, stalePart} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s should have been evicted, stat err=%v", p, err)
+		}
+	}
+}
+
 // TestPlaybackLinksFromJournalExcludesMastersAndFailures guards the
 // publish-from-journal fast path: only successful, non-master (site-facing)
 // links may be republished, otherwise the uploader's archive hosts would leak

@@ -231,7 +231,7 @@ jobs:
       - name: 'Run · processing node'
         shell: pwsh
         env:
-          SESSION_DURATION: '330m'
+          SESSION_DURATION: '315m'
           PROCESSOR_MODE: 'true'
           REFRESH_COOKIES: 'false'
           NODE_ID: ${{ matrix.node }}

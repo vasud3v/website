@@ -175,16 +175,32 @@ def sync_catalogue(streams: list[dict]) -> None:
 def translate_missing() -> None:
     base, s = sb()
     r = s.get(f"{base}/rest/v1/live_streams", params={"select": "id,title", "title_en": "is.null", "active": "eq.true", "limit": "10"})
+    if r.status_code >= 300:
+        log(f"translate fetch failed: HTTP {r.status_code} {r.text[:200]}")
+        return
     rows = r.json() or []
     done = 0
+    failed = 0
     for row in rows:
-        en = translate_title(row["title"])
-        if en:
-            resp = s.patch(f"{base}/rest/v1/live_streams", json={"title_en": en}, params={"id": f"eq.{row['id']}"})
-            if resp.status_code < 300:
-                done += 1
+        try:
+            en = translate_title(row["title"])
+        except Exception as e:
+            failed += 1
+            log(f"translate error id={row['id']}: {e}")
+            continue
+        if not en:
+            failed += 1
+            log(f"translate empty result id={row['id']} title={row['title'][:40]!r}")
+            continue
+        resp = s.patch(f"{base}/rest/v1/live_streams", json={"title_en": en}, params={"id": f"eq.{row['id']}"})
+        if resp.status_code < 300:
+            done += 1
+        else:
+            failed += 1
+            log(f"translate patch failed id={row['id']}: HTTP {resp.status_code} {resp.text[:160]}")
     if rows:
-        log(f"translated {done}/{len(rows)} titles")
+        suffix = f" (failed={failed})" if failed else ""
+        log(f"translated {done}/{len(rows)} titles{suffix}")
 
 
 # ─── Quality probe ───────────────────────────────────────────────────────────
