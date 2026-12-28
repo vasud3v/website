@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/teacat/chaturbate-dvr/database"
 )
@@ -18,7 +19,51 @@ var (
 	goalFractionRe = regexp.MustCompile(`(?:\[\s*(\d{1,6})\s*/\s*(\d{2,6})\s*\]|(?i:\b(?:goal|tip|tokens?|left|remaining)\b[^0-9]{0,20}(\d{1,6})\s*/\s*(\d{2,6})))`)
 	// Matches explicit goal completion text in room titles
 	goalReachedRe = regexp.MustCompile(`(?i)\b(?:goal\s+(?:reached|achieved|met|completed|hit)|all\s+goals\s+(?:reached|done))\b`)
+	// Matches excited/hype words in chat without storing raw text
+	hypeWordRe = regexp.MustCompile(`(?i)\b(?:omg+|wow+|hot+|sexy|damn+|yes+|yess+|lol+|lmao+|fire|insane|amazing|beautiful|gorgeous|queen|perfect|cum+|oh+)\b`)
 )
+
+// ScoreChatMessage extracts compact excitement signals (emoji count + hype score)
+// from a transient chat message. The raw text is never stored anywhere.
+func ScoreChatMessage(text string) (emojis int, hype int) {
+	if text == "" {
+		return 0, 0
+	}
+	letters, uppers, excl := 0, 0, 0
+	for _, r := range text {
+		switch {
+		case r >= 0x1F300 && r <= 0x1FAFF: // pictographs, emoticons, symbols
+			emojis++
+		case r >= 0x2600 && r <= 0x27BF: // dingbats & misc symbols (hearts, sparkles)
+			emojis++
+		case r == '!':
+			excl++
+		case unicode.IsLetter(r):
+			letters++
+			if unicode.IsUpper(r) {
+				uppers++
+			}
+		}
+	}
+	if emojis > 0 {
+		hype += emojis
+	}
+	if excl >= 2 {
+		hype += 2
+	} else if excl == 1 {
+		hype += 1
+	}
+	if letters >= 6 && float64(uppers)/float64(letters) >= 0.7 {
+		hype += 2 // ALL-CAPS excitement burst
+	}
+	if hits := len(hypeWordRe.FindAllStringIndex(text, 5)); hits > 0 {
+		hype += hits
+	}
+	if hype > 15 {
+		hype = 15 // cap single-message spam contribution
+	}
+	return emojis, hype
+}
 
 // ParseRoomGoalRemaining extracts the remaining token count from a live room
 // title (e.g. "[3526 tokens left]" or "[1200/2000]"), returning (0, false) if
@@ -56,11 +101,14 @@ const (
 )
 
 type bucketAccum struct {
-	tipTokens int
-	tippers   map[string]struct{}
-	chatters  map[string]struct{}
-	goalHit   bool
-	viewers   int
+	tipTokens  int
+	tippers    map[string]struct{}
+	chatters   map[string]struct{}
+	msgCount   int
+	emojiCount int
+	hypeScore  int
+	goalHit    bool
+	viewers    int
 }
 
 // EngagementCollector aggregates chat, tip, goal, and viewer signals into
@@ -108,13 +156,25 @@ func (e *EngagementCollector) bucketAtLocked(now time.Time) *bucketAccum {
 
 // RecordMessage counts a unique sender in the current 10s bucket (no message text stored).
 func (e *EngagementCollector) RecordMessage(sender string, now time.Time) {
-	if e == nil || sender == "" {
+	e.RecordChatEvent(sender, "", now)
+}
+
+// RecordChatEvent counts a message, unique sender, emoji count, and excitement
+// score in the current 10s bucket. Raw message text is discarded immediately.
+func (e *EngagementCollector) RecordChatEvent(sender, text string, now time.Time) {
+	if e == nil || (sender == "" && text == "") {
 		return
 	}
+	emojis, hype := ScoreChatMessage(text)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if b := e.bucketAtLocked(now); b != nil {
-		b.chatters[sender] = struct{}{}
+		b.msgCount++
+		if sender != "" {
+			b.chatters[sender] = struct{}{}
+		}
+		b.emojiCount += emojis
+		b.hypeScore += hype
 	}
 }
 
@@ -226,6 +286,9 @@ func (e *EngagementCollector) Snapshot() []database.EngagementBucket {
 			TipTokens:      b.tipTokens,
 			UniqueTippers:  len(b.tippers),
 			UniqueChatters: len(b.chatters),
+			MsgCount:       b.msgCount,
+			EmojiCount:     b.emojiCount,
+			HypeScore:      b.hypeScore,
 			GoalHit:        b.goalHit,
 			ViewerCount:    b.viewers,
 		})

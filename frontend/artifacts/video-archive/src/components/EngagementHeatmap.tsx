@@ -8,6 +8,9 @@ interface EngagementBucket {
   tip_tokens?: number;
   unique_tippers?: number;
   unique_chatters?: number;
+  msg_count?: number;
+  emoji_count?: number;
+  hype_score?: number;
   goal_hit?: boolean;
   viewers?: number;
 }
@@ -30,7 +33,11 @@ interface TopMoment {
 
 function scoreBucket(b: EngagementBucket, maxViewers: number): { score: number; kind: TopMoment["kind"] } {
   const tipScore = (b.tip_tokens ?? 0) * (1 + 0.5 * (b.unique_tippers ?? 0)) + (b.goal_hit ? 500 : 0);
-  const chatScore = (b.unique_chatters ?? 0) * 20;
+  const chatScore =
+    (b.unique_chatters ?? 0) * 20 +
+    (b.msg_count ?? 0) * 8 +
+    (b.emoji_count ?? 0) * 12 +
+    (b.hype_score ?? 0) * 16;
   const viewerScore = maxViewers > 0 ? ((b.viewers ?? 0) / maxViewers) * 100 : 0;
 
   if (tipScore > 0 && tipScore >= chatScore && tipScore >= viewerScore) {
@@ -59,7 +66,9 @@ function buildTopMoments(buckets: EngagementBucket[], maxCount = 4): TopMoment[]
             : kind === "tip"
               ? "Tip spike"
               : kind === "chat"
-                ? "Chat burst"
+                ? (b.hype_score ?? 0) >= 6 || (b.emoji_count ?? 0) >= 5
+                  ? "Hype burst"
+                  : "Chat burst"
                 : "Peak viewers",
       };
     })

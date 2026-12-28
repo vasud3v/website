@@ -75,3 +75,26 @@ func TestObserveRoomTitleGoalDeltasAndHits(t *testing.T) {
 		t.Fatalf("expected goal-labeled fraction rem=100, got rem=%d ok=%v", rem, ok)
 	}
 }
+
+func TestScoreChatMessageAndHypeBuckets(t *testing.T) {
+	emojis, hype := ScoreChatMessage("OMG SO HOT!!! 🔥🔥🔥")
+	if emojis != 3 {
+		t.Fatalf("expected 3 emojis, got %d", emojis)
+	}
+	if hype < 7 {
+		t.Fatalf("expected strong hype score >=7, got %d", hype)
+	}
+
+	t0 := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	c := NewEngagementCollector(t0)
+	c.RecordChatEvent("alice", "hello", t0.Add(1*time.Second))
+	c.RecordChatEvent("alice", "OMG WOW!!! 🔥🔥", t0.Add(3*time.Second))
+	snaps := c.Snapshot()
+	if len(snaps) != 1 {
+		t.Fatalf("expected 1 bucket, got %d", len(snaps))
+	}
+	b := snaps[0]
+	if b.UniqueChatters != 1 || b.MsgCount != 2 || b.EmojiCount != 2 || b.HypeScore < 6 {
+		t.Fatalf("unexpected hype bucket: %+v", b)
+	}
+}

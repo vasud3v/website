@@ -16,6 +16,9 @@ type EngagementBucket struct {
 	TipTokens      int  `json:"tip_tokens,omitempty"`
 	UniqueTippers  int  `json:"unique_tippers,omitempty"`
 	UniqueChatters int  `json:"unique_chatters,omitempty"`
+	MsgCount       int  `json:"msg_count,omitempty"`
+	EmojiCount     int  `json:"emoji_count,omitempty"`
+	HypeScore      int  `json:"hype_score,omitempty"`
 	GoalHit        bool `json:"goal_hit,omitempty"`
 	ViewerCount    int  `json:"viewers,omitempty"`
 }

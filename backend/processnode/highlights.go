@@ -344,7 +344,8 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		if b.GoalHit {
 			tipVal += 500.0
 		}
-		chatVal := float64(b.UniqueChatters)
+		// Fuse unique chatters, total message spam rate, emojis, and hype bursts.
+		chatVal := float64(b.UniqueChatters) + 0.5*float64(b.MsgCount) + 0.6*float64(b.EmojiCount) + 0.8*float64(b.HypeScore)
 		if tipVal > 0 || chatVal > 0 {
 			hasEngagement = true
 		}
@@ -436,6 +437,12 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		reason = "tip_spike"
 	} else if hasEngagement && normChat[bestIdx] >= 0.4 {
 		reason = "chat_burst"
+		for _, b := range buckets {
+			if b.T >= bestIdx && b.T <= bestIdx+20 && (b.HypeScore >= 5 || b.EmojiCount >= 5) {
+				reason = "hype_burst"
+				break
+			}
+		}
 	} else if hasViewerSpike && normViewerSpike[bestIdx] >= 0.4 {
 		reason = "viewer_spike"
 	} else if hasAudio && normAudio[bestIdx] > normMotion[bestIdx] {
