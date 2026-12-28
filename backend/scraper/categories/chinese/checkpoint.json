@@ -21,14 +21,14 @@
   "uxj838238:20050496": {
     "max_pages": 1976,
     "stall_count": 0,
-    "current_page": 1167,
-    "remaining_pages": 844
+    "current_page": 1241,
+    "remaining_pages": 809
   },
   "uxj838238:20090496": {
     "max_pages": 2444,
     "stall_count": 0,
-    "current_page": 350,
-    "remaining_pages": 2116
+    "current_page": 355,
+    "remaining_pages": 2094
   },
   "uxj838238:20100496": {
     "max_pages": 231,
@@ -170,8 +170,8 @@
   },
   "uxj838238:19920497": {
     "max_pages": 7088,
-    "current_page": 1075,
-    "remaining_pages": 6034
+    "current_page": 1079,
+    "remaining_pages": 6013
   },
   "uxj838238:19960497": {
     "max_pages": 21,
@@ -238,5 +238,164 @@
     "max_pages": 50,
     "current_page": 1
   },
-  "timestamp": "2026-12-28 13:10:22"
+  "timestamp": "2026-12-28 19:08:06",
+  "obaba44:12": {
+    "max_pages": 50,
+    "current_page": 5
+  },
+  "obaba44:20": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:21": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:22": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:23": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:24": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:25": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:26": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:55": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:56": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:57": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:58": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:60": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:61": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:63": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:64": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:65": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:69": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:70": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:71": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:72": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:74": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:75": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:76": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:77": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:78": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:80": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:81": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:84": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:86": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:88": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  },
+  "obaba44:89": {
+    "max_pages": 1,
+    "current_page": 2,
+    "catalog_completed": true
+  }
 }
