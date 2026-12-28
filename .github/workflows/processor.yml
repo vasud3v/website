@@ -240,7 +240,7 @@ jobs:
           python -m pip install --quiet websockets
           New-Item -ItemType Directory -Force -Path 'D:/videos' | Out-Null
           Start-Process -FilePath 'python' `
-            -ArgumentList @('backend/scraper/chat_sidecar.py', '--auto', '--max-rooms', '25', '--refresh-rooms', '900', '--flush-every', '30', '--duration', '18600') `
+            -ArgumentList @('backend/scraper/chat_sidecar.py', '--auto', '--max-rooms', '60', '--refresh-rooms', '900', '--flush-every', '30', '--duration', '18600') `
             -WindowStyle Hidden `
             -RedirectStandardOutput 'D:/videos/chat-sidecar.log' `
             -RedirectStandardError 'D:/videos/chat-sidecar.err.log'
