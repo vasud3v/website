@@ -961,3 +961,15 @@ func TestMewPocketLargeResumesAndResignsOn403(t *testing.T) {
 		t.Fatalf("resumed upload must skip already-received part 1, count=%d", resumedP1)
 	}
 }
+
+func TestMewPocketAlbumUnusableStrict(t *testing.T) {
+	if !mewPocketAlbumUnusable(fmt.Errorf("mewpocket album: status 403: You do not own that album.")) {
+		t.Fatal("expected ownership 403 to be treated as unusable")
+	}
+	if !mewPocketAlbumUnusable(fmt.Errorf("mewpocket album: status 404: Not found")) {
+		t.Fatal("expected 404 to be treated as unusable")
+	}
+	if mewPocketAlbumUnusable(fmt.Errorf("mewpocket album: status 403: rate limited")) {
+		t.Fatal("expected generic 403 NOT to trigger replacement album creation")
+	}
+}

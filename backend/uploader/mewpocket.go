@@ -216,11 +216,13 @@ func (u *MewPocketUploader) UploadWithProgress(filePath string, progress Progres
 								log.Printf("mewpocket: album %s is full — rotated to %s", album, rotated)
 							}
 						case mewPocketAlbumUnusable(aerr):
-							// Stale fleet pointer: the album belongs to another account
-							// (403 "You do not own that album.") or was deleted. Mint a
-							// fresh album for this kind, publish it fleet-wide so the
-							// next uploads stop retrying the dead short, and log it.
-							if recreated, rerr := u.createAlbumForKindWithMode(kind, album, link, false); rerr != nil {
+							// Only replace a pointer if the album is genuinely dead or
+							// belongs to another account. A generic 403 (rate limit / WAF)
+							// on an album that still exists with < 500 files must reuse it
+							// rather than minting a duplicate album.
+							if _, count, st := u.albumInfo(album); st == http.StatusOK && count < 500 && !strings.Contains(strings.ToLower(aerr.Error()), "do not own") {
+								logMewPocketAlbumFailure(fmt.Errorf("%w (album %s still exists with %d/500 files; reusing it instead of creating duplicate)", aerr, album, count))
+							} else if recreated, rerr := u.createAlbumForKindWithMode(kind, album, link, false); rerr != nil {
 								logMewPocketAlbumFailure(fmt.Errorf("%w (album %s unusable; replacement failed: %v)", aerr, album, rerr))
 							} else {
 								log.Printf("mewpocket: album %s unusable (%v) — replacement %s published", album, aerr, recreated)
@@ -725,8 +727,8 @@ func (u *MewPocketUploader) postJSON(ctx context.Context, path string, body any,
 	return nil
 }
 
-// albumFor returns the album short the file belongs in across the 3 dedicated
-// albums: videos, thumbnails, and sprites/previews.
+// albumFor returns the album short the file belongs in across the dedicated
+// albums: videos, clips, thumbnails, and sprites/previews.
 func (u *MewPocketUploader) albumFor(filePath string) string {
 	kind := mewPocketAlbumKind(filePath)
 	if kind == "" {
@@ -737,6 +739,10 @@ func (u *MewPocketUploader) albumFor(filePath string) string {
 	if published := server.LoadMewPocketAlbum(kind); published != "" {
 		return published
 	}
+	return envAlbumForKind(kind)
+}
+
+func envAlbumForKind(kind string) string {
 	switch kind {
 	case "video":
 		return strings.TrimSpace(os.Getenv("MEWPOCKET_ALBUM_VIDEO"))
@@ -837,16 +843,21 @@ func mewPocketNameFromURL(link string) string {
 	return link[strings.LastIndex(link, "/")+1:]
 }
 
-// mewPocketAlbumUnusable reports whether addToAlbum failed because the album
-// short is dead for this account (stale fleet pointer / deleted album): the
-// hub answers 403 "You do not own that album." or 404. Such a pointer must be
-// replaced instead of retried forever.
+	// mewPocketAlbumUnusable reports whether addToAlbum failed because the album
+// short is genuinely dead or belongs to another account:
+//   - HTTP 404 (deleted album)
+//   - HTTP 403 with "do not own" (wrong account)
+// Generic 403s (WAF/rate-limit/auth hiccup) do NOT trigger replacement so we
+// never mint duplicate albums during transient errors.
 func mewPocketAlbumUnusable(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "status 403") || strings.Contains(msg, "status 404")
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "status 404") || strings.Contains(msg, "not found") {
+		return true
+	}
+	return strings.Contains(msg, "status 403") && strings.Contains(msg, "do not own")
 }
 
 func logMewPocketAlbumFailure(err error) {
@@ -1090,6 +1101,15 @@ func (u *MewPocketUploader) createAlbumForKindWithMode(kind, oldShort, fileURL s
 		}
 		return short, nil
 	}
+	// Never mint a duplicate if a configured env album exists and isn't the
+	// one we're rotating away from — reuse and publish it instead.
+	if envShort := envAlbumForKind(kind); envShort != "" && envShort != oldShort {
+		if aerr := u.addToAlbum(envShort, fileURL); aerr != nil {
+			return envShort, fmt.Errorf("mewpocket album: reused env album %s but adding %s failed: %w", envShort, name, aerr)
+		}
+		_ = server.PublishMewPocketAlbum(kind, envShort)
+		return envShort, nil
+	}
 
 	// Coordinate with the other node(s): only one node mints the album for
 	// this kind; the others adopt the published short and add their own file
@@ -1210,32 +1230,39 @@ func waitForPublishedAlbum(kind, previous string, timeout time.Duration) string 
 	}
 }
 
-// albumTitle reads the public title of an album (best effort, "" on failure).
-func (u *MewPocketUploader) albumTitle(short string) string {
+// albumInfo reads the public title, file count, and HTTP status of an album.
+func (u *MewPocketUploader) albumInfo(short string) (title string, count int, status int) {
 	if short == "" {
-		return ""
+		return "", 0, 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.base+"/api/albums/"+short, nil)
 	if err != nil {
-		return ""
+		return "", 0, 0
 	}
 	resp, err := u.client.Do(req)
 	if err != nil {
-		return ""
+		return "", 0, 0
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return ""
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, resp.StatusCode
 	}
 	var out struct {
 		Album struct {
 			Title string `json:"title"`
 		} `json:"album"`
+		Files []json.RawMessage `json:"files"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&out); err != nil {
-		return ""
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&out); err != nil {
+		return "", 0, resp.StatusCode
 	}
-	return strings.TrimSpace(out.Album.Title)
+	return strings.TrimSpace(out.Album.Title), len(out.Files), resp.StatusCode
+}
+
+// albumTitle reads the public title of an album (best effort, "" on failure).
+func (u *MewPocketUploader) albumTitle(short string) string {
+	title, _, _ := u.albumInfo(short)
+	return title
 }
