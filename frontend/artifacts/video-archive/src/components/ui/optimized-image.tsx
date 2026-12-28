@@ -22,6 +22,8 @@ interface OptimizedImageProps {
   width?: ThumbnailTier | number;
   /** Called after the internal retry also fails — lets the parent advance to a mirror URL. */
   onError?: () => void;
+  /** Ask /api/media to return real 4xx/5xx instead of the SVG placeholder so onError can advance to the next mirror. */
+  strictProxy?: boolean;
 }
 
 /**
@@ -116,6 +118,7 @@ export const OptimizedImage = memo(function OptimizedImage({
   noShimmer = false,
   width,
   onError: onErrorProp,
+  strictProxy = false,
 }: OptimizedImageProps) {
   // Route the image through the media proxy with the adaptive-size + webp
   // transform unless it's local / already resized. The server compresses the
@@ -123,7 +126,11 @@ export const OptimizedImage = memo(function OptimizedImage({
   // download at a fraction of the full-res bytes. Idempotent: if `src` is
   // already a resized proxy URL it's kept as-is.
   const requestedWidth = resolveImageWidth(width);
-  const resolvedSrc = proxyImageUrl(src, { width: requestedWidth }) ?? src;
+  const baseResolvedSrc = proxyImageUrl(src, { width: requestedWidth }) ?? src;
+  const resolvedSrc =
+    strictProxy && baseResolvedSrc.includes("/api/media") && !baseResolvedSrc.includes("strict=1")
+      ? `${baseResolvedSrc}${baseResolvedSrc.includes("?") ? "&" : "?"}strict=1`
+      : baseResolvedSrc;
   // When the proxy URL is wsrv.nl, remember the original so we can fall back
   // to loading directly if wsrv.nl is down (returns 404).
   const directSrc = extractOriginalFromWsrv(resolvedSrc);

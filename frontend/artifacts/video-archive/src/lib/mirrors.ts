@@ -6,8 +6,9 @@
 
 export const MIRROR_HOST_PRIORITY = [
   "Catbox",
-  "Pixhost", 
+  "Pixhost",
   "ImgChest",
+  "MewPocket",
   "ImgPile",
   "freeimage.host",
 ];

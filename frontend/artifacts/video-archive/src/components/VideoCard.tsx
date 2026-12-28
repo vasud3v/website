@@ -139,14 +139,22 @@ export const VideoCard = memo(function VideoCard({ recording, showRemove, onRemo
   const thumbnailUrl = useMemo(() => thumbnailFallbacks[thumbnailIndex] ? proxyImageUrl(thumbnailFallbacks[thumbnailIndex]) : null, [thumbnailFallbacks, thumbnailIndex]);
   const previewUrl = useMemo(() => {
     if (webpFallbacks.length === 0) return null;
-    return proxyUrl(webpFallbacks[Math.min(previewIndex, webpFallbacks.length - 1)]);
+    const base = proxyUrl(webpFallbacks[Math.min(previewIndex, webpFallbacks.length - 1)]);
+    const hasMore = previewIndex + 1 < webpFallbacks.length;
+    return base && hasMore && base.includes("/api/media") && !base.includes("strict=1")
+      ? `${base}${base.includes("?") ? "&" : "?"}strict=1`
+      : base;
   }, [webpFallbacks, previewIndex]);
   const [spriteUseDirect, setSpriteUseDirect] = useState(false);
   const spriteUrl = useMemo(() => {
     const raw = spriteFallbacks[spriteIndex];
     if (!raw) return null;
     if (spriteUseDirect) return raw;
-    return proxySpriteUrl(raw);
+    const base = proxySpriteUrl(raw);
+    const hasMore = spriteIndex + 1 < spriteFallbacks.length;
+    return base && hasMore && base.includes("/api/media") && !base.includes("strict=1")
+      ? `${base}${base.includes("?") ? "&" : "?"}strict=1`
+      : base;
   }, [spriteFallbacks, spriteIndex, spriteUseDirect]);
   const spriteGrid = useMemo(() => getSpriteGrid(spriteFallbacks[spriteIndex] || null), [spriteFallbacks, spriteIndex]);
 
@@ -413,6 +421,7 @@ export const VideoCard = memo(function VideoCard({ recording, showRemove, onRemo
                 containerClassName="absolute inset-0 w-full h-full"
                 fallback={<ImageUnavailable initials={initials} />}
                 noShimmer
+                strictProxy={thumbnailIndex + 1 < thumbnailFallbacks.length}
                 onError={() => {
                   if (thumbnailIndex + 1 < thumbnailFallbacks.length) {
                     setThumbnailIndex((i) => i + 1);

@@ -128,15 +128,16 @@ function usePerformerImageCandidates(performer: Performer) {
     setIndex(0);
   }, [performer.username]);
   const imageUrl = candidates[Math.min(index, candidates.length - 1)] ?? null;
+  const hasMoreCandidates = index + 1 < candidates.length;
   const onImageError = () => {
-    if (index + 1 < candidates.length) setIndex((i) => i + 1);
+    if (hasMoreCandidates) setIndex((i) => i + 1);
   };
-  return { imageUrl, onImageError };
+  return { imageUrl, hasMoreCandidates, onImageError };
 }
 
 function CircleCard({ performer, fetchPriority }: { performer: Performer; fetchPriority: "high" | "low" | "auto" }) {
   const initial = performer.username.charAt(0).toUpperCase();
-  const { imageUrl, onImageError } = usePerformerImageCandidates(performer);
+  const { imageUrl, hasMoreCandidates, onImageError } = usePerformerImageCandidates(performer);
   return (
     <Link href={`/performers/${performer.username}`} className="group block outline-none w-full focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-full"
       onMouseEnter={() => prefetchRoute("/performers")}
@@ -154,6 +155,7 @@ function CircleCard({ performer, fetchPriority }: { performer: Performer; fetchP
                 width="avatar"
                 className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
                 containerClassName="w-full h-full"
+                strictProxy={hasMoreCandidates}
                 onError={onImageError}
               />
             ) : (
@@ -191,7 +193,7 @@ export const PerformerCard = memo(function PerformerCard({ performer, performers
 });
 
 const SquareCard = memo(function SquareCard({ performer, fetchPriority }: { performer: Performer; fetchPriority: "high" | "low" | "auto" }) {
-  const { imageUrl, onImageError } = usePerformerImageCandidates(performer);
+  const { imageUrl, hasMoreCandidates, onImageError } = usePerformerImageCandidates(performer);
   const initial = useMemo(() => performer.username.charAt(0).toUpperCase(), [performer.username]);
   const recCount = performer.recording_count ?? 0;
 
@@ -216,6 +218,7 @@ const SquareCard = memo(function SquareCard({ performer, fetchPriority }: { perf
               containerClassName="absolute inset-0 w-full h-full"
               fallback={<ImageUnavailable initials={initial} />}
               noShimmer
+              strictProxy={hasMoreCandidates}
               onError={onImageError}
             />
           ) : (

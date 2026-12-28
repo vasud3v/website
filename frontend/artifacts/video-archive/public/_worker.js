@@ -1795,6 +1795,7 @@ async function handleUserApi(request, opts) {
       select: REC_CARD_COLUMNS,
       username: `in.(${names.map((n) => searchArrayLiteral(n)).join(",")})`,
       "created_at": `gte.${since}`,
+      thumbnail_url: "not.is.null",
       order: "created_at.desc.nullslast,id.desc",
       limit: String(limit),
     });
@@ -2256,6 +2257,7 @@ async function getPerformerStats(supabaseUrl, postgrestHeaders) {
           latest_timestamp: row?.latest_timestamp ?? null,
           latest_thumbnail: row?.latest_thumbnail ?? null,
           sprite_url: row?.sprite_url ?? null,
+          pick_id: row?.pick_id ?? null,
         }))
         .filter(row => row.username);
       _performerStatsCache = list;
@@ -2476,6 +2478,7 @@ async function handleSitemap(request, env, url) {
           const res = await fetch(
             `${supabaseUrl}/rest/v1/linked_recordings` +
               `?select=id,username,room_title,filename,tags,thumbnail_url,sprite_url,timestamp,created_at,updated_at,duration` +
+              `&thumbnail_url=not.is.null` +
               `&order=timestamp.desc.nullslast,id.desc&limit=${pageSize}&offset=${start}`,
             { headers },
           );
@@ -4438,6 +4441,18 @@ async function handleApi(request, env, url, ctx) {
           /(^|\.)img\.buumal\.com$|^23\.225\.11\.173$/i.test(targetObj.hostname)
         ) {
           return Response.redirect(targetUrl, 302);
+        }
+        // When the caller has more mirror hosts to try, return the real error
+        // status so <img> onError fires and advances to the next mirror.
+        if (url.searchParams.get("strict") === "1") {
+          return new Response(null, {
+            status: upstreamRes.status >= 400 ? upstreamRes.status : 502,
+            headers: {
+              "Cache-Control": "public, max-age=300",
+              "Access-Control-Allow-Origin": "*",
+              "X-Content-Type-Options": "nosniff",
+            },
+          });
         }
         // For all other failed images (404 deleted files, 403 hotlink blocks,
         // 5xx/504 timeouts), return a clean dark SVG placeholder with a short
@@ -6951,12 +6966,14 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     const performerParams = new URLSearchParams({
       select: "username,thumbnail_url,sprite_url,preview_url",
       username: `ilike.${like}`,
+      thumbnail_url: "not.is.null",
       order: "timestamp.desc.nullslast,id.desc",
       limit: "20",
     });
     const recordingParams = new URLSearchParams({
       select: "id,username,room_title,filename,thumbnail_url",
       or: `(username.ilike.${like},room_title.ilike.${like},filename.ilike.${like},tags.cs.{${tagLiteral}})`,
+      thumbnail_url: "not.is.null",
       order: "created_at.desc.nullslast,id.desc",
       limit: "12",
     });
@@ -7288,6 +7305,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       // newest-first behaviour, still honouring `exclude`.
       const params = new URLSearchParams({
         select: REC_CARD_COLUMNS,
+        thumbnail_url: "not.is.null",
         limit: String(limit),
         order: "created_at.desc.nullslast,id.desc",
       });
@@ -7361,6 +7379,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
 
     const params = new URLSearchParams();
     params.set("select", "id,channel_id,username,filename,timestamp,room_title,tags,viewers,resolution,framerate,filesize,duration,gender,thumbnail_url,sprite_url,embed_url,preview_url,instance_id,created_at,updated_at");
+    params.set("thumbnail_url", "not.is.null");
     params.set("limit", String(limit));
     params.set("offset", String(offset));
 
@@ -7511,7 +7530,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       .filter((t) => typeof t === "string" && t && !/[",{}]/.test(t))
       .slice(0, 3);
     const poolLimit = Math.max(limit * 3, 24);
-    let restUrl = `${supabaseUrl}/rest/v1/linked_recordings?select=id,username,timestamp,created_at,room_title,tags,viewers,resolution,framerate,filesize,duration,gender,thumbnail_url,sprite_url,preview_url&limit=${poolLimit}&order=created_at.desc.nullslast,id.desc`;
+    let restUrl = `${supabaseUrl}/rest/v1/linked_recordings?select=id,username,timestamp,created_at,room_title,tags,viewers,resolution,framerate,filesize,duration,gender,thumbnail_url,sprite_url,preview_url&thumbnail_url=not.is.null&limit=${poolLimit}&order=created_at.desc.nullslast,id.desc`;
     // Isolate to the same performer and/or shared tags.
     if (username && cleanTags.length > 0) {
       restUrl += `&or=(username.eq.${encodeURIComponent(username)},tags.ov.{${cleanTags.join(",")}})`;
@@ -7677,20 +7696,59 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     if (gender) performers = performers.filter(row => genderMatches(row.gender, gender));
     if (search) performers = performers.filter(row => row.username.toLowerCase().includes(search));
 
-    performers.sort(sort === "name"
-      ? (a, b) => a.username.localeCompare(b.username)
-      : (a, b) => b.recording_count - a.recording_count || a.username.localeCompare(b.username));
+    performers.sort(
+      sort === "name"
+        ? (a, b) => a.username.localeCompare(b.username)
+        : sort === "recent"
+          ? (a, b) =>
+              (Date.parse(b.latest_timestamp || "") || 0) - (Date.parse(a.latest_timestamp || "") || 0) ||
+              b.recording_count - a.recording_count ||
+              a.username.localeCompare(b.username)
+          : (a, b) => b.recording_count - a.recording_count || a.username.localeCompare(b.username)
+    );
 
     const total = performers.length;
-    const pageRows = performers.slice(offset, offset + limit).map(row => ({
-      username: row.username,
-      recording_count: row.recording_count,
-      gender: row.gender,
-      latest_timestamp: row.latest_timestamp,
-      latest_thumbnail: row.latest_thumbnail || row.sprite_url || null,
-      sprite_url: row.sprite_url,
-      site: resolveSite(row, siteMap),
-    }));
+    const rawPageRows = performers.slice(offset, offset + limit);
+    const pickIds = rawPageRows.map(row => row.pick_id).filter(Boolean);
+    let mirrorMap = new Map();
+    if (pickIds.length) {
+      try {
+        mirrorMap = await fetchRecordingMirrors(supabaseUrl, postgrestHeaders, pickIds);
+      } catch {
+        // Best effort: fall back to primary thumbnail/sprite if mirror fetch fails.
+      }
+    }
+    const buildPerformerFallbacks = (row, mirrors) => {
+      const out = [];
+      const push = (u) => {
+        if (u && typeof u === "string" && !out.includes(u)) out.push(u);
+      };
+      push(row.latest_thumbnail);
+      const priority = ["Pixhost", "ImgChest", "MewPocket", "Catbox", "ImgPile", "freeimage.host"];
+      if (mirrors?.thumbnail_mirrors && typeof mirrors.thumbnail_mirrors === "object") {
+        for (const h of priority) push(mirrors.thumbnail_mirrors[h]);
+        for (const u of Object.values(mirrors.thumbnail_mirrors)) push(u);
+      }
+      push(row.sprite_url);
+      if (mirrors?.sprite_mirrors && typeof mirrors.sprite_mirrors === "object") {
+        for (const h of priority) push(mirrors.sprite_mirrors[h]);
+        for (const u of Object.values(mirrors.sprite_mirrors)) push(u);
+      }
+      return out;
+    };
+    const pageRows = rawPageRows.map(row => {
+      const mirrors = row.pick_id ? mirrorMap.get(row.pick_id) : null;
+      return {
+        username: row.username,
+        recording_count: row.recording_count,
+        gender: row.gender,
+        latest_timestamp: row.latest_timestamp,
+        latest_thumbnail: row.latest_thumbnail || row.sprite_url || null,
+        sprite_url: row.sprite_url,
+        fallback_images: buildPerformerFallbacks(row, mirrors),
+        site: resolveSite(row, siteMap),
+      };
+    });
 
     return jsonResponse({
       // `performers` is the SPA contract; `data` is kept for older consumers.
@@ -7711,7 +7769,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
     const username = performerMatch[1];
     const [chanRes, recRes, similar, siteMap] = await Promise.all([
       fetch(`${supabaseUrl}/rest/v1/channels?username=eq.${encodeURIComponent(username)}&select=*`, { headers: postgrestHeaders }),
-      fetch(`${supabaseUrl}/rest/v1/linked_recordings?username=eq.${encodeURIComponent(username)}&select=*&order=created_at.desc.nullslast,id.desc&limit=50`, { headers: postgrestHeaders }),
+      fetch(`${supabaseUrl}/rest/v1/linked_recordings?username=eq.${encodeURIComponent(username)}&thumbnail_url=not.is.null&select=*&order=created_at.desc.nullslast,id.desc&limit=50`, { headers: postgrestHeaders }),
       // Global content similarity (shared tags, IDF-weighted). Null when the
       // ranking migration is not installed; the SPA renders nothing then.
       callRankingRpc(supabaseUrl, postgrestHeaders, "get_similar_performers", {

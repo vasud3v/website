@@ -11,6 +11,7 @@ import { VideoCard } from "@/components/VideoCard";
 import { AdGridCard } from "@/components/ads/AdGridCard";
 import { isAdCard } from "@/lib/ad-creatives";
 import { PerformerCard } from "@/components/PerformerCard";
+import { RisingPerformersShelf } from "@/components/RisingPerformersShelf";
 import { Fragment, useState } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
@@ -91,10 +92,10 @@ export default function Home() {
   const [tab, setTab] = useState<Tab>("recent");
   const { user } = useAuth();
 
-  // Slow links get a lighter grid: 12 items instead of 24. Re-evaluates live
+  // Slow links get a lighter grid: 12 items instead of 16. Re-evaluates live
   // (Network API change / measured thumbnail speed / Data Saver toggle).
   const isConstrained = useConnectionConstrained();
-  const pageSize = isConstrained ? 12 : 24;
+  const pageSize = isConstrained ? 12 : 16;
 
   const { data: continueWatching = [] } = useQuery({
     queryKey: ["user", "continue-watching"],
@@ -138,6 +139,14 @@ export default function Home() {
 
   const { data: topPerformersData, isLoading: performersLoading } = useListPerformers(undefined, { staleTime: 30_000 });
   const topPerformers = topPerformersData?.performers ?? [];
+  const { data: recentPerformersData, isLoading: recentPerformersLoading } = useListPerformers(
+    { sort: "recent", limit: 36 },
+    { staleTime: 60_000 },
+  );
+  const topPerformerNames = new Set(topPerformers.slice(0, 10).map((p) => p.username));
+  const risingPerformers = (recentPerformersData?.performers ?? [])
+    .filter((p) => Boolean(p.latest_thumbnail || p.sprite_url) && !topPerformerNames.has(p.username))
+    .slice(0, 16);
   const { data: tags } = useListTags({ query: { queryKey: getListTagsQueryKey(), staleTime: 30_000 } });
 
   const recordings = (tab === "recent" ? recentData?.data : popularData?.data)?.filter(hasThumbnail).slice(0, pageSize);
@@ -404,6 +413,13 @@ export default function Home() {
           <AdLeaderboard />
         </div>
       </section>
+
+      {/* Rising & Fresh Performers — Portrait editorial shelf */}
+      <RisingPerformersShelf
+        performers={risingPerformers}
+        loading={recentPerformersLoading}
+        onSeeAllHref="/performers"
+      />
 
       {/* Top Performers — Circular avatars */}
       {(topPerformers.length > 0 || performersLoading) && (
