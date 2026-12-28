@@ -268,6 +268,7 @@ jobs:
           # When blank, the uploader auto-creates each album and publishes its id
           # fleet-wide in app_settings so every node reuses the same 3 albums.
           MEWPOCKET_ALBUM_VIDEO: ${{ secrets.MEWPOCKET_ALBUM_VIDEO }}
+          MEWPOCKET_ALBUM_CLIPS: ${{ secrets.MEWPOCKET_ALBUM_CLIPS }}
           MEWPOCKET_ALBUM_THUMBNAIL: ${{ secrets.MEWPOCKET_ALBUM_THUMBNAIL }}
           MEWPOCKET_ALBUM_SPRITE: ${{ secrets.MEWPOCKET_ALBUM_SPRITE }}
           MEWPOCKET_AUTO_CREATE_ALBUMS: '1'
