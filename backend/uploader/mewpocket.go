@@ -1079,6 +1079,9 @@ func (u *MewPocketUploader) createAlbumForKindWithMode(kind, oldShort, fileURL s
 	if name == "" {
 		return "", fmt.Errorf("mewpocket album: no file name")
 	}
+	if server.GetDBClient() == nil {
+		return "", fmt.Errorf("mewpocket createalbum: skipped (Supabase not configured)")
+	}
 	// Fast path: check if another node already published a newer album short
 	// before contending for the creation claim.
 	if short := strings.TrimSpace(server.LoadMewPocketAlbum(kind)); short != "" && short != oldShort {

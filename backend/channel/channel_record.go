@@ -2,10 +2,14 @@ package channel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math/rand"
+	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -351,6 +355,14 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 	engagement = NewEngagementCollector(time.Now().UTC())
 	if streamInfo.NumUsers > 0 {
 		engagement.RecordViewers(streamInfo.NumUsers, time.Now().UTC())
+	} else {
+		go func(user string) {
+			fctx, fcancel := context.WithTimeout(ctx, 10*time.Second)
+			defer fcancel()
+			if v := fetchCBViewerCount(fctx, user); v > 0 {
+				engagement.RecordViewers(v, time.Now().UTC())
+			}
+		}(ch.Config.Username)
 	}
 	ch.fileMu.Lock()
 	activeFilename := ""
@@ -372,9 +384,16 @@ func (ch *Channel) RecordStream(ctx context.Context, runID uint64, s site.Site, 
 			case <-ticker.C:
 				pctx, pcancel := context.WithTimeout(engPollCtx, 10*time.Second)
 				si, ferr := s.FetchStream(pctx, req, ch.Config.Username)
+				viewers := 0
+				if ferr == nil && si != nil {
+					viewers = si.NumUsers
+				}
+				if viewers <= 0 {
+					viewers = fetchCBViewerCount(pctx, ch.Config.Username)
+				}
 				pcancel()
-				if ferr == nil && si != nil && si.NumUsers > 0 {
-					engagement.RecordViewers(si.NumUsers, time.Now().UTC())
+				if viewers > 0 {
+					engagement.RecordViewers(viewers, time.Now().UTC())
 				}
 			}
 		}
@@ -600,6 +619,48 @@ func (ch *Channel) scrapeProfileOnDemand(s site.Site, req *internal.Req) {
 		}
 		ch.Verbose("profile scraped for %s", ch.Config.Username)
 	}()
+}
+
+// fetchCBViewerCount falls back to the cb.xxx public affiliates room list when
+// chatvideocontext omits num_users (seen live: chatvideocontext returns null/0
+// while affiliates API returns the live count). Best-effort; returns 0 on error.
+func fetchCBViewerCount(ctx context.Context, username string) int {
+	username = strings.ToLower(strings.TrimSpace(username))
+	if username == "" {
+		return 0
+	}
+	u := "https://www.cb.xxx/api/public/affiliates/onlinerooms/?format=json&limit=500&client_ip=1.1.1.1"
+	if wm := strings.TrimSpace(os.Getenv("AFFILIATE_WM")); wm != "" {
+		u += "&wm=" + url.QueryEscape(wm)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	var payload struct {
+		Results []struct {
+			Username string `json:"username"`
+			NumUsers int    `json:"num_users"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return 0
+	}
+	for _, r := range payload.Results {
+		if strings.EqualFold(r.Username, username) && r.NumUsers > 0 {
+			return r.NumUsers
+		}
+	}
+	return 0
 }
 
 // handleSegmentForMonitor processes and writes segment data for a specific

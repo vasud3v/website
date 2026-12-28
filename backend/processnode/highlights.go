@@ -479,7 +479,7 @@ func cutHighlightClip(ctx context.Context, videoPath string, startSec int, outMP
 		"-hide_banner", "-y",
 		"-ss", strconv.Itoa(startSec+5),
 		"-i", videoPath,
-		"-frames:v", "1", "-q:v", "4",
+		"-frames:v", "1", "-update", "1", "-q:v", "4",
 		outJPG,
 	)
 	_ = posterCmd.Run()
