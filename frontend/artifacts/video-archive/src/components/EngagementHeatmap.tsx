@@ -16,6 +16,7 @@ interface EngagementHeatmapProps {
   filename?: string | null;
   durationSec?: number | null;
   activeSec?: number;
+  highlightStartSec?: number | null;
   onJump: (sec: number) => void;
   className?: string;
 }
@@ -83,6 +84,7 @@ export function EngagementHeatmap({
   filename,
   durationSec,
   activeSec = 0,
+  highlightStartSec,
   onJump,
   className,
 }: EngagementHeatmapProps) {
@@ -148,11 +150,22 @@ export function EngagementHeatmap({
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="inline-flex items-center gap-1.5 font-semibold text-amber-400">
-          <Sparkle size={13} weight="fill" />
-          Top moments
-        </span>
+      <div className="flex items-center justify-between gap-2 text-[11px] flex-wrap">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-400">
+            <Sparkle size={13} weight="fill" />
+            Top moments
+          </span>
+          {highlightStartSec != null && highlightStartSec > 0 && (
+            <button
+              type="button"
+              onClick={() => onJump(highlightStartSec)}
+              className="inline-flex items-center gap-1 h-5 px-2 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 text-[10px] font-semibold cursor-pointer tabular-nums"
+            >
+              Spotlight · {formatDuration(highlightStartSec)}
+            </button>
+          )}
+        </div>
         <span className="text-muted-foreground/80">Click a spike to jump</span>
       </div>
 

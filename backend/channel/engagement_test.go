@@ -67,4 +67,11 @@ func TestObserveRoomTitleGoalDeltasAndHits(t *testing.T) {
 	if byT[150] != 150 {
 		t.Fatalf("expected 150 tip tokens from [200/1000]->[350/1000] at t=150s, got %d", byT[150])
 	}
+	// Non-goal unbracketed fraction (e.g. menu pricing "100/200") must be ignored
+	if _, ok := ParseRoomGoalRemaining("fun vibes flash 100/200 cuddle"); ok {
+		t.Fatal("expected unbracketed non-goal fraction to be ignored")
+	}
+	if rem, ok := ParseRoomGoalRemaining("goal flash 100/200"); !ok || rem != 100 {
+		t.Fatalf("expected goal-labeled fraction rem=100, got rem=%d ok=%v", rem, ok)
+	}
 }

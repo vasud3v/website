@@ -351,7 +351,13 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		deltaV := 0.0
 		if b.ViewerCount > 0 {
 			if prevViewers > 0 && b.ViewerCount > prevViewers {
-				deltaV = float64(b.ViewerCount - prevViewers)
+				// Use proportional growth so surges in mid-size rooms compete
+				// fairly against raw counts in 40k-viewer rooms.
+				base := float64(prevViewers)
+				if base < 50 {
+					base = 50
+				}
+				deltaV = float64(b.ViewerCount-prevViewers) / base
 				hasViewerSpike = true
 			}
 			prevViewers = b.ViewerCount
@@ -637,9 +643,15 @@ func uploadHighlightMirrors(ctx context.Context, clipPath string) (primary strin
 		return direct, nil
 	})
 
+	// 5. Buzzheavier (extra anonymous mirror; kept last due to ~4d idle expiry)
+	wg.Add(1)
+	go runWithTimeout("Buzzheavier", func() (string, error) {
+		return uploader.NewBuzzheavierUploader().Upload(clipPath)
+	})
+
 	wg.Wait()
 
-	for _, host := range []string{"MewPocket", "Catbox", "AnonDrop", "FileDitch"} {
+	for _, host := range []string{"MewPocket", "Catbox", "AnonDrop", "FileDitch", "Buzzheavier"} {
 		if link := mirrors[host]; link != "" {
 			return link, mirrors
 		}

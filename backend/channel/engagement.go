@@ -14,8 +14,8 @@ import (
 var (
 	// Matches "[3526 tokens left]", "1200 tk remaining", "Goal: ... [250 tks left]"
 	goalTokensLeftRe = regexp.MustCompile(`(?i)\b(\d{1,6})\s*(?:tokens?|tkns?|tks?)\s+(?:left|remaining|to\s+go)\b`)
-	// Matches "[1200/2000]" goal progress counters
-	goalFractionRe = regexp.MustCompile(`\b(\d{1,6})\s*/\s*(\d{2,6})\b`)
+	// Matches "[1200/2000]" bracketed goal counters or "goal ... 1200/2000"
+	goalFractionRe = regexp.MustCompile(`(?:\[\s*(\d{1,6})\s*/\s*(\d{2,6})\s*\]|(?i:\b(?:goal|tip|tokens?|left|remaining)\b[^0-9]{0,20}(\d{1,6})\s*/\s*(\d{2,6})))`)
 	// Matches explicit goal completion text in room titles
 	goalReachedRe = regexp.MustCompile(`(?i)\b(?:goal\s+(?:reached|achieved|met|completed|hit)|all\s+goals\s+(?:reached|done))\b`)
 )
@@ -32,9 +32,13 @@ func ParseRoomGoalRemaining(title string) (remaining int, ok bool) {
 			return n, true
 		}
 	}
-	if m := goalFractionRe.FindStringSubmatch(title); len(m) == 3 {
-		cur, err1 := strconv.Atoi(m[1])
-		target, err2 := strconv.Atoi(m[2])
+	if m := goalFractionRe.FindStringSubmatch(title); len(m) == 5 {
+		sCur, sTarget := m[1], m[2]
+		if sCur == "" {
+			sCur, sTarget = m[3], m[4]
+		}
+		cur, err1 := strconv.Atoi(sCur)
+		target, err2 := strconv.Atoi(sTarget)
 		if err1 == nil && err2 == nil && target >= 50 && cur >= 0 && cur <= target*2 {
 			rem := target - cur
 			if rem < 0 {

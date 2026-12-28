@@ -1147,6 +1147,7 @@ export default function VideoDetail() {
                     filename={(video as { filename?: string | null }).filename}
                     durationSec={video?.duration ?? null}
                     activeSec={jumpToSec}
+                    highlightStartSec={jumpToSec > 0 ? jumpToSec : null}
                     onJump={(sec) => setLocation(`/video/${encodeURIComponent(id)}${sec > 0 ? `?t=${sec}` : ""}`)}
                   />
                 )}
