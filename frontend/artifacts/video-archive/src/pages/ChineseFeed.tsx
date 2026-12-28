@@ -19,6 +19,7 @@ import StudiosFeed from "@/pages/StudiosFeed";
 import FangsungFeed from "@/pages/FangsungFeed";
 import Tanhua911Feed from "@/pages/Tanhua911Feed";
 import Porna91Feed from "@/pages/Porna91Feed";
+import Obaba44Feed from "@/pages/Obaba44Feed";
 import { AppPagination } from "@/components/ui/app-pagination";
 import {
   Sparkle,
@@ -93,6 +94,7 @@ export default function ChineseFeed() {
   if (site === "fangsung") return <FangsungFeed />;
   if (site === "tanhua911") return <Tanhua911Feed />;
   if (site === "porna91") return <Porna91Feed />;
+  if (site === "obaba44") return <Obaba44Feed />;
   if (site === "madouer" || site === "dasj91" || site === "madouhd") return <StudiosFeed site={site} />;
   return <Chinese95daFeed />;
 }

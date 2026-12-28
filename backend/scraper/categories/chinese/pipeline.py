@@ -242,6 +242,10 @@ def run_category_crawl(
         return {"items_found": 0, "items_new": 0, "errors": 1, "last_error": "unknown site"}
 
     info = category_info(category_id)
+    if not info and hasattr(source_mod, "category_info"):
+        # Sources keep their own category whitelist (e.g. obaba44), whose ids
+        # differ from the shared uxj ids in categories.py.
+        info = source_mod.category_info(category_id)
     if not info:
         print(f"[!] Category {category_id} is not whitelisted; skipping.")
         return {"items_found": 0, "items_new": 0, "errors": 0}

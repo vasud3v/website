@@ -103,12 +103,18 @@ export default function ChineseWatch() {
   const groupLabel = isChineseGroup(video?.category_group || undefined)
     ? CHINESE_GROUP_LABELS[video!.category_group as keyof typeof CHINESE_GROUP_LABELS]
     : "Chinese";
-  const backHref = useMemo(() => getSavedFeedUrl("chinese_95da", "/chinese/95da"), []);
+  // Derive the source hub from the current path so /chinese/<site>/video/:id
+  // always backs out to its own feed (legacy /chinese/video/:id stays 95da).
+  const backSite = useMemo(() => {
+    const m = window.location.pathname.match(/^\/chinese\/([a-z0-9]+)\/video\//);
+    return m ? m[1] : "95da";
+  }, []);
+  const backHref = useMemo(() => getSavedFeedUrl(`chinese_${backSite}`, `/chinese/${backSite}`), [backSite]);
   const handleBack = useCallback((e?: React.MouseEvent) => {
     if (e && (e.metaKey || e.ctrlKey || e.shiftKey)) return;
     if (e) e.preventDefault();
-    handleSmartBack("/chinese/95da", "chinese_95da", setLocation);
-  }, [setLocation]);
+    handleSmartBack(`/chinese/${backSite}`, `chinese_${backSite}`, setLocation);
+  }, [backSite, setLocation]);
   const isTorrent = video?.content_type === "torrent";
 
   useEffect(() => {

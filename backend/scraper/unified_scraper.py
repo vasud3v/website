@@ -920,7 +920,7 @@ def run_chinese_sync(
     ate an entire 4-hour session and starved fangsung/studios.
     """
     log("\n" + "=" * 65)
-    log("  [FEED 6/6] Chinese Category Fleet | uxj838238 | Isolated DB")
+    log("  [FEED 6/6] Chinese Category Fleet | uxj838238 + obaba44 | Isolated DB")
     log("=" * 65)
     try:
         from scraper.categories.chinese.pipeline import (
@@ -935,6 +935,10 @@ def run_chinese_sync(
             DEFAULT_CATEGORIES as CN_CATEGORIES,
         )
         from scraper.categories.chinese.categories import category_info as cn_category_info
+        from scraper.categories.chinese.sources.obaba44 import (
+            DEFAULT_CATEGORIES as OBA_CATEGORIES,
+            category_info as obaba_category_info,
+        )
         from scraper.progress import finalize_status
 
         checkpoints = load_checkpoints()
@@ -944,7 +948,7 @@ def run_chinese_sync(
             "status": "running",
             "started_at": progress.get("started_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "mode": "head_and_backfill",
-            "categories_requested": CN_CATEGORIES,
+            "categories_requested": CN_CATEGORIES + OBA_CATEGORIES,
         })
         save_cn_progress(progress)
 
@@ -1051,6 +1055,110 @@ def run_chinese_sync(
                 cat_progress["status"] = "failed"
                 cat_progress["last_error"] = str(e)
                 log(f"  [!] Chinese category [{category_id}] failed in isolation: {e}")
+
+            checkpoints[cat_key] = cat_state
+            save_cn_known_ids(known_ids)
+            save_checkpoints(checkpoints)
+            save_cn_progress(progress)
+
+        # ---- obaba44 (MacCMS network) ---------------------------
+        # Same isolated pipeline and shared state stores, with its
+        # own category whitelist living in the source module.
+        for category_id in OBA_CATEGORIES:
+            if budget.expired(deadline):
+                stopped_early = True
+                log(f"  [BUDGET] Chinese feed deadline reached; obaba44 category {category_id} and later resume next cycle.")
+                break
+            if not obaba_category_info(category_id):
+                continue
+            cat_key = f"obaba44:{category_id}"
+            cat_state = checkpoints.setdefault(cat_key, {"current_page": 1, "max_pages": 50})
+            try:
+                curr_cursor = int(cat_state.get("current_page", 1) or 1)
+                max_pages = int(cat_state.get("max_pages", 50) or 50)
+
+                if check_head:
+                    h_stats = run_category_crawl(
+                        site_key="obaba44",
+                        category_id=category_id,
+                        start_page=1,
+                        max_pages=1,
+                        known_ids=known_ids,
+                        dry_run=False,
+                        jitter=0.5,
+                        new_only=True,
+                        progress=progress,
+                        deadline=deadline,
+                    )
+                    total_new += int(h_stats.get("upserted", 0) or 0)
+                    h_max = h_stats.get("detected_max_pages")
+                    if isinstance(h_max, int) and h_max > 0 and not cat_state.get("catalog_completed"):
+                        max_pages = max(max_pages, h_max)
+                        cat_state["max_pages"] = max_pages
+                    if (
+                        h_stats.get("listing_unavailable")
+                        and host_route_down("www.obaba44.cc")
+                        and not host_has_proxy_route("www.obaba44.cc")
+                    ):
+                        stopped_early = True
+                        log("  [SKIP] www.obaba44.cc has no route (direct or proxy); "
+                            "the remaining obaba44 zones resume next cycle.")
+                        save_cn_known_ids(known_ids)
+                        save_checkpoints(checkpoints)
+                        save_cn_progress(progress)
+                        break
+
+                if curr_cursor <= max_pages:
+                    c_stats = run_category_crawl(
+                        site_key="obaba44",
+                        category_id=category_id,
+                        start_page=curr_cursor,
+                        max_pages=pages_per_category,
+                        known_ids=known_ids,
+                        dry_run=False,
+                        jitter=0.8,
+                        progress=progress,
+                        deadline=deadline,
+                    )
+                    total_new += int(c_stats.get("upserted", 0) or 0)
+                    if not c_stats.get("upsert_failed"):
+                        crawled = int(c_stats.get("pages_crawled", 0) or 0)
+                        if crawled > 0:
+                            cat_state["current_page"] = curr_cursor + crawled
+                    else:
+                        failed_categories.append(cat_key)
+                    if (
+                        c_stats.get("listing_unavailable")
+                        and host_route_down("www.obaba44.cc")
+                        and not host_has_proxy_route("www.obaba44.cc")
+                    ):
+                        stopped_early = True
+                        log("  [SKIP] www.obaba44.cc has no route (direct or proxy); "
+                            "the remaining obaba44 zones resume next cycle.")
+                        save_cn_known_ids(known_ids)
+                        save_checkpoints(checkpoints)
+                        save_cn_progress(progress)
+                        break
+                    true_max = c_stats.get("true_max_pages")
+                    if isinstance(true_max, int) and true_max >= 0:
+                        cat_state["max_pages"] = max(1, true_max)
+                        cat_state["current_page"] = max(2, true_max + 1)
+                        cat_state["catalog_completed"] = True
+                        print(f"    [OK] obaba44:{category_id}: catalogue ends at page {true_max}; zone complete.")
+                    else:
+                        cat_state.pop("catalog_completed", None)
+                        detected_max = c_stats.get("detected_max_pages")
+                        if isinstance(detected_max, int) and detected_max > 0:
+                            cat_state["max_pages"] = max(int(cat_state.get("max_pages", 0) or 0), detected_max)
+
+                cat_progress = progress.setdefault("categories", {}).setdefault(cat_key, {})
+                cat_progress["status"] = "failed" if cat_key in failed_categories else "completed"
+            except Exception as e:
+                failed_categories.append(cat_key)
+                cat_progress = progress.setdefault("categories", {}).setdefault(cat_key, {})
+                cat_progress["status"] = "failed"
+                cat_progress["last_error"] = str(e)
+                log(f"  [!] obaba44 category [{category_id}] failed in isolation: {e}")
 
             checkpoints[cat_key] = cat_state
             save_cn_known_ids(known_ids)
