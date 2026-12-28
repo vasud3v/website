@@ -203,3 +203,19 @@ func TestPickBestHighlightWindowViewerSpike(t *testing.T) {
 		t.Fatalf("expected lag-aligned start near 194-203s, got %d", peak.StartSec)
 	}
 }
+
+func TestPickBestHighlightWindowComboAndUniqueTippers(t *testing.T) {
+	// Single 500tk tip at t=110s vs. 6 unique tippers (120tk) + hype burst at t=260s.
+	buckets := []database.EngagementBucket{
+		{T: 110, TipTokens: 500, UniqueTippers: 1},
+		{T: 260, TipTokens: 120, UniqueTippers: 6, UniqueChatters: 8, MsgCount: 12, EmojiCount: 6, HypeScore: 12},
+	}
+	motion := map[int]float64{250: 0.9, 251: 0.9, 252: 0.9}
+	peak, ok := pickBestHighlightWindowWithEngagement(motion, nil, buckets, 400)
+	if !ok {
+		t.Fatal("expected valid combo peak")
+	}
+	if peak.StartSec < 238 || peak.StartSec > 256 {
+		t.Fatalf("expected room-wide tip+hype+motion combo near 250s to beat lone whale, got %d", peak.StartSec)
+	}
+}

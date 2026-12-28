@@ -340,7 +340,12 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		if evEnd > dur {
 			evEnd = dur
 		}
-		tipVal := float64(b.TipTokens) * (1.0 + 0.5*float64(b.UniqueTippers))
+		// Log-scaled token amount weighted strongly by unique tippers so a room-wide
+		// reaction (8 users tipping 25 tk) outranks a single idle whale tip.
+		tipVal := 0.0
+		if b.TipTokens > 0 {
+			tipVal = math.Log1p(float64(b.TipTokens)) * 40.0 * (1.0 + 0.8*float64(b.UniqueTippers))
+		}
 		if b.GoalHit {
 			tipVal += 500.0
 		}
@@ -401,6 +406,26 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		} else {
 			combined[i] = normMotion[i]
 		}
+		// Multi-signal combo bonus: reward moments where 2+ independent signals
+		// peak simultaneously (e.g. tip + hype + motion/audio).
+		activeSignals := 0
+		if normTips[i] >= 0.4 {
+			activeSignals++
+		}
+		if normChat[i] >= 0.4 {
+			activeSignals++
+		}
+		if normViewerSpike[i] >= 0.4 {
+			activeSignals++
+		}
+		if normAudio[i] >= 0.4 || normMotion[i] >= 0.4 {
+			activeSignals++
+		}
+		if activeSignals >= 3 {
+			combined[i] *= 1.4
+		} else if activeSignals == 2 {
+			combined[i] *= 1.25
+		}
 		// Penalize black, frozen (AFK/BRB), or pitch-dark seconds.
 		if quality.BadSec[i] {
 			combined[i] *= 0.05
@@ -424,7 +449,25 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		bestScore = 0.1
 	}
 
+	// Dynamic pre-roll: snap clip start to the lowest-motion onset second in
+	// [bestIdx-10 .. bestIdx-2] so the clip starts right before action builds.
 	start := bestIdx - highlightPreRollSec
+	if len(motionMap) > 0 {
+		loPre := bestIdx - 10
+		if loPre < 0 {
+			loPre = 0
+		}
+		hiPre := bestIdx - 2
+		if hiPre > loPre {
+			minM := math.MaxFloat64
+			for s := loPre; s <= hiPre; s++ {
+				if !quality.BadSec[s] && motion[s] < minM {
+					minM = motion[s]
+					start = s
+				}
+			}
+		}
+	}
 	if start < 0 {
 		start = 0
 	}

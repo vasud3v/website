@@ -94,6 +94,9 @@ def score_chat_text(text: str) -> tuple[int, int]:
     return emojis, min(hype, 15)
 
 
+BOT_SPAM_RE = re.compile(r"^\s*(?:/|!tip|tip\s+menu|rules:|notice:|auto[-\s]*msg)", re.I)
+
+
 class BucketAggregator:
     def __init__(self, start_ts: float | None = None, max_buckets: int = 1080) -> None:
         self.start_ts = start_ts if start_ts is not None else time.time()
@@ -111,6 +114,7 @@ class BucketAggregator:
                 "tip_tokens": 0,
                 "tippers": set(),
                 "chatters": set(),
+                "seen_msgs": set(),
                 "msg_count": 0,
                 "emoji_count": 0,
                 "hype_score": 0,
@@ -122,9 +126,15 @@ class BucketAggregator:
     def observe_event(self, payload: dict, ts: float | None = None) -> None:
         """Process a single decoded Ably message payload (zero raw text kept)."""
         topic = str(payload.get("_topic") or "")
-        # Ignore replayed history messages from before we attached
-        if payload.get("history") is True:
-            return
+        # Note: cb.xxx sets "history": true even on live lazy_batch messages.
+        # Only filter by event timestamp age when present.
+        if ts is None:
+            ev_ts = payload.get("pub_ts") or payload.get("ts")
+            if isinstance(ev_ts, (int, float)) and ev_ts > 1_000_000_000:
+                if abs(time.time() - float(ev_ts)) < 6 * 3600:
+                    ts = float(ev_ts)
+                else:
+                    return
         b = self._slot(ts)
         if b is None:
             return
@@ -157,10 +167,17 @@ class BucketAggregator:
         if topic == "RoomMessageTopic":
             from_user = payload.get("from_user") or {}
             if from_user.get("is_broadcaster"):
-                # Still score broadcaster emojis/hype? Skip to measure audience reaction.
                 return
+            msg = str(payload.get("message") or "").strip()
+            if not msg or BOT_SPAM_RE.match(msg):
+                return
+            # Dedup repeated copy-paste spam inside the same 10s bucket (hash only, no raw text stored)
+            msg_key = hash(msg.lower()[:80])
+            if msg_key in b["seen_msgs"]:
+                return
+            if len(b["seen_msgs"]) < 200:
+                b["seen_msgs"].add(msg_key)
             sender = str(from_user.get("username") or "").strip().lower()
-            msg = str(payload.get("message") or "")
             b["msg_count"] += 1
             if sender:
                 b["chatters"].add(sender)
@@ -317,9 +334,9 @@ def request_ably_token(rooms: list[tuple[str, str]]) -> tuple[str, dict[str, str
     return token, ch_to_user
 
 
-def discover_live_rooms(limit: int) -> list[tuple[str, str]]:
-    """Return [(username, filename), ...] prioritizing active public DB channels."""
-    found: dict[str, str] = {}
+def discover_live_rooms(limit: int) -> list[tuple[str, str, float | None]]:
+    """Return [(username, filename, start_ts), ...] prioritizing active public DB channels."""
+    found: dict[str, tuple[str, float | None]] = {}
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
     url = os.environ.get("SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -335,7 +352,7 @@ def discover_live_rooms(limit: int) -> list[tuple[str, str]]:
                 for row in json.loads(resp.read().decode("utf-8", "replace")):
                     u = (row.get("username") or "").strip().lower()
                     if u and u not in found:
-                        found[u] = f"{u}_live_{today}.mp4"
+                        found[u] = (f"{u}_live_{today}.mp4", None)
                         if len(found) >= limit:
                             break
         except Exception:
@@ -354,7 +371,7 @@ def discover_live_rooms(limit: int) -> list[tuple[str, str]]:
                 for r in rooms:
                     u = (r.get("username") or "").strip().lower()
                     if u and u not in found:
-                        found[u] = f"{u}_live_{today}.mp4"
+                        found[u] = (f"{u}_live_{today}.mp4", None)
                         if len(found) >= limit:
                             break
         except Exception:
@@ -366,17 +383,27 @@ def discover_live_rooms(limit: int) -> list[tuple[str, str]]:
             try:
                 q = urllib.parse.quote(u, safe="")
                 req = urllib.request.Request(
-                    f"{url}/rest/v1/recordings?username=eq.{q}&select=filename&order=timestamp.desc&limit=1",
+                    f"{url}/rest/v1/recordings?username=eq.{q}&select=filename,timestamp&order=timestamp.desc&limit=1",
                     headers=headers,
                 )
                 with urllib.request.urlopen(req, timeout=8) as resp:
                     rows = json.loads(resp.read().decode("utf-8", "replace"))
                     if rows and rows[0].get("filename"):
-                        found[u] = rows[0]["filename"]
+                        rec_ts: float | None = None
+                        raw_ts = rows[0].get("timestamp")
+                        if raw_ts:
+                            try:
+                                parsed = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                                # Only anchor to recording start if started within last 3 hours (live session)
+                                if abs(time.time() - parsed.timestamp()) < 3 * 3600:
+                                    rec_ts = parsed.timestamp()
+                            except Exception:
+                                pass
+                        found[u] = (rows[0]["filename"], rec_ts)
             except Exception:
                 pass
 
-    return list(found.items())[:limit]
+    return [(u, fn, ts) for u, (fn, ts) in list(found.items())[:limit]]
 
 
 def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict]) -> int:
@@ -433,7 +460,7 @@ def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict
         return resp.status
 
 
-async def stream_rooms(targets: list[tuple[str, str]], duration_sec: int, flush_every: int = 30) -> int:
+async def stream_rooms(targets: list[tuple[str, str, float | None]], duration_sec: int, flush_every: int = 30) -> int:
     try:
         import websockets
     except ImportError:
@@ -444,13 +471,15 @@ async def stream_rooms(targets: list[tuple[str, str]], duration_sec: int, flush_
     aggs: dict[str, BucketAggregator] = {}
     filenames: dict[str, str] = {}
 
-    for username, fname in targets:
+    for target in targets:
+        username, fname = target[0], target[1]
+        start_ts = target[2] if len(target) > 2 else None
         uid, viewers = fetch_room_meta(username)
         if not uid:
             print(f"[ably:{username}] skipped (no room_uid)", flush=True)
             continue
         room_pairs.append((username, uid))
-        agg = BucketAggregator()
+        agg = BucketAggregator(start_ts=start_ts)
         agg.observe_viewers(viewers)
         aggs[username] = agg
         filenames[username] = fname
@@ -546,6 +575,7 @@ def main() -> int:
     ap.add_argument("--refresh-rooms", type=int, default=900, help="Seconds before refreshing live room list in --auto mode")
     ap.add_argument("--username", help="Single-room username")
     ap.add_argument("--filename", help="Single-room recording filename")
+    ap.add_argument("--start-ts", type=float, default=None, help="Optional Unix start timestamp to align buckets with recording t=0")
     ap.add_argument("--duration", type=int, default=300, help="Run duration in seconds (0 = forever)")
     ap.add_argument("--flush-every", type=int, default=30)
     args = ap.parse_args()
@@ -566,7 +596,7 @@ def main() -> int:
         return 0
     if not args.username or not args.filename:
         ap.error("provide either --auto or both --username and --filename")
-    return asyncio.run(stream_rooms([(args.username, args.filename)], args.duration, args.flush_every))
+    return asyncio.run(stream_rooms([(args.username, args.filename, args.start_ts)], args.duration, args.flush_every))
 
 
 if __name__ == "__main__":
