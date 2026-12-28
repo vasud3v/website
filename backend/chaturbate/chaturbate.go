@@ -54,6 +54,7 @@ type APIResponse struct {
 	RoomTitle         string   `json:"room_title"`
 	Tags              []string `json:"tags"`
 	NumUsers          int      `json:"num_users"`
+	NumViewers        int      `json:"num_viewers"`
 	BroadcasterGender string   `json:"broadcaster_gender"`
 	SummaryCardImage  string   `json:"summary_card_image"`
 	EdgeRegion        string   `json:"edge_region"`
@@ -66,6 +67,15 @@ func (r *APIResponse) StreamURL() string {
 		return r.HLSSource
 	}
 	return r.URL
+}
+
+// Viewers returns the live viewer count, supporting both num_users (legacy) and
+// num_viewers (returned by cb.xxx chatvideocontext).
+func (r *APIResponse) Viewers() int {
+	if r.NumUsers > 0 {
+		return r.NumUsers
+	}
+	return r.NumViewers
 }
 
 // Client represents an API client for interacting with Chaturbate.
@@ -183,7 +193,7 @@ func fetchStream(ctx context.Context, client *internal.Req, username string, roo
 		if roomInfo != nil {
 			roomInfo.RoomTitle = resp.RoomTitle
 			roomInfo.Tags = resp.Tags
-			roomInfo.NumUsers = resp.NumUsers
+			roomInfo.NumUsers = resp.Viewers()
 			roomInfo.SummaryCardImage = resp.SummaryCardImage
 			roomInfo.EdgeRegion = resp.EdgeRegion
 			if resp.BroadcasterGender != "" {
@@ -233,7 +243,7 @@ func fetchStream(ctx context.Context, client *internal.Req, username string, roo
 	if roomInfo != nil {
 		roomInfo.RoomTitle = resp.RoomTitle
 		roomInfo.Tags = resp.Tags
-		roomInfo.NumUsers = resp.NumUsers
+		roomInfo.NumUsers = resp.Viewers()
 		roomInfo.SummaryCardImage = resp.SummaryCardImage
 		roomInfo.EdgeRegion = resp.EdgeRegion
 		if resp.BroadcasterGender != "" {
