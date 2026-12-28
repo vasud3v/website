@@ -17,16 +17,16 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-27T19:14:18.836871+00:00",
-      "finished_at": "2026-12-27T19:14:19.608760+00:00"
+      "started_at": "2026-12-28T01:08:15.080758+00:00",
+      "finished_at": "2026-12-28T01:08:16.033879+00:00"
     },
     "sheeshfans": {
       "site": "sheeshfans",
       "mode": "resume",
       "status": "completed",
-      "start_page": 753,
-      "end_page": 753,
-      "current_page": 752,
+      "start_page": 755,
+      "end_page": 755,
+      "current_page": 754,
       "pages_crawled": 0,
       "items_found": 0,
       "items_new": 0,
@@ -36,8 +36,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-27T19:14:15.917601+00:00",
-      "finished_at": "2026-12-27T19:14:16.153208+00:00"
+      "started_at": "2026-12-28T01:08:12.339449+00:00",
+      "finished_at": "2026-12-28T01:08:12.699229+00:00"
     },
     "borntobefuck": {
       "site": "borntobefuck",
@@ -55,27 +55,27 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-27T19:14:21.333174+00:00",
-      "finished_at": "2026-12-27T19:14:22.173646+00:00"
+      "started_at": "2026-12-28T01:08:17.917691+00:00",
+      "finished_at": "2026-12-28T01:08:18.633219+00:00"
     },
     "influencersgonewild": {
       "site": "influencersgonewild",
       "mode": "resume",
       "status": "completed",
-      "start_page": 670,
-      "end_page": 670,
-      "current_page": 670,
+      "start_page": 674,
+      "end_page": 674,
+      "current_page": 674,
       "pages_crawled": 1,
       "items_found": 14,
-      "items_new": 12,
+      "items_new": 11,
       "items_merged": 0,
-      "skipped_known": 0,
+      "skipped_known": 1,
       "skipped_unresolved": 0,
-      "upserted": 12,
+      "upserted": 11,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-27T19:13:55.514732+00:00",
-      "finished_at": "2026-12-27T19:14:14.390685+00:00"
+      "started_at": "2026-12-28T01:07:51.449749+00:00",
+      "finished_at": "2026-12-28T01:08:10.878000+00:00"
     }
   },
   "started_at": "2026-11-23T18:25:28.119231+00:00",
@@ -88,10 +88,10 @@
   ],
   "pages_per_site": 1,
   "dry_run": true,
-  "updated_at": "2026-12-27T19:14:22.580650+00:00",
-  "finished_at": "2026-12-27T19:14:22Z",
+  "updated_at": "2026-12-28T01:08:19.176418+00:00",
+  "finished_at": "2026-12-28T01:08:19Z",
   "totals": {
-    "upserted": 12
+    "upserted": 11
   },
   "failed_sites": [],
   "degraded_sites": []
