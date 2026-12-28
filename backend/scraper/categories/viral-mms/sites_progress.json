@@ -7,7 +7,7 @@
       "status": "completed",
       "upserted": 26,
       "last_error": null,
-      "finished_at": "2026-12-28T01:26:30.584385+00:00",
+      "finished_at": "2026-12-28T12:57:10.485365+00:00",
       "items_found": 56,
       "current_page": 1,
       "skipped_dead": 2,
@@ -20,7 +20,7 @@
       "status": "completed",
       "upserted": 38,
       "last_error": null,
-      "finished_at": "2026-12-28T01:26:31.805822+00:00",
+      "finished_at": "2026-12-28T12:57:11.575599+00:00",
       "items_found": 56,
       "current_page": 1,
       "skipped_dead": 0,
@@ -31,11 +31,11 @@
       "site": "spicymms",
       "errors": 0,
       "status": "completed",
-      "upserted": 20,
+      "upserted": 19,
       "last_error": null,
-      "finished_at": "2026-12-28T01:26:26.505191+00:00",
+      "finished_at": "2026-12-28T12:57:08.503933+00:00",
       "items_found": 20,
-      "current_page": 161,
+      "current_page": 165,
       "skipped_dead": 0,
       "pages_crawled": 1,
       "skipped_unresolved": 0
@@ -44,23 +44,28 @@
       "site": "indianbfclips",
       "errors": 0,
       "status": "completed",
-      "upserted": 20,
+      "upserted": 19,
       "last_error": null,
-      "finished_at": "2026-12-28T01:26:42.477655+00:00",
+      "finished_at": "2026-12-28T12:57:20.541080+00:00",
       "items_found": 20,
-      "current_page": 161,
+      "current_page": 165,
       "skipped_dead": 0,
       "pages_crawled": 1,
       "skipped_unresolved": 0
     }
   },
   "started_at": "2026-11-26T07:10:50.794371+00:00",
-  "sites_requested": [],
-  "updated_at": "2026-12-28T07:02:19.938002+00:00",
+  "sites_requested": [
+    "spicymms",
+    "desi49",
+    "mydesi",
+    "indianbfclips"
+  ],
+  "updated_at": "2026-12-28T12:57:20.789424+00:00",
   "failed_sites": [],
   "degraded_sites": [],
-  "finished_at": "2026-12-28T07:02:19.937980+00:00",
+  "finished_at": "2026-12-28T12:57:20.789396+00:00",
   "totals": {
-    "upserted": 0
+    "upserted": 40
   }
 }

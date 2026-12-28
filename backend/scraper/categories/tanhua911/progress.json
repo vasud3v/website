@@ -17,8 +17,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:54.903777+00:00",
-      "finished_at": "2026-12-28T07:01:56.693691+00:00"
+      "started_at": "2026-12-28T12:56:33.993465+00:00",
+      "finished_at": "2026-12-28T12:56:35.890246+00:00"
     },
     "tanhua911:mote-sipai": {
       "category": "tanhua911:mote-sipai",
@@ -36,8 +36,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:44.629051+00:00",
-      "finished_at": "2026-12-28T07:01:46.379806+00:00"
+      "started_at": "2026-12-28T12:56:22.524810+00:00",
+      "finished_at": "2026-12-28T12:56:24.530414+00:00"
     },
     "tanhua911:huisuo-anmo": {
       "category": "tanhua911:huisuo-anmo",
@@ -55,8 +55,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:02:00.987259+00:00",
-      "finished_at": "2026-12-28T07:02:02.856658+00:00"
+      "started_at": "2026-12-28T12:56:40.726433+00:00",
+      "finished_at": "2026-12-28T12:56:42.786444+00:00"
     },
     "tanhua911:sm-tiaojiao": {
       "category": "tanhua911:sm-tiaojiao",
@@ -74,8 +74,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:52.880347+00:00",
-      "finished_at": "2026-12-28T07:01:54.666789+00:00"
+      "started_at": "2026-12-28T12:56:31.801281+00:00",
+      "finished_at": "2026-12-28T12:56:33.734621+00:00"
     },
     "tanhua911:zhibo-luping": {
       "category": "tanhua911:zhibo-luping",
@@ -93,8 +93,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:56.912759+00:00",
-      "finished_at": "2026-12-28T07:01:58.691880+00:00"
+      "started_at": "2026-12-28T12:56:36.178446+00:00",
+      "finished_at": "2026-12-28T12:56:38.134037+00:00"
     },
     "tanhua911:zhifu-youhuo": {
       "category": "tanhua911:zhifu-youhuo",
@@ -112,16 +112,16 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:58.917611+00:00",
-      "finished_at": "2026-12-28T07:02:00.757610+00:00"
+      "started_at": "2026-12-28T12:56:38.564168+00:00",
+      "finished_at": "2026-12-28T12:56:40.469125+00:00"
     },
     "tanhua911:zipai-toupai": {
       "category": "tanhua911:zipai-toupai",
       "mode": "resume",
       "status": "completed",
-      "start_page": 331,
-      "end_page": 331,
-      "current_page": 331,
+      "start_page": 335,
+      "end_page": 335,
+      "current_page": 335,
       "pages_crawled": 1,
       "items_found": 24,
       "items_new": 24,
@@ -131,8 +131,8 @@
       "upserted": 24,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:22.896296+00:00",
-      "finished_at": "2026-12-28T07:01:44.362222+00:00"
+      "started_at": "2026-12-28T12:56:00.094555+00:00",
+      "finished_at": "2026-12-28T12:56:22.235418+00:00"
     },
     "tanhua911:jietou-chaodi": {
       "category": "tanhua911:jietou-chaodi",
@@ -150,8 +150,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:02:03.099311+00:00",
-      "finished_at": "2026-12-28T07:02:04.892484+00:00"
+      "started_at": "2026-12-28T12:56:43.077658+00:00",
+      "finished_at": "2026-12-28T12:56:44.956462+00:00"
     },
     "tanhua911:jietou-dashan": {
       "category": "tanhua911:jietou-dashan",
@@ -169,16 +169,16 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:02:08.738573+00:00",
-      "finished_at": "2026-12-28T07:02:10.491136+00:00"
+      "started_at": "2026-12-28T12:56:47.466429+00:00",
+      "finished_at": "2026-12-28T12:56:49.411081+00:00"
     },
     "tanhua911:tanhua-shipin": {
       "category": "tanhua911:tanhua-shipin",
       "mode": "resume",
       "status": "completed",
-      "start_page": 333,
-      "end_page": 333,
-      "current_page": 333,
+      "start_page": 337,
+      "end_page": 337,
+      "current_page": 337,
       "pages_crawled": 1,
       "items_found": 24,
       "items_new": 24,
@@ -188,8 +188,8 @@
       "upserted": 24,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:00:41.254855+00:00",
-      "finished_at": "2026-12-28T07:01:20.780867+00:00"
+      "started_at": "2026-12-28T12:55:18.091910+00:00",
+      "finished_at": "2026-12-28T12:55:57.378189+00:00"
     },
     "tanhua911:xingba-tanhua": {
       "category": "tanhua911:xingba-tanhua",
@@ -207,8 +207,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:02:10.720575+00:00",
-      "finished_at": "2026-12-28T07:02:12.504625+00:00"
+      "started_at": "2026-12-28T12:56:49.716220+00:00",
+      "finished_at": "2026-12-28T12:56:51.595789+00:00"
     },
     "tanhua911:dingmei-tanhua": {
       "category": "tanhua911:dingmei-tanhua",
@@ -226,8 +226,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:02:12.741535+00:00",
-      "finished_at": "2026-12-28T07:02:14.503699+00:00"
+      "started_at": "2026-12-28T12:56:51.935936+00:00",
+      "finished_at": "2026-12-28T12:56:53.886819+00:00"
     },
     "tanhua911:wangbao-chigua": {
       "category": "tanhua911:wangbao-chigua",
@@ -245,8 +245,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:48.607854+00:00",
-      "finished_at": "2026-12-28T07:01:50.583836+00:00"
+      "started_at": "2026-12-28T12:56:27.099911+00:00",
+      "finished_at": "2026-12-28T12:56:29.141181+00:00"
     },
     "tanhua911:yanzhi-dingshe": {
       "category": "tanhua911:yanzhi-dingshe",
@@ -264,8 +264,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:46.601531+00:00",
-      "finished_at": "2026-12-28T07:01:48.370140+00:00"
+      "started_at": "2026-12-28T12:56:24.829093+00:00",
+      "finished_at": "2026-12-28T12:56:26.807664+00:00"
     },
     "tanhua911:zhongkou-jiqing": {
       "category": "tanhua911:zhongkou-jiqing",
@@ -283,8 +283,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:02:06.695488+00:00",
-      "finished_at": "2026-12-28T07:02:08.515467+00:00"
+      "started_at": "2026-12-28T12:56:45.257503+00:00",
+      "finished_at": "2026-12-28T12:56:47.120923+00:00"
     },
     "tanhua911:jiudian-shexiangtou": {
       "category": "tanhua911:jiudian-shexiangtou",
@@ -302,15 +302,15 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-28T07:01:50.821239+00:00",
-      "finished_at": "2026-12-28T07:01:52.638414+00:00"
+      "started_at": "2026-12-28T12:56:29.598942+00:00",
+      "finished_at": "2026-12-28T12:56:31.488253+00:00"
     }
   },
   "started_at": "2026-12-05T07:14:07.750711+00:00",
-  "updated_at": "2026-12-28T07:02:14.744049+00:00",
+  "updated_at": "2026-12-28T12:56:54.151226+00:00",
   "failed_sites": [],
   "degraded_sites": [],
-  "finished_at": "2026-12-28T07:02:14Z",
+  "finished_at": "2026-12-28T12:56:54Z",
   "totals": {
     "upserted": 48
   },
