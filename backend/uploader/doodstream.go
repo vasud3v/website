@@ -44,7 +44,7 @@ func NewDoodStreamUploader(apiKey string) *DoodStreamUploader {
 	return &DoodStreamUploader{
 		keys: ring,
 		client: &http.Client{
-			Timeout: 120 * time.Minute, // Long timeout for large video uploads
+			Timeout: 30 * time.Minute, // Cap single upload attempt so a wedged server fails fast
 			Transport: &http.Transport{
 				MaxIdleConns:        100,
 				MaxIdleConnsPerHost: 100,

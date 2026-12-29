@@ -499,8 +499,11 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 }
 
 func analyzeMotionScore(ctx context.Context, videoPath string) (frameQualityStats, error) {
+	// -skip_frame nokey decodes only keyframes instead of every frame on long
+	// 1080p60 recordings, keeping highlight analysis well inside highlightBudget.
 	cmd := config.FFmpegCommandContext(ctx,
 		"-hide_banner", "-nostats",
+		"-skip_frame", "nokey",
 		"-i", videoPath,
 		"-vf", "scale=160:90,fps=1,blackdetect=d=1.0:pix_th=0.10,freezedetect=n=0.003:d=3,signalstats,select='gte(scene,0)',metadata=print",
 		"-an",
@@ -509,6 +512,16 @@ func analyzeMotionScore(ctx context.Context, videoPath string) (frameQualityStat
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return frameQualityStats{}, fmt.Errorf("%w: %v", ctx.Err(), err)
+		}
+		tail := strings.TrimSpace(stderr.String())
+		if len(tail) > 240 {
+			tail = tail[len(tail)-240:]
+		}
+		if tail != "" {
+			return frameQualityStats{}, fmt.Errorf("%w: %s", err, tail)
+		}
 		return frameQualityStats{}, err
 	}
 	return parseFrameQuality(stderr.String()), nil

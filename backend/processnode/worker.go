@@ -206,9 +206,38 @@ func Run(ctx context.Context, cfg Config) error {
 			workerLoop(ctx, client, &cfg, idx)
 		}(i)
 	}
-	wg.Wait()
+	waitWorkersWithGrace(ctx, &wg, cfg.Logger, cfg.NodeID)
 	cfg.Logger.Info("[%s] processing node stopped", cfg.NodeID)
 	return nil
+}
+
+// shutdownGrace bounds how long Run waits for in-flight workers to exit after
+// the session context is cancelled. Prevents a wedged non-context-aware upload
+// from holding the runner until GitHub Actions hard-cancels the job at 350m.
+var shutdownGrace = 3 * time.Minute
+
+func waitWorkersWithGrace(ctx context.Context, wg *sync.WaitGroup, logger Logger, nodeID string) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		t := time.NewTimer(shutdownGrace)
+		defer t.Stop()
+		select {
+		case <-done:
+			return true
+		case <-t.C:
+			if logger != nil {
+				logger.Warn("[%s] shutdown grace (%s) expired with worker(s) still in flight — exiting cleanly", nodeID, shutdownGrace)
+			}
+			return false
+		}
+	}
 }
 
 // Readable-master candidate cache: during an Uploadg download-quota outage
