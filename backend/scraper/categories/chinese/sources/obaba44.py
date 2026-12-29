@@ -327,13 +327,46 @@ def _fetch_player_chain(vid: str, max_parts: int = 40) -> List[Dict[str, Any]]:
     return parts
 
 
+_RE_DEAD_HOST = re.compile(
+    r"^https?://(?:[^/]*\.)?(?:gakk[a-z0-9-]*\.top|xibaom\d+\.(?:com|top)|xibaocj\.com)(?:/|$)",
+    re.I,
+)
+_DEAD_HOST_CACHE: set[str] = set()
+
+
+def _is_playable_m3u8(url: str, timeout: int = 6) -> bool:
+    """Fast pre-check so unreachable/broken HLS hosts are skipped at scrape time."""
+    if not url or _RE_DEAD_HOST.match(url):
+        return False
+    m = re.match(r"^https?://([^/?#]+)", url, re.I)
+    host = m.group(1).lower() if m else ""
+    if host and host in _DEAD_HOST_CACHE:
+        return False
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.obaba44.cc/"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            if r.status != 200:
+                return False
+            head = r.read(256).decode("utf-8", "ignore")
+            return "#EXTM3U" in head
+    except Exception as e:
+        code = getattr(e, "code", None)
+        if host and code in (520, 521, 522, 523, 524, 525, 526, 530):
+            _DEAD_HOST_CACHE.add(host)
+        return False
+
+
 def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
     """Fetches the detail page (date/title) and the play chain (HLS manifests).
 
     Fills: published_at, full_video_url (first part's manifest), all part
     manifests in raw_payload, video_mime_type, resolution/quality via ffprobe.
-    On a definitive 404 the card is marked dead so the ledger stops retrying;
-    anything else (probe failure, odd segment formats) is kept as-is.
+    On a definitive 404 or unreachable/dead HLS host, the card is marked dead
+    so the ledger stops retrying and skips storing unplayable videos.
     """
     url = card.get("detail_url")
     vid = str(card.get("source_post_id") or "")
@@ -361,16 +394,21 @@ def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
         if h1_title and not merged.get("title"):
             merged["title"] = h1_title
 
-    # Play chain: every part's directly playable HLS manifest.
+    # Play chain: keep only directly playable HLS manifests (skip dead hosts).
     parts = _fetch_player_chain(vid)
     first_url = None
     all_urls: List[str] = []
+    skipped_unplayable = 0
     for part in parts:
         u = _abs(str(part.get("url") or ""))
-        if u:
-            all_urls.append(u)
-            if first_url is None:
-                first_url = u
+        if not u:
+            continue
+        if not _is_playable_m3u8(u):
+            skipped_unplayable += 1
+            continue
+        all_urls.append(u)
+        if first_url is None:
+            first_url = u
     if first_url:
         merged["full_video_url"] = first_url
         merged["video_mime_type"] = "application/x-mpegURL"
@@ -393,5 +431,9 @@ def enrich_detail(card: Dict[str, Any]) -> Dict[str, Any]:
             merged["quality_score"] = 720
     else:
         merged["full_video_url"] = None
-        merged["raw_payload"] = {"source": SOURCE_SITE, "playback": "unavailable-at-scrape-time"}
+        if skipped_unplayable > 0:
+            merged["dead"] = True
+            merged["raw_payload"] = {"source": SOURCE_SITE, "playback": "unplayable-host-skipped"}
+        else:
+            merged["raw_payload"] = {"source": SOURCE_SITE, "playback": "unavailable-at-scrape-time"}
     return merged
