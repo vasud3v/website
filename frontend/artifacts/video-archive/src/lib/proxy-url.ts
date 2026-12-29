@@ -47,6 +47,12 @@ const NO_PROXY_HOSTS: string[] = [
   "influencersgonewild.com",
   "influencersgonewild.net",
   "sheeshfans.com",
+  // obaba44 cover CDN (cdnth.jhtu168.top): Cloudflare bot protection answers
+  // the Worker's datacenter egress with a JS-challenge HTML page (HTTP 200),
+  // which /api/media used to relay and cache as an immutable image. Real
+  // browsers load these covers directly with 200 image/png, so bypass the
+  // proxy (ChineseCard already sets referrerPolicy="no-referrer").
+  "jhtu168.top",
   // NOTE: imgchest.com was removed from this list on 2026-09-26. The old note
   // claimed it "returns 403 when loaded directly" — re-probed against
   // production and that is no longer true: cdn.imgchest.com answers 200 to a

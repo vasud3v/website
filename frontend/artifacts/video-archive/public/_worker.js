@@ -4462,6 +4462,23 @@ async function handleApi(request, env, url, ctx) {
 
       const rawType = (upstreamRes.headers.get("content-type") || "").toLowerCase();
 
+      // Bot-protection / error pages are frequently returned as HTTP 200
+      // text/html (e.g. Cloudflare's ge_js_validator challenge on
+      // cdnth.jhtu168.top when hit from Worker egress). Without this guard the
+      // HTML was returned with immutable 1-year cache headers, poisoning
+      // /api/media for every thumbnail URL. Treat markup/JSON on a still-image
+      // request as an upstream failure -> short-lived placeholder, no caching.
+      if (
+        !isMediaStream &&
+        !isPlaylist &&
+        !rawType.includes("mpegurl") &&
+        (rawType.includes("text/html") ||
+          rawType.includes("application/xhtml") ||
+          rawType.includes("application/json"))
+      ) {
+        return mediaFallbackResponse(upstreamRes.status);
+      }
+
       // HLS playlists from referer-locked CDNs carry RELATIVE variant/segment
       // URIs (`720p/video.m3u8`, `seg_00000.ts`). Streamed verbatim the browser
       // resolves those against OUR origin and 404s, so every URI is resolved
@@ -5289,6 +5306,92 @@ const AVS_DIRECT_HOST_RE = /(^|\.)clicknplay\.to$/i;
 // share one origin fetch per isolate instead of fanning out N identical
 // upstream requests. Entries self-expire; bounded map size.
 const streamInflight = new Map();
+
+// Background HLS segment prefetch for per-connection-throttled CDNs (the
+// obaba44 family: thts*.top / thm3u8.* / xibaom* / gakk*). Fetching a single
+// ~1.5MB JPEG segment from these origins takes 4-5s — roughly as long as the
+// 4s of video it carries — so hls.js' sequential fragment loader cannot stay
+// ahead of playback and the player stalls every few seconds. Warming the next
+// few segments into the colo cache in parallel multiplies throughput (the
+// throttle is per connection) so the player's requests hit the edge in ~10ms.
+const OBABA_SEGMENT_HOST_RE = /(^|\.)(?:thts\d+\.top|thm3u8\.(?:co|vip)|xibaom\d+\.(?:com|top)|xibaocj\.com|gakk[a-z0-9-]*\.top)$/i;
+const streamPrefetching = new Set();
+const OBABA_PREFETCH_AHEAD = 6;
+const OBABA_PREFETCH_MAX_BYTES = 24 * 1024 * 1024;
+
+function scheduleObabaSegmentPrefetch(segUrl, requestUrl, ctx) {
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
+  let u;
+  try {
+    u = new URL(segUrl);
+  } catch {
+    return;
+  }
+  if (!OBABA_SEGMENT_HOST_RE.test(u.hostname)) return;
+  if (u.protocol !== "https:" && u.protocol !== "http:") return;
+  const m = u.pathname.match(/^(.*?)(\d+)(\.[A-Za-z0-9]+)$/);
+  if (!m) return;
+  const [, prefix, digits, ext] = m;
+  const base = parseInt(digits, 10);
+  const width = digits.length;
+  const originBase = u.origin;
+  let reqOrigin;
+  try {
+    reqOrigin = new URL(requestUrl).origin;
+  } catch {
+    return;
+  }
+  const todo = [];
+  for (let step = 1; step <= OBABA_PREFETCH_AHEAD; step++) {
+    const nextPath = prefix + String(base + step).padStart(width, "0") + ext;
+    const nextUrl = originBase + nextPath;
+    const proxyKey = new URL("/api/player/stream?url=" + encodeURIComponent(nextUrl), reqOrigin).toString();
+    if (streamPrefetching.has(proxyKey)) continue;
+    streamPrefetching.add(proxyKey);
+    todo.push({ nextUrl, proxyKey });
+  }
+  if (!todo.length) return;
+  const cache = caches.default;
+  const run = async () => {
+    await Promise.all(todo.map(async ({ nextUrl, proxyKey }) => {
+      try {
+        const keyReq = new Request(proxyKey, { method: "GET" });
+        if (await cache.match(keyReq)) return;
+        const r = await fetch(nextUrl, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          },
+        });
+        if (r.status !== 200 || !r.body) {
+          try { await r.body?.cancel(); } catch { /* already closed */ }
+          return;
+        }
+        const ct = (r.headers.get("content-type") || "").toLowerCase();
+        const len = parseInt(r.headers.get("content-length") || "0", 10);
+        if (ct.includes("text/html") || ct.includes("application/json") || (len && len > OBABA_PREFETCH_MAX_BYTES)) {
+          try { await r.body.cancel(); } catch { /* already closed */ }
+          return;
+        }
+        const buf = await r.arrayBuffer();
+        if (!buf.byteLength || buf.byteLength > OBABA_PREFETCH_MAX_BYTES) return;
+        const headers = new Headers();
+        headers.set("Content-Type", ct || "application/octet-stream");
+        headers.set("Content-Length", String(buf.byteLength));
+        headers.set("Access-Control-Allow-Origin", "*");
+        headers.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+        headers.set("Access-Control-Allow-Headers", "*");
+        headers.set("Accept-Ranges", "bytes");
+        headers.set("Cache-Control", "public, max-age=604800, immutable");
+        await cache.put(keyReq, new Response(buf, { status: 200, headers }));
+      } catch {
+        /* prefetch is best-effort */
+      } finally {
+        streamPrefetching.delete(proxyKey);
+      }
+    }));
+  };
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(run().catch(() => {}));
+}
 const AVS_DEAD_GATE_RE = /(rlct\.php|gounlimited\.to|parklogic\.com|headlinelogic\.com|click-v4\.com|junimedclk\.com|plarclck\.com|adorarama\.com)/i;
 
 function extractIframeSources(html, pageUrl) {
@@ -5851,12 +5954,34 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
       // 91porna.com manifests (yd-jhph-hls.bustvg.cn) and keys/segments (*.bnghgs.cn,
       // rotated from *.hfdqcn.cn; new2.bnghgs.cn also serves thumbnails for both sources)
       "bustvg.cn", "hfdqcn.cn", "bnghgs.cn",
+      // obaba44 MacCMS families (thm3u8/xibaom/gakk): manifests and AES .jpg
+      // segments rotate across numbered hosts (thm3u8.co playlist -> thts4.top
+      // segments, plus xibaom* and gakkxx.top manifests), so match the host
+      // families instead of listing every numbered rotation.
+      "thts4.top", "xibaom20.com", "xibaom4.top", "xibaom5.top", "xibaom8.top",
+      "xibaocj.com", "gakkxx.top",
+    ];
+    // Rotating numbered hosts for sources like obaba44: regex patterns are
+    // checked in addition to the exact suffix allowlist above.
+    const STREAM_HOST_PATTERNS = [
+      /^thm3u8\.(?:co|vip)$/i,
+      /^thts\d+\.top$/i,
+      /^xibaom\d+\.(?:com|top)$/i,
+      /^xibaocj\.com$/i,
+      /^gakk[a-z0-9-]*\.top$/i,
     ];
     const hostMatch = streamUpstreamUrl.match(/^https?:\/\/([^/?#]+)/i);
     const reqHost = hostMatch ? hostMatch[1].toLowerCase() : "";
-    if (!STREAM_HOST_SUFFIXES.some((s) => reqHost === s || reqHost.endsWith("." + s))) {
+    if (
+      !STREAM_HOST_SUFFIXES.some((s) => reqHost === s || reqHost.endsWith("." + s)) &&
+      !STREAM_HOST_PATTERNS.some((re) => re.test(reqHost))
+    ) {
       return errorResponse("Stream host not allowed", 403);
     }
+
+    // Keep the next few obaba44 segments warming in the colo cache (runs on
+    // cache hits too so the prefetch window keeps sliding forward).
+    scheduleObabaSegmentPrefetch(streamUpstreamUrl, url.toString(), ctx);
 
     try {
       // Edge cache: segments and playlists are immutable, so serve repeat
@@ -5959,7 +6084,7 @@ async function resolveHotScopesEmbed(targetUrl, searchParams) {
         referer = "https://www.samusar.com/";
       } else if (targetObj.hostname.includes("nowplay")) {
         referer = "https://nowplay.to/";
-      } else if (targetObj.hostname.includes("xianshipian") || targetObj.hostname.includes("aomcyou") || targetObj.hostname.includes("apianmeng") || targetObj.hostname.includes("atukjhesk") || targetObj.hostname.includes("krevonix") || targetObj.hostname.includes("cdn2020") || targetObj.hostname.includes("97img") || targetObj.hostname.includes("thm3u8") || targetObj.hostname.includes("sxtmo") || targetObj.hostname.includes("oshaeo") || targetObj.hostname.includes("hkyy0833") || targetObj.hostname.includes("micgqv") || targetObj.hostname.includes("mkimfs") || targetObj.hostname.includes("ucjosl") || targetObj.hostname.includes("cloudfront")) {
+      } else if (targetObj.hostname.includes("xianshipian") || targetObj.hostname.includes("aomcyou") || targetObj.hostname.includes("apianmeng") || targetObj.hostname.includes("atukjhesk") || targetObj.hostname.includes("krevonix") || targetObj.hostname.includes("cdn2020") || targetObj.hostname.includes("97img") || targetObj.hostname.includes("thm3u8") || targetObj.hostname.includes("thts") || targetObj.hostname.includes("xibaom") || targetObj.hostname.includes("xibaocj") || targetObj.hostname.includes("gakk") || targetObj.hostname.includes("sxtmo") || targetObj.hostname.includes("oshaeo") || targetObj.hostname.includes("hkyy0833") || targetObj.hostname.includes("micgqv") || targetObj.hostname.includes("mkimfs") || targetObj.hostname.includes("ucjosl") || targetObj.hostname.includes("cloudfront")) {
         // fangsung CDNs: bbcdn 403s any FOREIGN referer but allows none at all
         // (it also 403s Cloudflare-worker egress even with the site referer,
         // so send no Referer header at all for these hosts). The apianmeng

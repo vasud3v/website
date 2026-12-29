@@ -22,6 +22,12 @@ describe("proxyImageUrl host routing", () => {
     expect(out).not.toMatch(/wsrv\.nl|weserv/);
   });
 
+  it("loads obaba44 cover CDN direct (Worker egress gets a Cloudflare challenge)", () => {
+    const url = "https://cdnth.jhtu168.top/upload/vod/20261228-1/413a17e7144f6d95b3ba2bc64dd53d45.png";
+    expect(proxyUrl(url)).toBe(url);
+    expect(proxyImageUrl(url, { width: 320 })).toBe(url);
+  });
+
   it("loads catbox thumbnails DIRECT, never through wsrv", () => {
     // wsrv's resolvers intermittently fail DNS for catbox and report it as a
     // 404, not a 5xx, so a wsrv-routed catbox image is indistinguishable from a
