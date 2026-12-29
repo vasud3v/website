@@ -1,6 +1,7 @@
 package uploader
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/teacat/chaturbate-dvr/server"
@@ -20,6 +22,14 @@ var (
 	// gofileUploadURLFmt builds the per-server upload endpoint. A var so tests
 	// can route uploads to a local httptest server.
 	gofileUploadURLFmt = "https://%s.gofile.io/contents/uploadfile"
+	// gofileUploadTimeout caps a single GoFile playback upload attempt (was 120m
+	// x 3 attempts = up to 6h, which hung processor jobs past GitHub's 350m cap).
+	gofileUploadTimeout = 30 * time.Minute
+	// gofileStallTimeout aborts an upload attempt when zero bytes make progress
+	// for this duration so a wedged server fails fast and retries on another.
+	gofileStallTimeout = 3 * time.Minute
+	// gofileAPIRequestTimeout bounds metadata calls like GET /servers.
+	gofileAPIRequestTimeout = 30 * time.Second
 )
 
 // GoFileUploader handles uploading files to GoFile.io
@@ -31,7 +41,7 @@ type GoFileUploader struct {
 func NewGoFileUploader() *GoFileUploader {
 	return &GoFileUploader{
 		client: &http.Client{
-			Timeout: 120 * time.Minute, // Long timeout for large video uploads
+			Timeout: gofileUploadTimeout,
 			Transport: &http.Transport{
 				MaxIdleConns:          100,
 				MaxIdleConnsPerHost:   100,
@@ -135,7 +145,9 @@ func (u *GoFileUploader) UploadWithProgress(filePath string, progress ProgressFu
 }
 
 func (u *GoFileUploader) getBestServer() (string, error) {
-	req, err := http.NewRequest("GET", gofileAPIBase+"/servers", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), gofileAPIRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", gofileAPIBase+"/servers", nil)
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
@@ -179,6 +191,44 @@ func (u *GoFileUploader) uploadFile(server, filePath, token string, progress Pro
 	pipeReader, pipeWriter := io.Pipe()
 	writer := multipart.NewWriter(pipeWriter)
 
+	// Stall watchdog: cancel the HTTP request if no bytes are read/sent for
+	// gofileStallTimeout so a wedged GoFile edge server fails fast instead of
+	// holding the worker until the full HTTP client timeout expires.
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+	var lastProgress atomic.Int64
+	lastProgress.Store(time.Now().UnixNano())
+	var stalled atomic.Bool
+	watchDone := make(chan struct{})
+	defer close(watchDone)
+	if gofileStallTimeout > 0 {
+		go func() {
+			checkEvery := gofileStallTimeout / 6
+			if checkEvery < 10*time.Millisecond {
+				checkEvery = 10 * time.Millisecond
+			}
+			if checkEvery > 15*time.Second {
+				checkEvery = 15 * time.Second
+			}
+			ticker := time.NewTicker(checkEvery)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-watchDone:
+					return
+				case <-ticker.C:
+					last := time.Unix(0, lastProgress.Load())
+					if time.Since(last) >= gofileStallTimeout {
+						stalled.Store(true)
+						cancelReq()
+						pipeReader.CloseWithError(fmt.Errorf("gofile upload stalled: no progress for %s", gofileStallTimeout))
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	// Start writing in a goroutine
 	errChan := make(chan error, 1)
 	go func() {
@@ -197,7 +247,13 @@ func (u *GoFileUploader) uploadFile(server, filePath, token string, progress Pro
 		if fi != nil {
 			fileSize = fi.Size()
 		}
-		progressFile := NewProgressReaderWithCallback(file, fileSize, "GoFile", progress)
+		wrappedProgress := func(host string, current, total int64) {
+			lastProgress.Store(time.Now().UnixNano())
+			if progress != nil {
+				progress(host, current, total)
+			}
+		}
+		progressFile := NewProgressReaderWithCallback(file, fileSize, "GoFile", wrappedProgress)
 
 		// Use a larger buffer for faster copying (4MB chunks)
 		buf := make([]byte, 4*1024*1024)
@@ -206,6 +262,9 @@ func (u *GoFileUploader) uploadFile(server, filePath, token string, progress Pro
 			writer.Close()
 			return
 		}
+		// Upload body finished streaming; keep watchdog timestamp fresh while
+		// waiting for GoFile's response (ResponseHeaderTimeout bounds that phase).
+		lastProgress.Store(time.Now().UnixNano())
 
 		// Close writer before signaling success to flush multipart boundary
 		if err := writer.Close(); err != nil {
@@ -217,7 +276,7 @@ func (u *GoFileUploader) uploadFile(server, filePath, token string, progress Pro
 	}()
 
 	uploadURL := fmt.Sprintf(gofileUploadURLFmt, server)
-	req, err := http.NewRequest("POST", uploadURL, pipeReader)
+	req, err := http.NewRequestWithContext(reqCtx, "POST", uploadURL, pipeReader)
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
@@ -231,6 +290,9 @@ func (u *GoFileUploader) uploadFile(server, filePath, token string, progress Pro
 
 	resp, err := u.client.Do(req)
 	if err != nil {
+		if stalled.Load() {
+			err = fmt.Errorf("gofile upload stalled: no progress for %s", gofileStallTimeout)
+		}
 		pipeReader.CloseWithError(err) // unblock the writer goroutine
 		// Drain error channel to avoid goroutine leak
 		select {

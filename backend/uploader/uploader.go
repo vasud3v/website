@@ -782,6 +782,15 @@ func isHostDead(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
+	// A redirect to a dead edge error page (e.g. DoodStream returning
+	// /50x.html pointing at 127.0.0.1:443) is a single bad upload server, not
+	// a permanently dead provider — never disable the whole host for the run.
+	if strings.Contains(msg, "/50x.html") ||
+		strings.Contains(msg, "dial tcp 127.0.0.1:") ||
+		strings.Contains(msg, "dial tcp [::1]:") ||
+		strings.Contains(msg, "dial tcp localhost:") {
+		return false
+	}
 	// Connection timeout with a resolved IP = server is down
 	if (strings.Contains(msg, "dial tcp") && strings.Contains(msg, "timeout")) ||
 		(strings.Contains(msg, "dial tcp") && strings.Contains(msg, "connectex")) ||

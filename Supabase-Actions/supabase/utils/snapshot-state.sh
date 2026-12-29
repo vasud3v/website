@@ -146,7 +146,7 @@ fi
 #   dump.rdb        RDB — compact secondary and fallback if the AOF is ever
 #                   missing/unreadable on restore.
 if RUNNING_SERVICES="$(docker compose ps --services --filter "status=running" 2>/dev/null)" \
-   && printf '%s\n' "$RUNNING_SERVICES" | grep -qx "redis"; then
+   && grep -qx "redis" <<< "$RUNNING_SERVICES"; then
   echo "  💾 saving Redis data..."
   redis_cli() {
     # Resolve the password from the RUNNING container, not the host-side .env.
