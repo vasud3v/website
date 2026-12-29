@@ -98,8 +98,13 @@ export function HlsVideoPlayer({
   const userUnmutedRef = useRef(false);
 
   const nativeMetaHandlerRef = useRef<(() => void) | null>(null);
+  const nativeTimerRef = useRef<number | null>(null);
 
   const destroyHls = useCallback(() => {
+    if (nativeTimerRef.current !== null) {
+      window.clearTimeout(nativeTimerRef.current);
+      nativeTimerRef.current = null;
+    }
     const v = videoRef.current;
     if (v && nativeMetaHandlerRef.current) {
       v.removeEventListener("loadedmetadata", nativeMetaHandlerRef.current);
@@ -156,10 +161,16 @@ export function HlsVideoPlayer({
       setStatusText(null);
       destroyHls();
       if (!Hls.isSupported()) {
-        // Native HLS (Safari/iOS): direct src on the video element.
+        // Native HLS (Safari/iOS): direct src on the video element with a
+        // startup timeout so a dead upstream cannot hang forever.
         video.src = candidates[idx];
         const onMeta = () => {
+          if (nativeTimerRef.current !== null) {
+            window.clearTimeout(nativeTimerRef.current);
+            nativeTimerRef.current = null;
+          }
           nativeMetaHandlerRef.current = null;
+          setStatusText(null);
           if (resumeAt > 0) {
             try {
               video.currentTime = resumeAt;
@@ -167,10 +178,16 @@ export function HlsVideoPlayer({
               /* seek before data */
             }
           }
-          video.play().catch(() => {});
+          if (autoPlay) video.play().catch(() => {});
         };
         nativeMetaHandlerRef.current = onMeta;
         video.addEventListener("loadedmetadata", onMeta, { once: true });
+        nativeTimerRef.current = window.setTimeout(() => {
+          nativeTimerRef.current = null;
+          if (video.readyState < 1) {
+            tryNextCandidate(false);
+          }
+        }, 15_000);
         return;
       }
       const hls = new Hls({
@@ -194,15 +211,13 @@ export function HlsVideoPlayer({
         // Live manifests report duration=Infinity instead of the sliding
         // window length, so the UI can tell live from VOD.
         liveDurationInfinity: true,
-        // The origin is slow and occasionally times out a single request;
-        // retry with generous timeouts instead of surfacing a fatal error
-        // (which forces the watchdog / candidate failover).
-        manifestLoadingTimeOut: 12_000,
-        manifestLoadingMaxRetry: 4,
-        levelLoadingTimeOut: 12_000,
-        levelLoadingMaxRetry: 4,
-        fragLoadingTimeOut: 20_000,
-        fragLoadingMaxRetry: 8,
+        // Fail fast on dead/timed-out origins instead of hanging for 60s+.
+        manifestLoadingTimeOut: 8_000,
+        manifestLoadingMaxRetry: 2,
+        levelLoadingTimeOut: 8_000,
+        levelLoadingMaxRetry: 2,
+        fragLoadingTimeOut: 16_000,
+        fragLoadingMaxRetry: 5,
         // Single-rendition live loops don't do ABR; skip the extra bandwidth
         // probe at startup so the first frame comes sooner.
         testBandwidth: false,
@@ -251,16 +266,34 @@ export function HlsVideoPlayer({
       stall.lastProgressAt = Date.now();
       stall.jumps = 0;
       stall.stage = 0;
+      let manifestParsed = false;
+      const loadStartedAt = Date.now();
       const setStatus = (s: string | null) => setStatusText((cur) => (cur === s ? cur : s));
       const tick = (): void => {
         const v = videoRef.current;
         const h = hlsRef.current;
         if (!v || !h) return;
+        const now = Date.now();
+        // Guard against dead/hanging manifests where v.readyState === 0 and
+        // v.paused is still true (autoplay has not started yet). Without this,
+        // the early paused return below would leave the player stuck forever.
+        if (!manifestParsed && v.readyState < 1) {
+          const waitingFor = now - loadStartedAt;
+          if (waitingFor >= 15_000) {
+            window.clearInterval(watchdog);
+            watchdogRef.current = null;
+            tryNextCandidate(false);
+            return;
+          }
+          if (waitingFor >= 4_000) {
+            setStatus("Loading stream…");
+          }
+          return;
+        }
         if (v.paused || v.ended) {
           setStatus(null);
           return;
         }
-        const now = Date.now();
         if (v.readyState >= 3 && v.currentTime > stall.lastTime + 0.2) {
           stall.lastTime = v.currentTime;
           stall.lastProgressAt = now;
@@ -414,6 +447,7 @@ export function HlsVideoPlayer({
       hls.on(Hls.Events.LEVEL_UPDATED, detectLive);
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        manifestParsed = true;
         retriesRef.current = 0;
         hls.currentLevel = -1; // adaptive start
         const seekTo = resumeAt > 0 ? resumeAt : (startAt && startAt > 1 ? startAt : 0);

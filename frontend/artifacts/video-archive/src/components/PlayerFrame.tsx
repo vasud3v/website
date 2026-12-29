@@ -49,6 +49,7 @@ export function PlayerFrame({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const retryRef = useRef<HTMLButtonElement>(null);
   const errorTimerRef = useRef<number | null>(null);
+  const loadTimeoutRef = useRef<number | null>(null);
   const callbacks = useRef({ onPlaying, onEnded });
   const [reloadNonce, setReloadNonce] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -58,17 +59,50 @@ export function PlayerFrame({
     callbacks.current = { onPlaying, onEnded };
   }, [onPlaying, onEnded]);
 
+  const isSameOriginPlayer = (() => {
+    try {
+      return src.startsWith("/") || new URL(src, window.location.origin).origin === window.location.origin;
+    } catch {
+      return false;
+    }
+  })();
+
   useEffect(() => {
     if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    if (loadTimeoutRef.current !== null) window.clearTimeout(loadTimeoutRef.current);
     errorTimerRef.current = null;
+    loadTimeoutRef.current = null;
     setFailed(false);
     setReloadNonce(0);
   }, [src, resetKey]);
+
+  // Safety timeout for same-origin edge players (/api/player): if the upstream
+  // hangs without emitting player:playing or player:error, surface the retry
+  // overlay instead of leaving the user on a black loading box forever.
+  useEffect(() => {
+    if (!isSameOriginPlayer || failed) return;
+    if (loadTimeoutRef.current !== null) window.clearTimeout(loadTimeoutRef.current);
+    loadTimeoutRef.current = window.setTimeout(() => {
+      loadTimeoutRef.current = null;
+      setErrorMessage("The stream timed out while loading. The upstream host may be down.");
+      setFailed(true);
+    }, 20_000);
+    return () => {
+      if (loadTimeoutRef.current !== null) {
+        window.clearTimeout(loadTimeoutRef.current);
+        loadTimeoutRef.current = null;
+      }
+    };
+  }, [src, resetKey, reloadNonce, isSameOriginPlayer, failed]);
 
   useEffect(() => {
     const clearErrorTimer = () => {
       if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
       errorTimerRef.current = null;
+    };
+    const clearLoadTimeout = () => {
+      if (loadTimeoutRef.current !== null) window.clearTimeout(loadTimeoutRef.current);
+      loadTimeoutRef.current = null;
     };
 
     const onMessage = (event: MessageEvent) => {
@@ -81,6 +115,7 @@ export function PlayerFrame({
         // Worker players can recover from transient media errors internally.
         // Only show the blocking overlay if playback has not resumed shortly.
         clearErrorTimer();
+        clearLoadTimeout();
         const detail = messageText(data.detail) || "This source could not start playback.";
         errorTimerRef.current = window.setTimeout(() => {
           errorTimerRef.current = null;
@@ -89,10 +124,12 @@ export function PlayerFrame({
         }, 1200);
       } else if (data.type === "player:playing") {
         clearErrorTimer();
+        clearLoadTimeout();
         setFailed(false);
         callbacks.current.onPlaying?.();
       } else if (data.type === "player:ended") {
         clearErrorTimer();
+        clearLoadTimeout();
         callbacks.current.onEnded?.();
       }
     };
@@ -100,6 +137,7 @@ export function PlayerFrame({
     return () => {
       window.removeEventListener("message", onMessage);
       clearErrorTimer();
+      clearLoadTimeout();
     };
   }, []);
 
