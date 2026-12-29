@@ -58,6 +58,12 @@ export default function StudiosWatch({ site: siteProp }: { site?: string }) {
   const [useIframeFallback, setUseIframeFallback] = useState(false);
   const [savedIds, setSavedIds] = useState<string[]>([]);
 
+  useEffect(() => {
+    setStreamError(false);
+    setUseIframeFallback(false);
+    setRetryNonce(0);
+  }, [id]);
+
   const { data: video, isLoading, error } = useStudiosVideoById(id, site);
   const { data: relatedPool } = useStudiosVideos({
     site: video?.source_site || site,
@@ -241,15 +247,33 @@ export default function StudiosWatch({ site: siteProp }: { site?: string }) {
               <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-muted-foreground bg-black">
                 <FilmStrip size={48} className="mb-2 text-muted-foreground/60" />
                 <p className="text-sm font-medium text-foreground">Video stream is temporarily unavailable.</p>
-                <button
-                  onClick={() => {
-                    setStreamError(false);
-                    setRetryNonce((n) => n + 1);
-                  }}
-                  className="mt-4 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 text-white hover:bg-amber-600 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ArrowClockwise size={14} /> Retry Stream
-                </button>
+                <p className="text-xs text-muted-foreground/80 mt-1 max-w-sm">
+                  The upstream video host did not respond or timed out.
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    onClick={() => {
+                      setStreamError(false);
+                      setUseIframeFallback(false);
+                      setRetryNonce((n) => n + 1);
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 text-white hover:bg-amber-600 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowClockwise size={14} /> Retry Stream
+                  </button>
+                  {playerFrameSrc && (
+                    <button
+                      onClick={() => {
+                        setStreamError(false);
+                        setUseIframeFallback(true);
+                        setRetryNonce((n) => n + 1);
+                      }}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold bg-secondary text-foreground hover:bg-secondary/80 border border-border/50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <MonitorPlay size={14} /> Try Compatibility Player
+                    </button>
+                  )}
+                </div>
               </div>
             ) : hlsCandidates.length > 0 && !useIframeFallback ? (
               <HlsVideoPlayer
@@ -259,7 +283,7 @@ export default function StudiosWatch({ site: siteProp }: { site?: string }) {
                 title={studiosDisplayTitle(video)}
                 autoPlay
                 sourceQualityLabel={video.quality_label || undefined}
-                onExhausted={() => setUseIframeFallback(true)}
+                onExhausted={() => setStreamError(true)}
               />
             ) : playerFrameSrc ? (
               <PlayerFrame
@@ -283,6 +307,7 @@ export default function StudiosWatch({ site: siteProp }: { site?: string }) {
                 type="button"
                 onClick={() => {
                   setStreamError(false);
+                  setUseIframeFallback(false);
                   setRetryNonce((n) => n + 1);
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/40 transition-colors cursor-pointer"
