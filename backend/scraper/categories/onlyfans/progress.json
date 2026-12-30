@@ -17,8 +17,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-29T23:52:21.837418+00:00",
-      "finished_at": "2026-12-29T23:52:22.864823+00:00"
+      "started_at": "2026-12-30T05:54:31.492994+00:00",
+      "finished_at": "2026-12-30T05:54:32.300899+00:00"
     },
     "sheeshfans": {
       "site": "sheeshfans",
@@ -36,8 +36,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-29T23:52:18.987684+00:00",
-      "finished_at": "2026-12-29T23:52:19.307128+00:00"
+      "started_at": "2026-12-30T05:54:28.721385+00:00",
+      "finished_at": "2026-12-30T05:54:29.241462+00:00"
     },
     "borntobefuck": {
       "site": "borntobefuck",
@@ -55,27 +55,27 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-29T23:52:24.667248+00:00",
-      "finished_at": "2026-12-29T23:52:25.651591+00:00"
+      "started_at": "2026-12-30T05:54:33.967850+00:00",
+      "finished_at": "2026-12-30T05:54:34.619679+00:00"
     },
     "influencersgonewild": {
       "site": "influencersgonewild",
       "mode": "resume",
       "status": "completed",
-      "start_page": 718,
-      "end_page": 718,
-      "current_page": 718,
+      "start_page": 720,
+      "end_page": 720,
+      "current_page": 720,
       "pages_crawled": 1,
       "items_found": 14,
-      "items_new": 7,
+      "items_new": 0,
       "items_merged": 0,
-      "skipped_known": 0,
-      "skipped_unresolved": 0,
-      "upserted": 7,
+      "skipped_known": 12,
+      "skipped_unresolved": 2,
+      "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-29T23:51:59.183332+00:00",
-      "finished_at": "2026-12-29T23:52:17.419881+00:00"
+      "started_at": "2026-12-30T05:54:23.765207+00:00",
+      "finished_at": "2026-12-30T05:54:27.280033+00:00"
     }
   },
   "started_at": "2026-11-23T18:25:28.119231+00:00",
@@ -88,10 +88,10 @@
   ],
   "pages_per_site": 1,
   "dry_run": true,
-  "updated_at": "2026-12-29T23:52:26.023167+00:00",
-  "finished_at": "2026-12-29T23:52:26Z",
+  "updated_at": "2026-12-30T05:54:34.838727+00:00",
+  "finished_at": "2026-12-30T05:54:34Z",
   "totals": {
-    "upserted": 7
+    "upserted": 0
   },
   "failed_sites": [],
   "degraded_sites": []
