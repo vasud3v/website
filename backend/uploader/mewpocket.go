@@ -1265,13 +1265,28 @@ func (u *MewPocketUploader) albumTitle(short string) string {
 	return title
 }
 
-// mewPocketTrailingDatesRe strips one or more trailing " YYYY-MM-DD" suffixes
-// so album rollovers never accumulate repeated dates like
-// "Chuglii Thumbnails 2026-12-28 2026-12-28 2026-12-29".
-var mewPocketTrailingDatesRe = regexp.MustCompile(`(?:\s+\d{4}-\d{2}-\d{2})+$`)
+// mewPocketMaxAlbumTitleLen caps generated rollover album titles so MewPocket
+// never rejects an overly long custom base title + timestamp.
+const mewPocketMaxAlbumTitleLen = 64
+
+// mewPocketTrailingStampRe strips one or more trailing date/timestamp/part
+// suffixes (e.g. " 2026-12-28", " 2026-12-31 05:30", " #2", " (part 2)") so
+// album rollovers never stack duplicate suffixes or grow unboundedly.
+var mewPocketTrailingStampRe = regexp.MustCompile(`(?i)(?:^|\s+)(?:\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?|#\d+|\(part\s+\d+\))(?:\s+(?:\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?|#\d+|\(part\s+\d+\)))*$`)
 
 func stripTrailingAlbumDates(title string) string {
-	return strings.TrimSpace(mewPocketTrailingDatesRe.ReplaceAllString(strings.TrimSpace(title), ""))
+	return strings.TrimSpace(mewPocketTrailingStampRe.ReplaceAllString(strings.TrimSpace(title), ""))
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max]))
 }
 
 func formatRolloverAlbumTitle(baseTitle, oldTitle string, now time.Time) string {
@@ -1281,7 +1296,16 @@ func formatRolloverAlbumTitle(baseTitle, oldTitle string, now time.Time) string 
 	}
 	title = stripTrailingAlbumDates(title)
 	if title == "" {
-		title = strings.TrimSpace(baseTitle)
+		title = stripTrailingAlbumDates(baseTitle)
 	}
-	return fmt.Sprintf("%s %s", title, now.UTC().Format("2006-01-02"))
+	if title == "" {
+		title = "Chuglii Archive"
+	}
+	stamp := now.UTC().Format("2006-01-02 15:04")
+	maxBase := mewPocketMaxAlbumTitleLen - len(stamp) - 1
+	title = truncateRunes(title, maxBase)
+	if title == "" {
+		return stamp
+	}
+	return fmt.Sprintf("%s %s", title, stamp)
 }
