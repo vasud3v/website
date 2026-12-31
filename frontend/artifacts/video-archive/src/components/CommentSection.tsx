@@ -1,4 +1,4 @@
-import { useState, useCallback, memo } from "react";
+import { useState, useCallback, useMemo, memo } from "react";
 import { Link } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,6 +14,12 @@ import { formatRelativeTime } from "@/lib/formatters";
 import { trackActivity } from "@/lib/rum";
 import { useAuth } from "@/contexts/AuthContext";
 import {
+  extractTimecodeSegments,
+  extractTimestampedMoments,
+  formatTimecode,
+  type CommentMomentNode,
+} from "@/lib/timecode";
+import {
   ChatCircleDots,
   ThumbsUp,
   ArrowBendUpLeft,
@@ -22,6 +28,8 @@ import {
   CircleNotch,
   PaperPlaneRight,
   SignIn,
+  Play,
+  Clock,
 } from "@phosphor-icons/react";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -120,9 +128,52 @@ interface CommentNodeProps {
   userLoggedIn: boolean;
   onLike: (id: number, liked: boolean) => void;
   onReplyPosted: () => void;
+  onSeek?: (sec: number) => void;
+  durationSec?: number | null;
 }
 
-const CommentNode = memo(function CommentNode({ comment, depth = 0, recordingId, sessionId, userLoggedIn, onLike, onReplyPosted }: CommentNodeProps) {
+function CommentContent({
+  content,
+  durationSec,
+  onSeek,
+}: {
+  content: string;
+  durationSec?: number | null;
+  onSeek?: (sec: number) => void;
+}) {
+  const segments = useMemo(
+    () => extractTimecodeSegments(content, { durationSec }),
+    [content, durationSec],
+  );
+  if (!onSeek || !segments.some((segment) => segment.type === "timecode")) {
+    return <>{content}</>;
+  }
+  return (
+    <>
+      {segments.map((segment, index) => {
+        if (segment.type !== "timecode") {
+          return <span key={`text-${index}`}>{segment.text}</span>;
+        }
+        const label = formatTimecode(segment.seconds);
+        return (
+          <button
+            key={`tc-${index}-${segment.seconds}`}
+            type="button"
+            onClick={() => onSeek(segment.seconds)}
+            aria-label={`Jump to ${label}`}
+            title={`Jump to ${label}`}
+            className="inline-flex items-center gap-0.5 mx-0.5 -my-0.5 px-1.5 py-0.5 rounded-md border border-primary/25 bg-primary/10 font-mono tabular-nums text-[11px] leading-none text-primary hover:bg-primary/20 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 align-baseline transition-colors cursor-pointer"
+          >
+            <Play size={9} weight="fill" aria-hidden="true" />
+            {segment.text}
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+const CommentNode = memo(function CommentNode({ comment, depth = 0, recordingId, sessionId, userLoggedIn, onLike, onReplyPosted, onSeek, durationSec }: CommentNodeProps) {
   const [showReply, setShowReply] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [localLikes, setLocalLikes] = useState(comment.likes ?? 0);
@@ -166,7 +217,11 @@ const CommentNode = memo(function CommentNode({ comment, depth = 0, recordingId,
               </span>
             </div>
             <p className={`text-xs leading-relaxed break-words [overflow-wrap:anywhere] ${comment.deleted ? "text-muted-foreground/40 italic" : "text-foreground/70"}`}>
-              {comment.content}
+              {comment.deleted ? (
+                comment.content
+              ) : (
+                <CommentContent content={comment.content} durationSec={durationSec} onSeek={onSeek} />
+              )}
             </p>
             {!comment.deleted && (
               <div className="flex items-center gap-3 mt-2">
@@ -225,6 +280,8 @@ const CommentNode = memo(function CommentNode({ comment, depth = 0, recordingId,
               userLoggedIn={userLoggedIn}
               onLike={onLike}
               onReplyPosted={onReplyPosted}
+              onSeek={onSeek}
+              durationSec={durationSec}
             />
           ))}
         </div>
@@ -235,9 +292,11 @@ const CommentNode = memo(function CommentNode({ comment, depth = 0, recordingId,
 
 interface CommentSectionProps {
   recordingId: string;
+  durationSec?: number | null;
+  onSeek?: (sec: number) => void;
 }
 
-export function CommentSection({ recordingId }: CommentSectionProps) {
+export function CommentSection({ recordingId, durationSec = null, onSeek }: CommentSectionProps) {
   const { user } = useAuth();
   const sessionId = getSessionId();
   const [sort, setSort] = useState<ListCommentsSort>("new");
@@ -276,6 +335,14 @@ export function CommentSection({ recordingId }: CommentSectionProps) {
   }, [createComment, recordingId, sessionId, invalidate]);
 
   const count = comments?.reduce((n: number, c: Comment) => n + 1 + (c.replies?.length ?? 0), 0) ?? 0;
+  const moments = useMemo(() => {
+    if (!comments?.length) return [];
+    return extractTimestampedMoments(comments as CommentMomentNode[], {
+      durationSec,
+      limit: 6,
+      mergeSeconds: 5,
+    });
+  }, [comments, durationSec]);
 
   return (
     <div className="space-y-5">
@@ -306,13 +373,47 @@ export function CommentSection({ recordingId }: CommentSectionProps) {
       </div>
 
       {user ? (
-        <CommentForm onSubmit={handlePost} />
+        <CommentForm
+          onSubmit={handlePost}
+          placeholder="Write a comment… include a time like 1:23 to jump there"
+        />
       ) : (
         <div className="flex items-center gap-2 p-4 border border-border/40 rounded-xl bg-secondary">
           <SignIn size={16} weight="bold" className="text-muted-foreground/50" />
           <p className="text-xs text-muted-foreground/60">
             <Link href="/login" className="text-primary hover:underline font-medium">Sign in</Link> to leave a comment
           </p>
+        </div>
+      )}
+
+      {onSeek && moments.length > 0 && (
+        <div className="rounded-xl border border-primary/20 bg-primary/[0.04] p-3">
+          <div className="flex items-center gap-1.5 mb-2 text-[11px] font-medium text-muted-foreground/70">
+            <Clock size={12} weight="bold" className="text-primary/70" />
+            Moments from comments
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {moments.map((moment) => (
+              <button
+                key={`${moment.commentId}-${moment.seconds}`}
+                type="button"
+                onClick={() => onSeek(moment.seconds)}
+                title={`${moment.author}: ${moment.excerpt}`}
+                aria-label={`Jump to moment at ${moment.label} from ${moment.author}`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border/50 bg-secondary/70 px-2 py-1 text-[11px] text-foreground/80 hover:border-primary/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 transition-colors cursor-pointer"
+              >
+                <Play size={10} weight="fill" className="text-primary" aria-hidden="true" />
+                <span className="font-mono tabular-nums text-primary">{moment.label}</span>
+                <span className="max-w-[140px] truncate text-muted-foreground/60">@{moment.author}</span>
+                {moment.likes > 0 && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground/50">
+                    <ThumbsUp size={9} weight="fill" aria-hidden="true" />
+                    {moment.likes}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -349,6 +450,8 @@ export function CommentSection({ recordingId }: CommentSectionProps) {
               userLoggedIn={!!user}
               onLike={handleLike}
               onReplyPosted={invalidate}
+              onSeek={onSeek}
+              durationSec={durationSec}
             />
           ))
         ) : (

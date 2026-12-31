@@ -1,0 +1,104 @@
+package processnode
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/teacat/chaturbate-dvr/database"
+)
+
+func TestPrioritizeRecordingSources(t *testing.T) {
+	links := []database.RecordingSourceLink{
+		{Host: "Unknown", URL: "https://x/unknown"},
+		{Host: "MewPocket", URL: "https://x/mew"},
+		{Host: "Catbox", URL: "https://x/cat"},
+		{Host: "MewPocket", URL: "https://x/mew"},
+		{Host: "AnonDrop", URL: ""},
+		{Host: "FileDitch", URL: "https://x/fd"},
+	}
+	got := prioritizeRecordingSources(links)
+	want := []string{"https://x/mew", "https://x/cat", "https://x/fd", "https://x/unknown"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+func TestClipJobShouldRetry(t *testing.T) {
+	if !clipJobShouldRetry(1, 3) {
+		t.Fatal("attempt 1 should retry")
+	}
+	if clipJobShouldRetry(3, 3) {
+		t.Fatal("attempt 3 should not retry")
+	}
+	if clipJobShouldRetry(1, 0) != clipJobShouldRetry(1, 3) {
+		t.Fatal("zero max attempts should default to 3")
+	}
+}
+
+func TestCutClipRejectsOversizedDuration(t *testing.T) {
+	_, err := cutClip(nil, "x", 0, 120.5, "out.mp4", "out.jpg")
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversized duration error, got %v", err)
+	}
+}
+
+func TestFailClipAttemptRequeuesJob(t *testing.T) {
+	var clipPatchBody, jobPatchBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.RawQuery, "id=eq.c1"):
+			b, _ := io.ReadAll(r.Body)
+			clipPatchBody = string(b)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.RawQuery, "clip_id=eq.c1"):
+			b, _ := io.ReadAll(r.Body)
+			jobPatchBody = string(b)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := database.NewClient(srv.URL, "test-key")
+	clip := &database.Clip{ID: "c1"}
+	job := &database.ClipJob{ClipID: "c1", Attempts: 1, MaxAttempts: 3}
+	_ = failClipAttempt(c, clip, job, errors.New("boom"))
+	if !strings.Contains(clipPatchBody, `"status":"queued"`) {
+		t.Fatalf("clip patch should requeue: %s", clipPatchBody)
+	}
+	if !strings.Contains(jobPatchBody, `"status":"queued"`) || !strings.Contains(jobPatchBody, `"available_at"`) {
+		t.Fatalf("job patch should requeue with available_at: %s", jobPatchBody)
+	}
+}
+
+func TestProcessClaimedClipJobReadyClipCompletesJob(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "id=eq.c1"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":"c1","status":"ready","clip_url":"https://x/c.mp4"}]`))
+		case r.Method == http.MethodPatch && strings.Contains(r.URL.RawQuery, "clip_id=eq.c1"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := database.NewClient(srv.URL, "test-key")
+	job := &database.ClipJob{ClipID: "c1", Status: "processing", Attempts: 1, MaxAttempts: 3}
+	err := processClaimedClipJob(nil, c, job, func(string, ...any) {}, func(string, ...any) {})
+	if err != nil {
+		t.Fatalf("processClaimedClipJob: %v", err)
+	}
+}

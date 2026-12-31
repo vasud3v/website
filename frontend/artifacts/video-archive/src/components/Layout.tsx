@@ -475,6 +475,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   </Link>
                 </li>
                 <li>
+                  <Link href="/clips" className="hover:text-foreground transition-colors" onMouseEnter={() => prefetchFooter("/clips")} onFocus={() => prefetchFooter("/clips")}>
+                    Clip feed
+                  </Link>
+                </li>
+                <li>
                   <Link href="/tags" className="hover:text-foreground transition-colors" onMouseEnter={() => prefetchFooter("/tags")} onFocus={() => prefetchFooter("/tags")}>
                     Topic tags
                   </Link>

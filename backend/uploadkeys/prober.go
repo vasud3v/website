@@ -154,6 +154,9 @@ func reapDead() int {
 			kept = append(kept, c)
 		}
 		d.h.set(s, kept)
+		// If the reaper removed the host's last credential, tombstone the
+		// host so the node's env fallback does not resurrect the dead key.
+		s.setHostCleared(d.h.name, len(kept) == 0)
 	}
 	if err := Save(s); err != nil {
 		fmt.Printf("[uploadkeys] auto-remove dead keys: save: %v\n", err)
@@ -185,56 +188,9 @@ func reapDead() int {
 	return len(dead)
 }
 
-// seedFromConfig writes this node's env-derived credentials into the central
-// store when it is completely empty, mirroring the AFFILIATE_WM startup
-// seeding: the first node to boot makes Supabase the single source of truth,
-// so every existing key becomes visible and manageable on the admin page
-// without anyone re-typing 18 .env files.
-func seedFromConfig() {
-	s, err := Load()
-	if err != nil || s == nil {
-		return
-	}
-	if s.Managed || s.nonEmpty() {
-		// A Managed store is the operator's — even when every list in it is empty
-		// (they deliberately deleted all keys), env must not resurrect them.
-		// Exception: image/sprite/preview hosts joined the central store after
-		// these lists were env-only, so an empty image list means "not managed
-		// yet" and gets seeded from env before bailing out.
-		if len(s.Catbox) == 0 && len(s.ImgBB) == 0 && len(s.FreeImage) == 0 && len(s.ImgPile) == 0 && len(s.ImgChest) == 0 {
-			envCred := func(v string) []Cred {
-				v = strings.TrimSpace(v)
-				if v == "" {
-					return nil
-				}
-				return []Cred{{Key: v}}
-			}
-			if len(s.Catbox) == 0 {
-				s.Catbox = envCred(os.Getenv("CATBOX_USERHASH"))
-			}
-			if len(s.ImgBB) == 0 {
-				s.ImgBB = envCred(os.Getenv("IMGBB_API_KEY"))
-			}
-			if len(s.FreeImage) == 0 {
-				s.FreeImage = envCred(os.Getenv("FREEIMAGEHOST_API_KEY"))
-			}
-			if len(s.ImgPile) == 0 {
-				s.ImgPile = envCred(os.Getenv("IMGPILE_KEY"))
-			}
-			if len(s.ImgChest) == 0 {
-				s.ImgChest = envCred(os.Getenv("IMGCHEST_TOKEN"))
-			}
-			if err := Save(s); err != nil {
-				fmt.Printf("[uploadkeys] seed centrally-managed image host keys: %v\n", err)
-				return
-			}
-			mu.Lock()
-			current = s
-			mu.Unlock()
-			fmt.Printf("[uploadkeys] seeded centrally-managed image host keys from env (%d host(s))\n", countHosts(s))
-		}
-		return
-	}
+// configSeed collects this node's env/config-derived credentials into a Set
+// (one entry per configured host), without touching the central store.
+func configSeed() *Set {
 	csvCreds := func(v string) []Cred {
 		var out []Cred
 		for _, part := range strings.Split(v, ",") {
@@ -244,21 +200,6 @@ func seedFromConfig() {
 		}
 		return out
 	}
-	server.ConfigMu.RLock()
-	if server.Config == nil {
-		server.ConfigMu.RUnlock()
-		return
-	}
-	seed := &Set{
-		VoeSX:      csvCreds(server.Config.VoeSXAPIKey),
-		LuluStream: csvCreds(server.Config.LuluStreamKey),
-		DoodStream: csvCreds(server.Config.DoodStreamKey),
-		Upload18:   csvCreds(server.Config.Upload18Key),
-		Dropload:   csvCreds(server.Config.DroploadKey),
-		FileHost:   csvCreds(server.Config.FileHostKey),
-	}
-	// Seed image/sprite/preview hosts from env (these have no Config fields,
-	// so read them straight from the environment).
 	imgCreds := func(v string) []Cred {
 		v = strings.TrimSpace(v)
 		if v == "" {
@@ -266,11 +207,24 @@ func seedFromConfig() {
 		}
 		return []Cred{{Key: v}}
 	}
-	seed.Catbox = imgCreds(os.Getenv("CATBOX_USERHASH"))
-	seed.ImgBB = imgCreds(os.Getenv("IMGBB_API_KEY"))
-	seed.FreeImage = imgCreds(os.Getenv("FREEIMAGEHOST_API_KEY"))
-	seed.ImgPile = imgCreds(os.Getenv("IMGPILE_KEY"))
-	seed.ImgChest = imgCreds(os.Getenv("IMGCHEST_TOKEN"))
+	seed := &Set{
+		Catbox:    imgCreds(os.Getenv("CATBOX_USERHASH")),
+		ImgBB:     imgCreds(os.Getenv("IMGBB_API_KEY")),
+		FreeImage: imgCreds(os.Getenv("FREEIMAGEHOST_API_KEY")),
+		ImgPile:   imgCreds(os.Getenv("IMGPILE_KEY")),
+		ImgChest:  imgCreds(os.Getenv("IMGCHEST_TOKEN")),
+	}
+	server.ConfigMu.RLock()
+	if server.Config == nil {
+		server.ConfigMu.RUnlock()
+		return seed
+	}
+	seed.VoeSX = csvCreds(server.Config.VoeSXAPIKey)
+	seed.LuluStream = csvCreds(server.Config.LuluStreamKey)
+	seed.DoodStream = csvCreds(server.Config.DoodStreamKey)
+	seed.Upload18 = csvCreds(server.Config.Upload18Key)
+	seed.Dropload = csvCreds(server.Config.DroploadKey)
+	seed.FileHost = csvCreds(server.Config.FileHostKey)
 	logins := strings.Split(server.Config.StreamtapeLogin, ",")
 	keys := strings.Split(server.Config.StreamtapeKey, ",")
 	n := len(logins)
@@ -288,7 +242,57 @@ func seedFromConfig() {
 		seed.Mixdrop = []Cred{{Email: strings.TrimSpace(server.Config.MixdropEmail), Token: strings.TrimSpace(server.Config.MixdropToken)}}
 	}
 	server.ConfigMu.RUnlock()
+	return seed
+}
 
+// seedFromConfig writes this node's env-derived credentials into the central
+// store when it is completely empty, mirroring the AFFILIATE_WM startup
+// seeding: the first node to boot makes Supabase the single source of truth,
+// so every existing key becomes visible and manageable on the admin page
+// without anyone re-typing 18 .env files.
+//
+// A non-empty/Managed store may predate hosts joining the central store (the
+// production blob long carried only VoeSX/Catbox/DoodStream/LuluStream), so any
+// host that is absent from the store AND not explicitly tombstoned is backfilled
+// from this node's config/env. Absent hosts are left untouched by applyToConfig
+// as well (see shouldClearHost), so env-only hosts keep working even if no node
+// has written them into the blob yet.
+func seedFromConfig() {
+	s, err := Load()
+	if err != nil || s == nil {
+		return
+	}
+	if s.Managed || s.nonEmpty() {
+		seed := configSeed()
+		added := false
+		for _, h := range hostSpecs {
+			if len(h.get(s)) > 0 {
+				continue
+			}
+			// A host the operator deliberately emptied (or an entirely empty
+			// legacy Managed store) is a tombstone: env must not resurrect it.
+			if s.shouldClearHost(h.name) {
+				continue
+			}
+			if creds := h.get(seed); len(creds) > 0 {
+				h.set(s, append([]Cred(nil), creds...))
+				added = true
+			}
+		}
+		if !added {
+			return
+		}
+		if err := Save(s); err != nil {
+			fmt.Printf("[uploadkeys] backfill centrally-unmanaged host keys: %v\n", err)
+			return
+		}
+		mu.Lock()
+		current = s
+		mu.Unlock()
+		fmt.Printf("[uploadkeys] backfilled centrally-unmanaged host keys from env (%d host(s))\n", countHosts(s))
+		return
+	}
+	seed := configSeed()
 	if !seed.nonEmpty() {
 		return
 	}

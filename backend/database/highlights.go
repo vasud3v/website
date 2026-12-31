@@ -82,3 +82,32 @@ func (c *Client) UpsertPerformerHighlight(h PerformerHighlight) error {
 	}
 	return nil
 }
+
+// PatchPerformerHighlightThumbIfEmpty fills a missing spotlight thumb_url from
+// the recording's persisted thumbnail. No-op when the row already has a thumb
+// or no spotlight exists for the performer.
+func (c *Client) PatchPerformerHighlightThumbIfEmpty(username, thumbURL string) error {
+	key := strings.ToLower(strings.TrimSpace(username))
+	thumbURL = strings.TrimSpace(thumbURL)
+	if key == "" || thumbURL == "" {
+		return nil
+	}
+	h, err := c.GetPerformerHighlight(key)
+	if err != nil || h == nil || strings.TrimSpace(h.ThumbURL) != "" {
+		return err
+	}
+	return c.patch(
+		fmt.Sprintf("/performer_highlights?performer_key=eq.%s", url.QueryEscape(key)),
+		map[string]any{"thumb_url": thumbURL},
+	)
+}
+
+// DeletePerformerHighlight removes a performer's spotlight row. Used when every
+// stored clip mirror is permanently dead so the UI never serves a broken clip.
+func (c *Client) DeletePerformerHighlight(username string) error {
+	key := strings.ToLower(strings.TrimSpace(username))
+	if key == "" {
+		return nil
+	}
+	return c.delete(fmt.Sprintf("/performer_highlights?performer_key=eq.%s", url.QueryEscape(key)))
+}

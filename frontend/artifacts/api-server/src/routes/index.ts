@@ -21,6 +21,10 @@ import stripcashRouter from "./stripcash.js";
 import sitemapRouter from "./sitemap.js";
 import contentRemovalRouter from "./content-removal.js";
 import playerRouter from "./player.js";
+import clipsRouter from "./clips.js";
+import clipDiscoveryRouter from "./clip-discovery.js";
+import clipLikesRouter from "./clip-likes.js";
+import clipModerationRouter from "./clip-moderation.js";
 
 // NOTE: the live-stream (`/api/live/*`) + media-proxy API used in production is
 // implemented in `frontend/artifacts/video-archive/public/_worker.js` (Cloudflare
@@ -52,4 +56,8 @@ router.use(stripcashRouter);
 router.use(sitemapRouter);
 router.use(contentRemovalRouter);
 router.use(playerRouter);
+router.use(clipsRouter);
+router.use(clipDiscoveryRouter);
+router.use(clipLikesRouter);
+router.use(clipModerationRouter);
 export default router;

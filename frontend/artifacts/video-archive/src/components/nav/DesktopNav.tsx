@@ -7,6 +7,7 @@ import { isActiveNavigationRoute } from "@/lib/navigation";
 export const NAV_LINKS = [
   { href: "/browse", label: "Browse" },
   { href: "/performers", label: "Performers" },
+  { href: "/clips", label: "Clips" },
   { href: "/tags", label: "Tags" },
   { href: "/playlists", label: "Playlists" },
 ] as const;

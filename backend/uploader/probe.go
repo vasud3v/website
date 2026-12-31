@@ -301,6 +301,14 @@ func ProbeUpload18(apiKey string) ProbeResult {
 	unmarshaled := json.Unmarshal(body, &res) == nil
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		if unmarshaled && res.ErrorCode == "ip_not_allowed" {
+			// The key is VALID - upload18 restricted keys enforce an exact-IP
+			// whitelist and this caller's IP is simply not on it yet (fleet
+			// runners are ephemeral Azure IPs). Do NOT treat this as key death:
+			// the account creator refreshes whitelists via the key_settings op
+			// once node egress IPs are reported (upload18_node_ips).
+			return ProbeResult{OK: true, Message: "ip_not_allowed: key valid, caller IP outside whitelist"}
+		}
 		if unmarshaled && res.Msg != "" {
 			return ProbeResult{Rejected: true, Message: res.Msg}
 		}

@@ -37,6 +37,7 @@ export interface Performer {
   sprite_url?: string | null;
   gender?: string | null;
   latest_timestamp?: string | null;
+  first_seen?: string | null;
   fallback_images?: string[] | null;
 }
 
@@ -200,7 +201,7 @@ export function useListPerformers(
     limit?: number;
     search?: string;
     gender?: string;
-    sort?: "count" | "name" | "recent";
+    sort?: "count" | "name" | "recent" | "new";
   },
   queryOptions?: Partial<{ staleTime: number; enabled: boolean }>,
 ) {

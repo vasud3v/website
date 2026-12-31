@@ -771,6 +771,28 @@ func isKeysExhausted(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "all keys exhausted")
 }
 
+// cloudflareOriginBackoff pauses a host whose origin is returning Cloudflare
+// 521/522/523/530 errors so per-job MultiHostUploader instances stop hammering
+// a dead origin on every file (observed live: LuluStream 521 hit 182x in #60).
+var cloudflareOriginBackoff = 15 * time.Minute
+
+// isCloudflareOriginDown reports whether an error is a Cloudflare edge response
+// indicating the upstream origin/tunnel itself is unreachable (521/522/523/530).
+func isCloudflareOriginDown(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, code := range []string{"521", "522", "523", "530"} {
+		if strings.Contains(msg, "status "+code) ||
+			strings.Contains(msg, "http "+code) ||
+			strings.Contains(msg, "error code: "+code) {
+			return true
+		}
+	}
+	return false
+}
+
 // isHostDead reports whether an upload error indicates the host is permanently
 // unreachable (DNS resolution succeeded but TCP connection failed — the server
 // is down, not just slow).  Unlike isFailFastError, this excludes transient
@@ -908,6 +930,10 @@ func (m *MultiHostUploader) handleUploadFailure(host, filePath string, err error
 		}
 		m.log.Info("upload: %s processing queue full — backing off %s: %v", host, backoff, firstLine(err.Error()))
 		disableHostFor(host, backoff, "processing queue full: "+firstLine(err.Error()))
+	} else if isCloudflareOriginDown(err) {
+		m.log.Error("upload: %s origin unreachable (Cloudflare 521/522/523/530) — backing off %s", host, cloudflareOriginBackoff)
+		disableHostFor(host, cloudflareOriginBackoff, "origin unreachable (Cloudflare 521/522/523/530): "+firstLine(err.Error()))
+		m.DisableHost(host)
 	} else if isHostDead(err) {
 		m.log.Error("upload: %s is permanently unreachable — disabling it for the rest of this run", host)
 		m.DisableHost(host)

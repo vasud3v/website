@@ -15,6 +15,7 @@ import {
 } from "@workspace/api-client-react";
 import { Layout } from "@/components/Layout";
 import { CommentSection } from "@/components/CommentSection";
+import { ClipMaker } from "@/components/ClipMaker";
 import { VideoCard } from "@/components/VideoCard";
 import { PlatformBadge } from "@/components/PlatformBadge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -555,6 +556,32 @@ export default function VideoDetail() {
     setPlayerReloadKey((k) => k + 1);
     showServerToast(`Reloading ${currentServer?.label || "Player"}...`, 2000);
   }, [currentServer?.label, showServerToast]);
+
+  // Jump to a timestamp clicked in a comment or comment moment chip. Uses the
+  // same ?t=<sec> contract as highlight deep links so the iframe reloads at the
+  // requested second; clicking the active timestamp again restarts the seek.
+  const handleCommentSeek = useCallback((sec: number) => {
+    if (!id) return;
+    const target = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
+    trackActivity("comment_timecode_seek", {
+      meta: { recording_id: id, seconds: String(target) },
+    });
+    if (target === jumpToSec) {
+      setPlayerReloadKey((k) => k + 1);
+    } else if (target > 0) {
+      setLocation(`/video/${encodeURIComponent(id)}?t=${target}`);
+    } else {
+      setLocation(`/video/${encodeURIComponent(id)}`);
+    }
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    playerRef.current?.scrollIntoView({
+      behavior: reduceMotion ? "auto" : "smooth",
+      block: "center",
+    });
+  }, [id, jumpToSec, setLocation]);
 
   // Arm the "player not loading" hint for iframe sources; reset whenever the
   // source or reload generation changes so a working switch never shows it.
@@ -1389,6 +1416,15 @@ export default function VideoDetail() {
                         </button>
                       )}
 
+                      {/* User Clip Button */}
+                      {user && id && (
+                        <ClipMaker
+                          recordingId={id}
+                          durationSec={video.duration ?? null}
+                          initialStartSec={jumpToSec}
+                        />
+                      )}
+
                       {/* Share Button */}
                       <button
                         onClick={handleShare}
@@ -1553,7 +1589,7 @@ export default function VideoDetail() {
                   <div className="flex items-center gap-2 p-3 border border-border/40 rounded-lg bg-secondary">
                     <SignIn size={16} weight="regular" className="text-muted-foreground/60" />
                     <p className="text-xs text-muted-foreground/60">
-                      <Link href="/login" className="text-primary hover:underline font-medium">Sign in</Link> to like, save, or add to collections
+                      <Link href="/login" className="text-primary hover:underline font-medium">Sign in</Link> to like, save, add to collections, or create clips
                     </p>
                   </div>
                 )}
@@ -1574,7 +1610,11 @@ export default function VideoDetail() {
 
                 {/* Comments */}
                 <div className="pt-4 border-t border-border/30">
-                  <CommentSection recordingId={id || ""} />
+                  <CommentSection
+                    recordingId={id || ""}
+                    durationSec={video?.duration ?? null}
+                    onSeek={handleCommentSeek}
+                  />
                 </div>
               </div>
             ) : null}

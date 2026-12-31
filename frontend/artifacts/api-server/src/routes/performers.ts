@@ -1032,4 +1032,50 @@ router.get(
   },
 );
 
+// GET /api/performers/:username/clips — ready clips gallery for a performer.
+// Production reads public.clips directly through the public RLS policy; this
+// endpoint keeps the same contract for dev/API clients.
+router.get(
+  "/performers/:username/clips",
+  cache({
+    ttlSeconds: 300,
+    staleSeconds: 600,
+    tags: ["performers"],
+  }),
+  async (req, res) => {
+    try {
+      const parsed = GetPerformerParams.safeParse(req.params);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid params" });
+        return;
+      }
+      const limitRaw = Number.parseInt(String(req.query.limit ?? ""), 10);
+      const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 60) : 24;
+      const performerKey = parsed.data.username.trim().toLowerCase();
+      const { data, error } = await supabase
+        .from("clips")
+        .select(
+          "id,performer_key,performer_username,recording_id,kind,source,start_sec,duration_sec,score,reason,status,clip_url,clip_mirrors,thumb_url,size_bytes,created_at,updated_at",
+        )
+        .eq("performer_key", performerKey)
+        .eq("status", "ready")
+        .is("deleted_at", null)
+        .not("clip_url", "is", null)
+        .order("created_at", { ascending: false })
+        .limit(limit);
+
+      if (error) {
+        req.log.error({ err: error, username: parsed.data.username }, "Supabase error fetching performer clips");
+        res.status(500).json({ error: "Failed to fetch performer clips" });
+        return;
+      }
+      const clips = Array.isArray(data) ? data : [];
+      res.json({ clips, total: clips.length });
+    } catch (err) {
+      req.log.error({ err, username: req.params.username }, "GET /performers/:username/clips unexpected error");
+      res.status(500).json({ error: "Failed to fetch performer clips" });
+    }
+  },
+);
+
 export default router;

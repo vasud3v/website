@@ -4,9 +4,12 @@ const DEFAULT_SUPABASE_URL = "https://supabase.chuglii.in";
 const DEFAULT_SUPABASE_ANON_KEY =
   "eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaXNzIjogInN1cGFiYXNlIiwgImlhdCI6IDE3MDAwMDAwMDAsICJleHAiOiAyMDE1MzYwMDAwfQ.4g28Tn0HaOrh_NzJF86xZNCccgBnFonpGVRPRiJnK94";
 
-function resolveSupabaseConfig(): { url: string; key: string } {
-  let url = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
-  let key = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim();
+export function resolveSupabaseConfig(): { url: string; key: string } {
+  // Guard import.meta.env so this helper also works in plain Node/tsx contexts
+  // (e.g. tests) where Vite's env injection is not present.
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+  let url = env.VITE_SUPABASE_URL?.trim();
+  let key = env.VITE_SUPABASE_ANON_KEY?.trim();
 
   if (!url || url === "[SENSITIVE]" || (!url.startsWith("http://") && !url.startsWith("https://"))) {
     url = DEFAULT_SUPABASE_URL;

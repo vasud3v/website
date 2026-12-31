@@ -325,6 +325,11 @@ func (m *Manager) LoadConfig() error {
 		if restored := server.ReconcileMissingUploadLinks(); restored > 0 {
 			fmt.Printf("[recover] restored %d upload link(s) missing from previous runs\n", restored)
 		}
+		// Repair AnonDrop/MewPocket rows wiped by the old processor save so
+		// existing recordings also regain the embeddable master player.
+		if restored := server.ReconcileEmbeddableMasterLinks(); restored > 0 {
+			fmt.Printf("[recover] restored %d embeddable master upload link(s)\n", restored)
+		}
 	}()
 
 	// Periodic orphan cleanup + thumbnail scan
@@ -343,6 +348,7 @@ func (m *Manager) LoadConfig() error {
 				server.CheckUploadLinkWritePath()
 				server.CheckNotificationSystem()
 				server.ReconcileMissingUploadLinks()
+				server.ReconcileEmbeddableMasterLinks()
 				server.CleanupOldLogs(server.Config.LogRetentionDays)
 				server.PruneOldNotifications(server.NotificationRetentionDays)
 				// Drop preview_images rows whose recording is long gone; they can

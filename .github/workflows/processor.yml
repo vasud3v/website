@@ -130,7 +130,12 @@ jobs:
         shell: pwsh
         env:
           MINI_ENV: ${{ secrets.MINI_ENV }}
-        run: backend/.github/scripts/processor/write-env.ps1
+        # The processor binary runs with working-directory: backend and
+        # loadDotEnv(".env") looks in its CWD + exe dir (both backend/). Writing
+        # .env at the repo root left MINI_ENV (env-only upload keys such as
+        # VIDARA_API_KEY / UQLOAD_API_KEY / ASIASTREAM_API_KEY) unreadable.
+        working-directory: backend
+        run: ./.github/scripts/processor/write-env.ps1
 
       # ── caches + toolchains ──────────────────────────────────────────────
       - name: 'Cache · Go modules'
@@ -240,11 +245,46 @@ jobs:
           python -m pip install --quiet websockets
           New-Item -ItemType Directory -Force -Path 'D:/videos' | Out-Null
           Start-Process -FilePath 'python' `
-            -ArgumentList @('backend/scraper/chat_sidecar.py', '--auto', '--max-rooms', '60', '--refresh-rooms', '900', '--flush-every', '30', '--duration', '18600') `
+            -ArgumentList @('backend/scraper/chat_sidecar.py', '--auto', '--max-rooms', '200', '--refresh-rooms', '300', '--flush-every', '30', '--duration', '18600') `
             -WindowStyle Hidden `
             -RedirectStandardOutput 'D:/videos/chat-sidecar.log' `
             -RedirectStandardError 'D:/videos/chat-sidecar.err.log'
           Write-Host 'Started zero-browser Ably engagement sidecar in background (leader node)'
+
+      - name: 'Background - clip worker (leader only)'
+        if: matrix.node == needs.prepare.outputs.leader
+        continue-on-error: true
+        shell: pwsh
+        working-directory: backend
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          CLIP_WORKER_ID: clipworker-leader
+          CLIP_WORKER_POLL_SECONDS: '8'
+        run: |
+          New-Item -ItemType Directory -Force -Path 'D:/videos' | Out-Null
+          $exe = (Resolve-Path '.\clipworker.exe').Path
+          Start-Process -FilePath $exe `
+            -WorkingDirectory (Get-Location).Path `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput 'D:/videos/clipworker.log' `
+            -RedirectStandardError 'D:/videos/clipworker.err.log'
+          Write-Host 'Started clipworker in background (leader node)'
+
+      - name: 'Backfill clip queue (leader only)'
+        if: matrix.node == needs.prepare.outputs.leader
+        continue-on-error: true
+        shell: pwsh
+        working-directory: backend
+        timeout-minutes: 10
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          New-Item -ItemType Directory -Force -Path 'D:/videos' | Out-Null
+          & .\backfillclips.exe -limit 20 2>&1 | Tee-Object -FilePath 'D:/videos/backfillclips.log'
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::backfillclips exited with code $LASTEXITCODE" }
+          Write-Host 'Backfill pass complete (leader node)'
 
       - name: 'Run · processing node'
         shell: pwsh

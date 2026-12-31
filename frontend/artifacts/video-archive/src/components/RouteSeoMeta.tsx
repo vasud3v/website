@@ -149,6 +149,25 @@ function describeRoute(path: string, params: URLSearchParams): RouteSeo {
     };
   }
 
+  if (path === "/clips") {
+    const title = "Clip Feed — Short Moments & Fan Clips";
+    const description =
+      "Watch short clips cut from public cam recordings: auto-detected highlights, comment-driven showreels, and fan-made clips. Browse popular or newest clips on VAULT. Adults only (18+).";
+    return {
+      title,
+      description,
+      type: "website",
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@graph": [
+          websiteNode(),
+          organizationNode(),
+          collectionNode(canonicalUrl(path), `${title} | ${BRAND}`, description),
+        ],
+      },
+    };
+  }
+
   if (path === "/performers") {
     const title = "Adult Performer Directory";
     const description =

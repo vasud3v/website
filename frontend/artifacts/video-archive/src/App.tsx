@@ -47,6 +47,8 @@ const Analytics = lazyWithSkeleton(() => import("@/pages/Analytics"), <SkeletonS
 const WatchLater = lazyWithSkeleton(() => import("@/pages/WatchLater"), <SkeletonGridPage count={8} />, "WatchLater");
 const Playlists = lazyWithSkeleton(() => import("@/pages/Playlists"), <SkeletonGridPage count={12} />, "Playlists");
 const Collections = lazyWithSkeleton(() => import("@/pages/Collections"), <SkeletonGridPage count={8} />, "Collections");
+const MyClips = lazyWithSkeleton(() => import("@/pages/MyClips"), <SkeletonGridPage count={6} />, "MyClips");
+const ClipsPage = lazyWithSkeleton(() => import("@/pages/ClipsPage"), <SkeletonGridPage count={12} />, "Clips");
 const CollectionDetail = lazyWithSkeleton(() => import("@/pages/CollectionDetail"), <SkeletonGridPage count={12} />, "CollectionDetail");
 const AdminPage = lazyWithSkeleton(() => import("@/pages/admin"), <SkeletonAdminPage />, "Admin");
 const Login = lazyWithSkeleton(() => import("@/pages/Login"), <SkeletonAuthPage />, "Login");
@@ -218,6 +220,7 @@ function Router() {
         <Route path="/video/:id" component={VideoDetail} />
         <Route path="/performers" component={PerformersList} />
         <Route path="/performers/:username" component={PerformerProfile} />
+        <Route path="/clips" component={ClipsPage} />
         <Route path="/tags" component={TagsPage} />
         <Route path="/bookmarks">
           <ProtectedRoute><Bookmarks /></ProtectedRoute>
@@ -235,6 +238,9 @@ function Router() {
         <Route path="/playlists" component={Playlists} />
         <Route path="/collections">
           <ProtectedRoute><Collections /></ProtectedRoute>
+        </Route>
+        <Route path="/my-clips">
+          <ProtectedRoute><MyClips /></ProtectedRoute>
         </Route>
         {/* Public playlist detail: collection data is public; owner-only edits
             are already gated inside CollectionDetail via `isOwner`. */}

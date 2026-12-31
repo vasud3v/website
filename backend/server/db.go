@@ -1858,32 +1858,78 @@ func SaveJournalEntryWithAccount(fileHash, filename, host, status, link, account
 	return client.SaveJournalEntry(entry)
 }
 
+// localJournalUploadEntries converts this node's local on-disk journal rows
+// into the same shape as Supabase upload_journal rows.
+func localJournalUploadEntries(fileHash string) []database.UploadJournal {
+	var out []database.UploadJournal
+	for _, e := range loadLocalJournal(fileHash) {
+		out = append(out, database.UploadJournal{
+			FileHash:   fileHash,
+			Host:       e.Host,
+			Status:     e.Status,
+			Link:       e.Link,
+			AccountKey: e.AccountKey,
+			ErrorMsg:   e.ErrMsg,
+			FileSize:   e.FileSize,
+			UpdatedAt:  e.UpdatedAt,
+		})
+	}
+	return out
+}
+
+// mergeJournalEntries unions remote and local journal rows per host. A success
+// verdict (with its link) always wins over a failed/old row so a later failed
+// retry cannot erase a link an earlier attempt already earned.
+func mergeJournalEntries(remote, local []database.UploadJournal) []database.UploadJournal {
+	out := make([]database.UploadJournal, 0, len(remote)+len(local))
+	idx := make(map[string]int, len(remote)+len(local))
+	add := func(e database.UploadJournal) {
+		if i, ok := idx[e.Host]; ok {
+			cur := out[i]
+			if cur.Status != "success" && e.Status == "success" {
+				out[i] = e
+			} else if cur.Status == e.Status && cur.Link == "" && e.Link != "" {
+				out[i] = e
+			}
+			return
+		}
+		idx[e.Host] = len(out)
+		out = append(out, e)
+	}
+	for _, e := range remote {
+		add(e)
+	}
+	for _, e := range local {
+		add(e)
+	}
+	return out
+}
+
 // LoadJournalByHash returns all journal entries for a given file hash,
 // merging the local on-disk journal with Supabase (union of both).
 func LoadJournalByHash(fileHash string) ([]database.UploadJournal, error) {
+	local := localJournalUploadEntries(fileHash)
 	client := GetDBClient()
 	if client == nil {
 		// Supabase unavailable — fall back to the local journal alone so dedup
 		// and recovery keep working during an outage.
-		var out []database.UploadJournal
-		for _, e := range loadLocalJournal(fileHash) {
-			out = append(out, database.UploadJournal{
-				FileHash:   fileHash,
-				Host:       e.Host,
-				Status:     e.Status,
-				Link:       e.Link,
-				AccountKey: e.AccountKey,
-				ErrorMsg:   e.ErrMsg,
-				FileSize:   e.FileSize,
-				UpdatedAt:  e.UpdatedAt,
-			})
-		}
-		if len(out) == 0 {
+		if len(local) == 0 {
 			return nil, fmt.Errorf("Supabase not configured")
 		}
-		return out, nil
+		return local, nil
 	}
-	return client.GetJournalByHash(fileHash)
+	remote, err := client.GetJournalByHash(fileHash)
+	if err != nil {
+		// A failed Supabase read must not hide links already earned locally.
+		if len(local) > 0 {
+			return local, nil
+		}
+		return nil, err
+	}
+	if len(local) == 0 {
+		return remote, nil
+	}
+	return mergeJournalEntries(remote, local), nil
 }
 
 // LoadCompletedHosts returns the list of hosts that have successfully received
@@ -1992,6 +2038,13 @@ func isMasterArchiveHost(host string) bool {
 	return false
 }
 
+// isEmbeddableMasterHost mirrors uploader.IsEmbeddableMasterHost: AnonDrop and
+// MewPocket master copies are playable through /api/player, so unlike the
+// download-page archive hosts they are allowed in upload_links.
+func isEmbeddableMasterHost(host string) bool {
+	return host == "AnonDrop" || host == "MewPocket"
+}
+
 func ReconcileMissingUploadLinks() int {
 	client := GetDBClient()
 	if client == nil {
@@ -2055,9 +2108,11 @@ func ReconcileMissingUploadLinks() int {
 		// Archive-tier (master) links are journal-only and must NEVER become
 		// playback upload_links (they are download pages, not players). A
 		// queued recording waiting for the processing node has zero playback
-		// links but a successful master journal entry — without this filter
+		// links but a successful master journal entry - without this filter
 		// the reconcile sweep would leak Uploadg/Origrid/Hxfile into the site.
-		if isMasterArchiveHost(e.Host) {
+		// AnonDrop and MewPocket are the exception: /api/player turns those
+		// masters into real players, and the site explicitly embeds them.
+		if isMasterArchiveHost(e.Host) && !isEmbeddableMasterHost(e.Host) {
 			continue
 		}
 		if _, ok := byFilename[e.Filename]; !ok {
@@ -2117,6 +2172,136 @@ func ReconcileMissingUploadLinks() int {
 
 	if restored > 0 {
 		fmt.Printf("[startup] reconcile: restored %d upload link(s) from journal\n", restored)
+		cacheClear()
+	}
+	return restored
+}
+
+const (
+	// reconcileEmbeddableTTL throttles the embeddable-master backfill so a
+	// frequently-restarting fleet does not scan the journal on every boot.
+	reconcileEmbeddableTTL = 6 * time.Hour
+	// reconcileEmbeddableLookback covers the period before the processor save
+	// was fixed to preserve AnonDrop/MewPocket rows.
+	reconcileEmbeddableLookback = 30 * 24 * time.Hour
+	// reconcileEmbeddableBatch keeps upsert payloads small and below PostgREST
+	// body limits.
+	reconcileEmbeddableBatch = 200
+)
+
+var (
+	reconcileEmbeddableMu   sync.Mutex
+	reconcileEmbeddableLast time.Time
+)
+
+// ReconcileEmbeddableMasterLinks restores the live AnonDrop/MewPocket master
+// links into upload_links. These two archive-tier hosts are playable through
+// /api/player, so the recording node publishes them at enqueue time - but the
+// processor's playback persist used to replace the whole upload_links set with
+// playback-only hosts, wiping the master rows. The processor now merges them
+// on every save; this idempotent sweep repairs recordings already processed
+// before that fix. Upsert semantics make repeated runs harmless.
+//
+// Returns the number of links upserted (0 when throttled / unavailable).
+func ReconcileEmbeddableMasterLinks() int {
+	client := GetDBClient()
+	if client == nil {
+		return 0
+	}
+	reconcileEmbeddableMu.Lock()
+	if !reconcileEmbeddableLast.IsZero() && time.Since(reconcileEmbeddableLast) < reconcileEmbeddableTTL {
+		reconcileEmbeddableMu.Unlock()
+		return 0
+	}
+	reconcileEmbeddableLast = time.Now()
+	reconcileEmbeddableMu.Unlock()
+	resetClock := func() {
+		reconcileEmbeddableMu.Lock()
+		reconcileEmbeddableLast = time.Time{}
+		reconcileEmbeddableMu.Unlock()
+	}
+
+	if !uploadLinkWritePathReady() {
+		resetClock()
+		return 0
+	}
+
+	since := time.Time{}
+	if reconcileEmbeddableLookback > 0 {
+		since = time.Now().Add(-reconcileEmbeddableLookback)
+	}
+	entries, err := client.RecentEmbeddableMasterJournalSuccesses(since)
+	if err != nil {
+		resetClock()
+		fmt.Printf("[WARN] reconcile-embeddable: could not load master journal successes: %v\n", err)
+		return 0
+	}
+	if len(entries) == 0 {
+		return 0
+	}
+
+	byFilename := make(map[string]map[string]string)
+	order := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Filename == "" || e.Host == "" || e.Link == "" || e.Status != "success" {
+			continue
+		}
+		if !isEmbeddableMasterHost(e.Host) {
+			continue
+		}
+		hosts, ok := byFilename[e.Filename]
+		if !ok {
+			hosts = make(map[string]string)
+			byFilename[e.Filename] = hosts
+			order = append(order, e.Filename)
+		}
+		if _, exists := hosts[e.Host]; !exists {
+			hosts[e.Host] = e.Link
+		}
+	}
+	if len(order) == 0 {
+		return 0
+	}
+
+	ids, err := client.LookupRecordingIDsByFilenames(order)
+	if err != nil {
+		resetClock()
+		fmt.Printf("[WARN] reconcile-embeddable: could not resolve recording ids: %v\n", err)
+		return 0
+	}
+	links := make([]database.UploadLink, 0, len(order)*2)
+	for _, filename := range order {
+		recID := ids[filename]
+		if recID == "" {
+			continue
+		}
+		for host, link := range byFilename[filename] {
+			links = append(links, database.UploadLink{
+				RecordingID: recID,
+				Host:        host,
+				URL:         link,
+				InstanceID:  DBInstanceID(),
+			})
+		}
+	}
+	if len(links) == 0 {
+		return 0
+	}
+
+	restored := 0
+	for start := 0; start < len(links); start += reconcileEmbeddableBatch {
+		end := start + reconcileEmbeddableBatch
+		if end > len(links) {
+			end = len(links)
+		}
+		if err := client.SaveUploadLinks(links[start:end]); err != nil {
+			fmt.Printf("[WARN] reconcile-embeddable: link restore batch %d failed: %v\n", start/reconcileEmbeddableBatch+1, err)
+			continue
+		}
+		restored += end - start
+	}
+	if restored > 0 {
+		fmt.Printf("[startup] reconcile-embeddable: restored %d AnonDrop/MewPocket upload link(s)\n", restored)
 		cacheClear()
 	}
 	return restored

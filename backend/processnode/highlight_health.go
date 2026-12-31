@@ -3,6 +3,7 @@ package processnode
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -17,11 +18,29 @@ func isPermanentDeadStatus(code int) bool {
 	return code == http.StatusNotFound || code == http.StatusGone
 }
 
+// isUnplayableMirrorURL reports URLs that are page links rather than direct
+// playable media. Buzzheavier's uploader returns a HTML landing page that
+// answers 403 to HEAD/Range probes (observed 0/338 playable live), so those
+// URLs must never be stored as clip mirrors or used as clip sources.
+func isUnplayableMirrorURL(rawURL string) bool {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return true
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "buzzheavier.com" || strings.HasSuffix(host, ".buzzheavier.com") ||
+		host == "buzzheavier.to" || strings.HasSuffix(host, ".buzzheavier.to")
+}
+
 // checkMirrorAlive probes a direct clip mirror URL using HEAD with a 1-byte
 // Range GET fallback when a host rejects HEAD (405/403).
 func checkMirrorAlive(ctx context.Context, client *http.Client, rawURL string) bool {
 	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
+	if isUnplayableMirrorURL(rawURL) {
 		return false
 	}
 	if client == nil {
@@ -57,9 +76,9 @@ func checkMirrorAlive(ctx context.Context, client *http.Client, rawURL string) b
 	return !isPermanentDeadStatus(code)
 }
 
-// pruneDeadHighlightMirrors removes permanently dead (404/410) mirror URLs from
-// h.ClipMirrors and promotes a surviving mirror to h.ClipURL if the primary died.
-// Returns (changed, allDead).
+// pruneDeadHighlightMirrors removes permanently dead (404/410) or unplayable
+// mirror URLs from h.ClipMirrors and promotes a surviving mirror to h.ClipURL
+// if the primary died. Returns (changed, allDead).
 func pruneDeadHighlightMirrors(ctx context.Context, client *http.Client, h *database.PerformerHighlight) (bool, bool) {
 	if h == nil {
 		return false, false

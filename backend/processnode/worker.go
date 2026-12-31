@@ -642,6 +642,31 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 func processJob(ctx context.Context, client *database.Client, cfg *Config, job *database.ProcessingJob) error {
 	logf := cfg.Logger.Info
 	warnf := cfg.Logger.Warn
+	// Mirror highlight/clip lines into channel_logs so they are visible in the
+	// live channel log views (processor stdout was previously invisible there).
+	persistLog := func(level string, format string, args ...any) {
+		if client == nil {
+			return
+		}
+		_ = client.SaveLogBestEffort(&database.ChannelLog{
+			Username:   job.Username,
+			LogLevel:   level,
+			Message:    fmt.Sprintf(format, args...),
+			InstanceID: cfg.NodeID,
+		})
+	}
+	hlLogf := func(format string, args ...any) {
+		logf(format, args...)
+		if strings.HasPrefix(format, "highlights:") || strings.HasPrefix(format, "clips:") {
+			persistLog("info", format, args...)
+		}
+	}
+	hlWarnf := func(format string, args ...any) {
+		warnf(format, args...)
+		if strings.HasPrefix(format, "highlights:") || strings.HasPrefix(format, "clips:") {
+			persistLog("warn", format, args...)
+		}
+	}
 	jobStart := time.Now()
 
 	filename := job.Filename
@@ -706,7 +731,7 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 		fileSize := rec.Filesize
 		logf("processing: %s fan-out already complete in the journal (%d hosts) — publishing without re-downloading the master", filename, len(jLinks))
 		if err := persistRecording(username, filename, rec, fileSize, dur, jEmbed, jLinks,
-			channel.ThumbnailResult{}); err != nil {
+			channel.ThumbnailResult{}, job.FileHash); err != nil {
 			return err
 		}
 		logf("processing: %s published from journal (%d hosts, no master download)", filename, len(jLinks))
@@ -832,7 +857,7 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 	logf("processing: %s processed (%d bytes, %.0fs)", filename, fileSize, dur)
 
 	// ── 4b. Best-effort 15s performer highlight clip (non-fatal, 90s cap) ──
-	maybeGeneratePerformerHighlight(ctx, client, job, rec.ID, processedPath, dur, logf, warnf)
+	maybeGeneratePerformerHighlight(ctx, client, job, rec.ID, processedPath, dur, parseRecordingTimestamp(rec.Timestamp), rec.ThumbnailURL, hlLogf, hlWarnf)
 
 	// ── 5+6. thumbnails / sprite / preview in parallel with playback uploads ──
 	// Thumbnail generation uploads 3 assets to several image hosts; running it
@@ -879,9 +904,19 @@ func processJob(ctx context.Context, client *database.Client, cfg *Config, job *
 	if timestamp == "" {
 		timestamp = time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	}
-	if err := persistRecording(username, filename, rec, fileSize, dur, embedURL, links2, th); err != nil {
+	if err := persistRecording(username, filename, rec, fileSize, dur, embedURL, links2, th, job.FileHash); err != nil {
 		return err
 	}
+	// A spotlight saved before the thumbnail existed (or with a failed poster
+	// upload) gets the recording's real thumbnail once it has been persisted.
+	if strings.TrimSpace(th.ThumbURL) != "" {
+		if terr := client.PatchPerformerHighlightThumbIfEmpty(username, th.ThumbURL); terr != nil {
+			hlWarnf("highlights: thumb backfill failed for %s: %v", username, terr)
+		}
+	}
+	// Auto-moment clip rows were created during the highlight pass before the
+	// playback uploads; queue them now that upload_links are persisted.
+	enqueueQueuedRecordingClips(client, rec.ID, hlLogf, hlWarnf)
 
 	// ── 8. metrics + cache retention ────────────────────────────────────
 	totalDur := time.Since(jobStart)
@@ -1349,10 +1384,57 @@ func playbackLinksFromJournal(entries []database.UploadJournal) map[string]strin
 	return links
 }
 
+// embeddableMasterLinksFromJournal returns the live AnonDrop/MewPocket master
+// links recorded in the journal. These are the only archive-tier copies that
+// are also valid players (via /api/player), so they belong in upload_links
+// next to the playback fan-out. Deleted/failed rows are ignored.
+func embeddableMasterLinksFromJournal(entries []database.UploadJournal) map[string]string {
+	links := map[string]string{}
+	for _, e := range entries {
+		if !uploader.IsEmbeddableMasterHost(e.Host) || e.Status != "success" || e.Link == "" {
+			continue
+		}
+		if _, exists := links[e.Host]; !exists {
+			links[e.Host] = e.Link
+		}
+	}
+	return links
+}
+
+// mergeEmbeddableMasterLinks adds live AnonDrop/MewPocket journal links to the
+// playback fan-out map before it is persisted. save_recording_with_links
+// replaces a recording's upload_links with exactly the links passed in, so
+// without this merge the processor's playback save wipes the AnonDrop /
+// MewPocket rows the recording node published at enqueue time. Cleanup later
+// removes a row again only when that master copy is actually deleted.
+func mergeEmbeddableMasterLinks(links map[string]string, fileHash string) map[string]string {
+	if fileHash == "" {
+		return links
+	}
+	entries, err := server.LoadJournalByHash(fileHash)
+	if err != nil || len(entries) == 0 {
+		return links
+	}
+	extra := embeddableMasterLinksFromJournal(entries)
+	if len(extra) == 0 {
+		return links
+	}
+	merged := make(map[string]string, len(links)+len(extra))
+	for host, link := range links {
+		merged[host] = link
+	}
+	for host, link := range extra {
+		if _, exists := merged[host]; !exists {
+			merged[host] = link
+		}
+	}
+	return merged
+}
+
 // persistRecording writes the recording row + its links (+ thumbnails when the
 // job produced any). Empty strings/maps are omitted by the database layer, so a
 // job that ran without thumbnails never wipes assets an earlier attempt saved.
-func persistRecording(username, filename string, rec *database.Recording, fileSize int64, dur float64, embedURL string, links map[string]string, th channel.ThumbnailResult) error {
+func persistRecording(username, filename string, rec *database.Recording, fileSize int64, dur float64, embedURL string, links map[string]string, th channel.ThumbnailResult, fileHash string) error {
 	timestamp := rec.Timestamp
 	if timestamp == "" {
 		timestamp = time.Now().UTC().Format("2006-01-02T15:04:05Z")
@@ -1360,6 +1442,7 @@ func persistRecording(username, filename string, rec *database.Recording, fileSi
 	if fileSize <= 0 {
 		fileSize = rec.Filesize
 	}
+	links = mergeEmbeddableMasterLinks(links, fileHash)
 	if err := server.SaveRecordingWithLinksWithMirrors(
 		username, filename, timestamp,
 		rec.RoomTitle, rec.Tags, rec.Viewers,

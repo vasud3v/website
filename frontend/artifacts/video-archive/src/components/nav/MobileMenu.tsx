@@ -30,6 +30,7 @@ import { isActiveNavigationRoute } from "@/lib/navigation";
 const NAV_ICON_MAP: Record<string, React.ComponentType<{ size?: number; weight?: "regular" | "bold" | "fill" | "duotone"; className?: string }>> = {
   "/browse": Compass,
   "/performers": UsersThree,
+  "/clips": FilmStrip,
   "/tags": Tag,
   "/playlists": Playlist,
   "/live": MonitorPlay,

@@ -219,3 +219,71 @@ func TestPickBestHighlightWindowComboAndUniqueTippers(t *testing.T) {
 		t.Fatalf("expected room-wide tip+hype+motion combo near 250s to beat lone whale, got %d", peak.StartSec)
 	}
 }
+
+func TestPickTopHighlightWindowsReturnsNonOverlappingPeaks(t *testing.T) {
+	// Three clear peaks of decreasing strength in a 700s recording.
+	motion := map[int]float64{}
+	for i := 190; i <= 198; i++ {
+		motion[i] = 1.0
+	}
+	for i := 330; i <= 338; i++ {
+		motion[i] = 0.8
+	}
+	for i := 480; i <= 488; i++ {
+		motion[i] = 0.55
+	}
+	peaks := pickTopHighlightWindowsFull(frameQualityStats{Motion: motion}, nil, nil, 700, 3)
+	if len(peaks) != 3 {
+		t.Fatalf("expected 3 peaks, got %d: %+v", len(peaks), peaks)
+	}
+	if peaks[0].Score < peaks[1].Score || peaks[1].Score < peaks[2].Score {
+		t.Fatalf("expected peaks ordered best-first, got %+v", peaks)
+	}
+	for i := 0; i < len(peaks); i++ {
+		for j := i + 1; j < len(peaks); j++ {
+			aStart, aEnd := peaks[i].StartSec, peaks[i].StartSec+highlightDurationSec
+			bStart, bEnd := peaks[j].StartSec, peaks[j].StartSec+highlightDurationSec
+			if aStart < bEnd && bStart < aEnd {
+				t.Fatalf("peaks %d and %d overlap: %+v", i, j, peaks)
+			}
+		}
+	}
+	// First peak must match the legacy single-peak picker.
+	single, ok := pickBestHighlightWindowFull(frameQualityStats{Motion: motion}, nil, nil, 700)
+	if !ok || single.StartSec != peaks[0].StartSec || single.Score != peaks[0].Score {
+		t.Fatalf("first top peak %+v differs from single picker %+v", peaks[0], single)
+	}
+	// Limit is respected and still returns the highest-scoring moment.
+	limited := pickTopHighlightWindowsFull(frameQualityStats{Motion: motion}, nil, nil, 700, 2)
+	if len(limited) != 2 || limited[0].StartSec != peaks[0].StartSec {
+		t.Fatalf("expected top 2 peaks, got %+v", limited)
+	}
+}
+
+func TestBackfillHelpers(t *testing.T) {
+	if engagementHasSignal(nil) {
+		t.Fatal("nil buckets should have no signal")
+	}
+	if engagementHasSignal([]database.EngagementBucket{{T: 10}}) {
+		t.Fatal("empty bucket should have no signal")
+	}
+	if !engagementHasSignal([]database.EngagementBucket{{T: 10, TipTokens: 5}}) {
+		t.Fatal("tip bucket should have signal")
+	}
+	clips := []database.Clip{
+		{Kind: "user_clip", StartSec: 50},
+		{Kind: "auto_moment", StartSec: 100},
+	}
+	if recordingHasAutoClip(clips) != true {
+		t.Fatal("expected auto_moment to count as auto clip")
+	}
+	if recordingHasAutoClip(clips[:1]) {
+		t.Fatal("user_clip should not count as auto clip")
+	}
+	if !recordingHasClipNear(clips, 101.5) {
+		t.Fatal("expected near auto clip to be detected")
+	}
+	if recordingHasClipNear(clips, 110) {
+		t.Fatal("expected distant start not to collide")
+	}
+}

@@ -139,13 +139,12 @@ export default function Home() {
 
   const { data: topPerformersData, isLoading: performersLoading } = useListPerformers(undefined, { staleTime: 30_000 });
   const topPerformers = topPerformersData?.performers ?? [];
-  const { data: recentPerformersData, isLoading: recentPerformersLoading } = useListPerformers(
-    { sort: "recent", limit: 36 },
+  const { data: newPerformersData, isLoading: newPerformersLoading } = useListPerformers(
+    { sort: "new", limit: 20 },
     { staleTime: 60_000 },
   );
-  const topPerformerNames = new Set(topPerformers.slice(0, 10).map((p) => p.username));
-  const risingPerformers = (recentPerformersData?.performers ?? [])
-    .filter((p) => Boolean(p.latest_thumbnail || p.sprite_url) && !topPerformerNames.has(p.username))
+  const risingPerformers = (newPerformersData?.performers ?? [])
+    .filter((p) => Boolean(p.latest_thumbnail || p.sprite_url))
     .slice(0, 16);
   const { data: tags } = useListTags({ query: { queryKey: getListTagsQueryKey(), staleTime: 30_000 } });
 
@@ -414,10 +413,10 @@ export default function Home() {
         </div>
       </section>
 
-      {/* Rising & Fresh Performers — Portrait editorial shelf */}
+      {/* Newly Added Performers — 16:9 editorial shelf */}
       <RisingPerformersShelf
         performers={risingPerformers}
-        loading={recentPerformersLoading}
+        loading={newPerformersLoading}
         onSeeAllHref="/performers"
       />
 

@@ -61,3 +61,54 @@ func TestPruneDeadHighlightMirrors(t *testing.T) {
 		t.Fatal("expected 429 FileDitch mirror to be kept")
 	}
 }
+
+func TestPruneDeadHighlightMirrorsDropsBuzzheavierPage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPartialContent)
+	}))
+	defer srv.Close()
+
+	h := &database.PerformerHighlight{
+		PerformerUsername: "tester",
+		ClipURL:           "https://buzzheavier.com/abc123",
+		ClipMirrors: map[string]string{
+			"Buzzheavier": "https://buzzheavier.com/abc123",
+			"MewPocket":   srv.URL + "/live.mp4",
+		},
+	}
+	changed, allDead := pruneDeadHighlightMirrors(context.Background(), srv.Client(), h)
+	if !changed || allDead {
+		t.Fatalf("expected unplayable Buzzheavier page to be dropped, changed=%v allDead=%v", changed, allDead)
+	}
+	if h.ClipURL != srv.URL+"/live.mp4" {
+		t.Fatalf("expected MewPocket promoted, got %q", h.ClipURL)
+	}
+	if _, ok := h.ClipMirrors["Buzzheavier"]; ok {
+		t.Fatal("expected Buzzheavier mirror removed")
+	}
+}
+
+func TestPruneDeadHighlightMirrorsAllDead(t *testing.T) {
+	h := &database.PerformerHighlight{
+		PerformerUsername: "tester",
+		ClipURL:           "https://buzzheavier.com/dead",
+		ClipMirrors: map[string]string{
+			"Buzzheavier": "https://buzzheavier.com/dead",
+		},
+	}
+	changed, allDead := pruneDeadHighlightMirrors(context.Background(), nil, h)
+	if !changed || !allDead || h.ClipURL != "" {
+		t.Fatalf("expected all-dead status, changed=%v allDead=%v url=%q", changed, allDead, h.ClipURL)
+	}
+}
+
+func TestPrioritizeRecordingSourcesSkipsBuzzheavier(t *testing.T) {
+	links := []database.RecordingSourceLink{
+		{Host: "Buzzheavier", URL: "https://buzzheavier.com/page"},
+		{Host: "Catbox", URL: "https://x/cat"},
+	}
+	got := prioritizeRecordingSources(links)
+	if len(got) != 1 || got[0] != "https://x/cat" {
+		t.Fatalf("expected Buzzheavier page filtered out, got %v", got)
+	}
+}

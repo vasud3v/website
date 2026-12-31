@@ -98,18 +98,29 @@ BOT_SPAM_RE = re.compile(r"^\s*(?:/|!tip|tip\s+menu|rules:|notice:|auto[-\s]*msg
 
 
 class BucketAggregator:
-    def __init__(self, start_ts: float | None = None, max_buckets: int = 1080) -> None:
+    def __init__(self, start_ts: float | None = None, max_buckets: int = 1080, absolute: bool = False) -> None:
         self.start_ts = start_ts if start_ts is not None else time.time()
         self.max_buckets = max_buckets
+        self.absolute = absolute
         self.buckets: dict[int, dict] = {}
         self.last_goal_rem: int | None = None
 
     def _slot(self, ts: float | None = None) -> dict | None:
         t = ts if ts is not None else time.time()
-        slot = (int(max(0.0, t - self.start_ts)) // 10) * 10
+        if self.absolute:
+            # Absolute Unix 10s slot: the processor aligns these to any
+            # recording/split/merged filename using the recording timestamp.
+            slot = (int(max(0.0, t)) // 10) * 10
+        else:
+            slot = (int(max(0.0, t - self.start_ts)) // 10) * 10
         if slot not in self.buckets:
             if len(self.buckets) >= self.max_buckets:
-                return None
+                if self.absolute:
+                    # Keep a rolling window instead of dropping new events once
+                    # the 6h slot cap is reached.
+                    del self.buckets[min(self.buckets)]
+                else:
+                    return None
             self.buckets[slot] = {
                 "tip_tokens": 0,
                 "tippers": set(),
@@ -131,6 +142,8 @@ class BucketAggregator:
         if ts is None:
             ev_ts = payload.get("pub_ts") or payload.get("ts")
             if isinstance(ev_ts, (int, float)) and ev_ts > 1_000_000_000:
+                if ev_ts > 1_000_000_000_000:
+                    ev_ts = ev_ts / 1000.0
                 if abs(time.time() - float(ev_ts)) < 6 * 3600:
                     ts = float(ev_ts)
                 else:
@@ -335,15 +348,35 @@ def request_ably_token(rooms: list[tuple[str, str]]) -> tuple[str, dict[str, str
 
 
 def discover_live_rooms(limit: int) -> list[tuple[str, str, float | None]]:
-    """Return [(username, filename, start_ts), ...] prioritizing the busiest
-    live public rooms (by num_users) so every WebSocket slot captures active
-    chat, tips, hype, and goal events."""
+    """Return [(username, stable_live_filename, None), ...] prioritizing rooms
+    our recorder fleet is actually recording (channel_assignments.is_live) so
+    captured chat/tip/hype data lines up with published recordings."""
     found: dict[str, tuple[str, float | None]] = {}
-    today = datetime.now(timezone.utc).strftime("%Y%m%d")
     url = os.environ.get("SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
 
-    # 1. Fetch live public rooms with viewer counts from cb.xxx affiliate API.
+    # 1. Rooms our recorders currently report as live (assigned/recording).
+    if url and key:
+        try:
+            req = urllib.request.Request(
+                f"{url}/rest/v1/channel_assignments?is_live=eq.true&select=username,status&order=updated_at.desc&limit={max(limit * 3, 300)}",
+                headers=headers,
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                for row in json.loads(resp.read().decode("utf-8", "replace")):
+                    u = (row.get("username") or "").strip().lower()
+                    if u and u not in found:
+                        found[u] = (f"{u}__live__.mp4", None)
+                        if len(found) >= limit:
+                            break
+        except Exception:
+            pass
+
+    if len(found) >= limit:
+        return [(u, fn, ts) for u, (fn, ts) in list(found.items())[:limit]]
+
+    # 2. Fetch live public rooms with viewer counts from cb.xxx affiliate API.
     aff_rooms: list[tuple[str, int]] = []
     wm = os.environ.get("AFFILIATE_WM", "").strip()
     aff = f"https://www.cb.xxx/api/public/affiliates/onlinerooms/?format=json&limit={max(limit * 4, 60)}&client_ip=1.1.1.1"
@@ -363,9 +396,8 @@ def discover_live_rooms(limit: int) -> list[tuple[str, str, float | None]]:
     aff_rooms.sort(key=lambda x: x[1], reverse=True)
     viewer_map = dict(aff_rooms)
 
-    # 2. Prefer our own tracked public channels sorted by live viewer count.
+    # 3. Prefer our own tracked public channels sorted by live viewer count.
     if url and key:
-        headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
         try:
             req = urllib.request.Request(
                 f"{url}/rest/v1/channels?is_paused=eq.false&room_status=eq.public&select=username&order=updated_at.desc&limit={max(limit * 4, 40)}",
@@ -380,44 +412,18 @@ def discover_live_rooms(limit: int) -> list[tuple[str, str, float | None]]:
             tracked.sort(key=lambda u: viewer_map.get(u, 0), reverse=True)
             for u in tracked:
                 if viewer_map.get(u, 0) > 0 and u not in found:
-                    found[u] = (f"{u}_live_{today}.mp4", None)
+                    found[u] = (f"{u}__live__.mp4", None)
                     if len(found) >= limit:
                         break
         except Exception:
             pass
 
-    # 3. Fill remaining slots with the busiest live public rooms overall.
+    # 4. Fill remaining slots with the busiest live public rooms overall.
     for u, _ in aff_rooms:
         if len(found) >= limit:
             break
         if u not in found:
-            found[u] = (f"{u}_live_{today}.mp4", None)
-
-    if url and key and found:
-        headers = {"apikey": key, "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
-        for u in list(found):
-            try:
-                q = urllib.parse.quote(u, safe="")
-                req = urllib.request.Request(
-                    f"{url}/rest/v1/recordings?username=eq.{q}&select=filename,timestamp&order=timestamp.desc&limit=1",
-                    headers=headers,
-                )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    rows = json.loads(resp.read().decode("utf-8", "replace"))
-                    if rows and rows[0].get("filename"):
-                        rec_ts: float | None = None
-                        raw_ts = rows[0].get("timestamp")
-                        if raw_ts:
-                            try:
-                                parsed = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
-                                # Only anchor to recording start if started within last 3 hours (live session)
-                                if abs(time.time() - parsed.timestamp()) < 3 * 3600:
-                                    rec_ts = parsed.timestamp()
-                            except Exception:
-                                pass
-                        found[u] = (rows[0]["filename"], rec_ts)
-            except Exception:
-                pass
+            found[u] = (f"{u}__live__.mp4", None)
 
     return [(u, fn, ts) for u, (fn, ts) in list(found.items())[:limit]]
 
@@ -459,6 +465,11 @@ def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict
         if b.get("goal_hit"):
             cur["goal_hit"] = True
 
+    # Bound the rolling history to the last 8h so a performer's stable live
+    # row cannot grow without limit across days.
+    cutoff = int(time.time()) - 8 * 3600
+    merged = {k: v for k, v in merged.items() if k >= cutoff}
+
     payload = {
         "filename": filename,
         "performer_username": username,
@@ -476,11 +487,11 @@ def merge_and_save_supabase(filename: str, username: str, new_buckets: list[dict
         return resp.status
 
 
-async def stream_rooms(targets: list[tuple[str, str, float | None]], duration_sec: int, flush_every: int = 30) -> int:
+async def stream_rooms(targets: list[tuple[str, str, float | None]], duration_sec: int, flush_every: int = 30, absolute: bool = False) -> int:
     try:
         import websockets
     except ImportError:
-        print("websockets not installed — install with: pip install websockets")
+        print("websockets not installed - install with: pip install websockets")
         return 2
 
     room_pairs: list[tuple[str, str]] = []
@@ -495,10 +506,14 @@ async def stream_rooms(targets: list[tuple[str, str, float | None]], duration_se
             print(f"[ably:{username}] skipped (no room_uid)", flush=True)
             continue
         room_pairs.append((username, uid))
-        agg = BucketAggregator(start_ts=start_ts)
+        if absolute:
+            agg = BucketAggregator(max_buckets=2160, absolute=True)
+            filenames[username] = f"{username.strip().lower()}__live__.mp4"
+        else:
+            agg = BucketAggregator(start_ts=start_ts)
+            filenames[username] = fname
         agg.observe_viewers(viewers)
         aggs[username] = agg
-        filenames[username] = fname
 
     if not room_pairs:
         print("[ably] no live rooms resolved", flush=True)
@@ -587,7 +602,7 @@ def main() -> int:
     load_repo_dotenv()
     ap = argparse.ArgumentParser(description="Zero-browser Ably WebSocket listener for all live cb.xxx engagement signals")
     ap.add_argument("--auto", action="store_true", help="Auto-discover live public rooms and multiplex over ONE WebSocket")
-    ap.add_argument("--max-rooms", type=int, default=20, help="Max rooms multiplexed on one WS connection in --auto mode")
+    ap.add_argument("--max-rooms", type=int, default=200, help="Max rooms multiplexed on one WS connection in --auto mode")
     ap.add_argument("--refresh-rooms", type=int, default=900, help="Seconds before refreshing live room list in --auto mode")
     ap.add_argument("--username", help="Single-room username")
     ap.add_argument("--filename", help="Single-room recording filename")
@@ -608,7 +623,7 @@ def main() -> int:
                 print("[ably] no live rooms discovered; retrying in 60s", flush=True)
                 time.sleep(min(60, rem))
                 continue
-            asyncio.run(stream_rooms(targets, rem, args.flush_every))
+            asyncio.run(stream_rooms(targets, rem, args.flush_every, absolute=True))
         return 0
     if not args.username or not args.filename:
         ap.error("provide either --auto or both --username and --filename")

@@ -31,7 +31,7 @@ function buildSitemap(entries:SitemapEntry[]):string{
  return ['<?xml version="1.0" encoding="UTF-8"?>','<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',...entries.map(renderEntry),"</urlset>",""].join("\n");
 }
 function coreEntries():SitemapEntry[]{
- return [{loc:SITE+"/"},{loc:SITE+"/browse"},{loc:SITE+"/performers"},{loc:SITE+"/tags"},{loc:SITE+"/premium"},{loc:SITE+"/playlists"}];
+ return [{loc:SITE+"/"},{loc:SITE+"/browse"},{loc:SITE+"/performers"},{loc:SITE+"/clips"},{loc:SITE+"/tags"},{loc:SITE+"/premium"},{loc:SITE+"/playlists"}];
 }
 async function fetchRecordings():Promise<RecordingRow[]>{
  const rows:RecordingRow[]=[];

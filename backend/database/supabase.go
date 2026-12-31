@@ -773,6 +773,23 @@ func (c *Client) GetRecording(filename string) (*Recording, error) {
 	return &recordings[0], nil
 }
 
+// GetRecordingByID retrieves a recording by its UUID primary key.
+func (c *Client) GetRecordingByID(id string) (*Recording, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("recording id is required")
+	}
+	var recordings []Recording
+	err := c.getN(fmt.Sprintf("/recordings?id=eq.%s&limit=1", url.QueryEscape(id)), &recordings, metadataSaveMaxRetries)
+	if err != nil {
+		return nil, err
+	}
+	if len(recordings) == 0 {
+		return nil, fmt.Errorf("recording not found")
+	}
+	return &recordings[0], nil
+}
+
 // HasUploadedLinks returns true when the recording identified by filename has
 // at least one persisted upload_link.  The recordings row is created at enqueue
 // time (SaveRecordingBasics) — BEFORE any upload — so "row exists" is not proof
@@ -878,6 +895,37 @@ func (c *Client) LookupRecordingLinkState(filenames []string) (map[string]string
 		}
 	}
 	return ids, hasLinks, nil
+}
+
+// LookupRecordingIDsByFilenames resolves recordings ids for the given filenames.
+// Unlike LookupRecordingLinkState it does not also read upload_links, which
+// keeps the embeddable-master backfill to one request per filename batch.
+func (c *Client) LookupRecordingIDsByFilenames(filenames []string) (map[string]string, error) {
+	const batchSize = 80
+	ids := make(map[string]string, len(filenames))
+	if len(filenames) == 0 {
+		return ids, nil
+	}
+	for start := 0; start < len(filenames); start += batchSize {
+		end := start + batchSize
+		if end > len(filenames) {
+			end = len(filenames)
+		}
+		var rows []struct {
+			ID       string `json:"id"`
+			Filename string `json:"filename"`
+		}
+		path := "/recordings?select=id,filename&filename=in.(" + joinEscaped(filenames[start:end]) + ")"
+		if err := c.get(path, &rows); err != nil {
+			return nil, fmt.Errorf("lookup recording ids batch %d: %w", start/batchSize+1, err)
+		}
+		for _, r := range rows {
+			if r.ID != "" && r.Filename != "" {
+				ids[r.Filename] = r.ID
+			}
+		}
+	}
+	return ids, nil
 }
 
 // GetRecordingsByUsername retrieves all recordings for a username
@@ -2085,6 +2133,22 @@ func (c *Client) GetJournalSuccessWithLinksFor(filenames []string) ([]UploadJour
 			return nil, fmt.Errorf("lookup journal successes batch %d: %w", start/releaseBatchSize+1, err)
 		}
 		entries = append(entries, page...)
+	}
+	return entries, nil
+}
+
+// RecentEmbeddableMasterJournalSuccesses returns successful AnonDrop/MewPocket
+// journal rows updated since `since` (zero time = no time filter). These master
+// copies are also playable through /api/player, so the repair sweep restores
+// them into upload_links when a processor save wiped the per-host rows.
+func (c *Client) RecentEmbeddableMasterJournalSuccesses(since time.Time) ([]UploadJournal, error) {
+	path := "/upload_journal?select=filename,host,link,status&status=eq.success&link=like.*&host=in.(AnonDrop,MewPocket)&order=updated_at.desc"
+	if !since.IsZero() {
+		path += "&updated_at=gte." + url.QueryEscape(since.UTC().Format(time.RFC3339))
+	}
+	var entries []UploadJournal
+	if err := c.getAllPaginated(path, &entries); err != nil {
+		return nil, fmt.Errorf("recent embeddable master journal successes: %w", err)
 	}
 	return entries, nil
 }

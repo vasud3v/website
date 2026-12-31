@@ -19,6 +19,8 @@ const ROUTE_IMPORTS: ReadonlyArray<[string, () => Promise<unknown>]> = [
   ["/tags", () => import("@/pages/TagsPage")],
   ["/playlists", () => import("@/pages/Playlists")],
   ["/collections", () => import("@/pages/Collections")],
+  ["/my-clips", () => import("@/pages/MyClips")],
+  ["/clips", () => import("@/pages/ClipsPage")],
   ["/bookmarks", () => import("@/pages/Bookmarks")],
   ["/watch-later", () => import("@/pages/WatchLater")],
   ["/history", () => import("@/pages/History")],

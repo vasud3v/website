@@ -7,6 +7,8 @@ import { useGetPerformer, getGetPerformerQueryKey } from "@workspace/api-client-
 import { Layout } from "@/components/Layout";
 import { VideoCard } from "@/components/VideoCard";
 import { PerformerSpotlight, type PerformerHighlightRow } from "@/components/PerformerSpotlight";
+import { PerformerClipsGallery } from "@/components/PerformerClipsGallery";
+import { usePerformerClips } from "@/lib/clips";
 import { PlatformBadge } from "@/components/PlatformBadge";
 import { AdGridCard } from "@/components/ads/AdGridCard";
 import { isAdCard } from "@/lib/ad-creatives";
@@ -82,6 +84,9 @@ export default function PerformerProfile() {
       return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
     },
   });
+
+  // Multi-clip gallery: ready auto moments / spotlight / user clips.
+  const { data: performerClips = [] } = usePerformerClips(username);
 
   // The Worker API returns { performer: {...}, recordings, totalRecordings,
   // similar_performers } while the generated client types are flat. Unwrap the
@@ -381,6 +386,7 @@ export default function PerformerProfile() {
                 recordings={allRecordings}
                 username={profile?.username ?? username ?? ""}
                 highlight={performerHighlight}
+                clips={performerClips}
               />
             ) : (
               <div className="w-24 h-24 rounded-full overflow-hidden shrink-0 ring-2 ring-border/60 bg-secondary shadow-lg">
@@ -497,6 +503,14 @@ export default function PerformerProfile() {
       </div>
 
       <div className="container mx-auto px-4 sm:px-6 py-10">
+        {performerClips.length > 0 && (
+          <PerformerClipsGallery
+            clips={performerClips}
+            username={profile?.username ?? username ?? ""}
+            className="mb-8"
+          />
+        )}
+
         {/* Top ad — 728×90 / 468×60 / 300×100 */}
         <AdLeaderboard className="mb-8" />
 

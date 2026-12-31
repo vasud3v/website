@@ -6,6 +6,7 @@ import { buildPreviewFallbacks, buildSpriteFallbacks, buildThumbnailFallbacks } 
 import { proxyUrl } from "@/lib/proxy-url";
 import { formatDuration } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
+import type { PerformerClip } from "@/lib/clips";
 
 export interface SpotlightRecording {
   id: string;
@@ -40,6 +41,8 @@ interface PerformerSpotlightProps {
   recordings: SpotlightRecording[];
   username: string;
   highlight?: PerformerHighlightRow | null;
+  /** Ready clips from public.clips; used as spotlight fallback when the legacy performer_highlights pointer is absent. */
+  clips?: PerformerClip[];
   className?: string;
 }
 
@@ -86,7 +89,32 @@ function isVideoPreviewUrl(url: string): boolean {
  * preview images (WebP/GIF), and MP4 previews that VideoCard already uses —
  * with mirror fallback chains and zero extra clipping pipeline.
  */
-export function PerformerSpotlight({ recordings, username, highlight, className }: PerformerSpotlightProps) {
+export function PerformerSpotlight({ recordings, username, highlight: highlightProp, clips, className }: PerformerSpotlightProps) {
+  // Keep the legacy performer_highlights pointer authoritative, but fall back
+  // to the best ready clip from public.clips so multi-clip-only performers
+  // still get a real spotlight video.
+  const highlight = useMemo<PerformerHighlightRow | null>(() => {
+    if (highlightProp?.clip_url) return highlightProp;
+    if (!clips || clips.length === 0) return highlightProp ?? null;
+    const best =
+      clips.find((c) => c.kind === "auto_highlight" && c.clip_url) ??
+      clips.find((c) => c.kind === "auto_moment" && c.clip_url) ??
+      clips.find((c) => c.clip_url);
+    if (!best?.clip_url) return highlightProp ?? null;
+    return {
+      performer_key: best.performer_key,
+      performer_username: best.performer_username || username,
+      recording_id: best.recording_id ?? null,
+      start_sec: best.start_sec,
+      duration_sec: best.duration_sec,
+      score: best.score ?? 0,
+      reason: best.reason ?? null,
+      clip_url: best.clip_url,
+      clip_mirrors: best.clip_mirrors ?? null,
+      thumb_url: best.thumb_url ?? null,
+      updated_at: best.updated_at ?? best.created_at ?? null,
+    };
+  }, [highlightProp, clips, username]);
   const highlightUrls = useMemo(() => buildHighlightMirrors(highlight), [highlight]);
   const [hlIdx, setHlIdx] = useState(0);
   const [hlMuted, setHlMuted] = useState(true);

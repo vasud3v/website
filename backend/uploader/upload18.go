@@ -10,7 +10,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/teacat/chaturbate-dvr/server"
 )
 
 // upload18APIBase is a var so tests can stub it.
@@ -132,6 +135,13 @@ func (u *Upload18Uploader) UploadWithProgress(filePath string, progress Progress
 			downloadLink, err := u.uploadFile(filePath, key, wrapped)
 			if err != nil {
 				lastErr = fmt.Errorf("upload file: %w", err)
+				if isUpload18IPNotAllowed(err) {
+					// The key's IP whitelist does not include this node's
+					// egress IP. Report the egress IP so the account creator
+					// can add it to the key (key_settings op). Do NOT rotate
+					// the key - it is valid, only our IP is not whitelisted.
+					reportUpload18NodeIP()
+				}
 				if isUpload18QuotaError(err) {
 					u.keys.rotateReason("storage quota full")
 					lastErr = nil
@@ -294,6 +304,82 @@ func isUpload18AuthError(err error) bool {
 		strings.Contains(msg, "http 401") ||
 		strings.Contains(msg, "http 403") ||
 		strings.Contains(msg, "forbidden")
+}
+
+// isUpload18IPNotAllowed reports whether err is upload18 refusing the CALLER
+// IP (not the key): restricted keys enforce an exact-IP whitelist and answer
+// HTTP 403 with error_code ip_not_allowed for any source IP not on it.
+func isUpload18IPNotAllowed(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "ip_not_allowed") ||
+		strings.Contains(msg, "only works from the ip addresses")
+}
+
+// u18EgressMu/u18EgressLastSeen throttle node egress IP reports to one per
+// 10 minutes (guarded because multiple uploads may hit the 403 concurrently).
+var (
+	u18EgressMu       sync.Mutex
+	u18EgressLastSeen time.Time
+)
+
+// reportUpload18NodeIP records this node's public egress IP in Supabase
+// (app_settings key "upload18_node_ips") so the account creator can whitelist
+// it on the upload18 restricted keys via the key_settings op. Best-effort and
+// fully async: never blocks or fails an upload.
+var reportUpload18NodeIP = func() {
+	u18EgressMu.Lock()
+	if time.Since(u18EgressLastSeen) < 10*time.Minute {
+		u18EgressMu.Unlock()
+		return
+	}
+	u18EgressLastSeen = time.Now()
+	u18EgressMu.Unlock()
+
+	go func() {
+		client := &http.Client{Timeout: 10 * time.Second}
+		req, err := http.NewRequest(http.MethodGet, "https://api.ipify.org?format=json", nil)
+		if err != nil {
+			return
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		var r struct {
+			IP string `json:"ip"`
+		}
+		if json.Unmarshal(body, &r) != nil || strings.TrimSpace(r.IP) == "" {
+			return
+		}
+		ip := strings.TrimSpace(r.IP)
+
+		blob := server.LoadSettingsFromDBKey("upload18_node_ips")
+		var ips []string
+		if len(blob) > 0 {
+			_ = json.Unmarshal(blob, &ips)
+		}
+		// Most-recent-first, deduped, capped so the blob stays small.
+		out := []string{ip}
+		for _, old := range ips {
+			if old == ip {
+				continue
+			}
+			out = append(out, old)
+			if len(out) >= 40 {
+				break
+			}
+		}
+		data, merr := json.Marshal(out)
+		if merr != nil {
+			return
+		}
+		_ = server.SaveSettingsToDBForKey("upload18_node_ips", data)
+	}()
 }
 
 func isUpload18QuotaError(err error) bool {

@@ -31,6 +31,11 @@ import (
 const (
 	keysKey   = "upload_host_keys"
 	statusKey = "upload_host_keys_status"
+	// storeSchema marks a Set that carries per-host cleared tombstones
+	// (ClearedHosts). Older blobs (schema 0) only stored non-empty host lists,
+	// so an absent host there is indistinguishable from a host the central
+	// store never managed; see Set.shouldClearHost.
+	storeSchema = 2
 )
 
 // Status values a key can carry.
@@ -55,27 +60,91 @@ type Cred struct {
 // Set is the central credential store: every host's ordered credential list.
 type Set struct {
 	// Managed marks that the store has been taken ownership of (by the first
-	// node's env seeding or by any admin edit). Once managed, a host with an
-	// EMPTY credential list is actively cleared on every node's config and env
-	// — without this flag a node's env-derived fallback would silently
-	// resurrect keys the operator deliberately deleted. Unmanaged (blob absent
-	// or Supabase unreachable) sets only ever overlay non-empty lists, so a
-	// transient DB failure can never wipe live credentials.
-	Managed    bool   `json:"managed,omitempty"`
-	VoeSX      []Cred `json:"voesx,omitempty"`
-	Streamtape []Cred `json:"streamtape,omitempty"`
-	Mixdrop    []Cred `json:"mixdrop,omitempty"`
-	LuluStream []Cred `json:"lulustream,omitempty"`
-	DoodStream []Cred `json:"doodstream,omitempty"`
-	Upload18   []Cred `json:"upload18,omitempty"`
-	Dropload   []Cred `json:"dropload,omitempty"`
-	FileHost   []Cred `json:"filehost,omitempty"`
+	// node's env seeding or by any admin edit). Once managed, a host the
+	// operator explicitly emptied (listed in ClearedHosts) is actively
+	// cleared on every node's config and env — without this a node's
+	// env-derived fallback would silently resurrect keys the operator
+	// deliberately deleted. Hosts absent from the store are NOT cleared:
+	// a legacy Managed blob created before a host was added to the central
+	// store must not wipe that host's env/config credentials. Unmanaged
+	// (blob absent or Supabase unreachable) sets only ever overlay non-empty
+	// lists, so a transient DB failure can never wipe live credentials.
+	Schema       int      `json:"schema,omitempty"`
+	Managed      bool     `json:"managed,omitempty"`
+	ClearedHosts []string `json:"cleared_hosts,omitempty"`
+	VoeSX        []Cred   `json:"voesx,omitempty"`
+	Streamtape   []Cred   `json:"streamtape,omitempty"`
+	Mixdrop      []Cred   `json:"mixdrop,omitempty"`
+	LuluStream   []Cred   `json:"lulustream,omitempty"`
+	DoodStream   []Cred   `json:"doodstream,omitempty"`
+	Upload18     []Cred   `json:"upload18,omitempty"`
+	Dropload     []Cred   `json:"dropload,omitempty"`
+	FileHost     []Cred   `json:"filehost,omitempty"`
 	// Image / sprite / preview hosts
 	Catbox    []Cred `json:"catbox,omitempty"`
 	ImgBB     []Cred `json:"imgbb,omitempty"`
 	FreeImage []Cred `json:"freeimage,omitempty"`
 	ImgPile   []Cred `json:"imgpile,omitempty"`
 	ImgChest  []Cred `json:"imgchest,omitempty"`
+}
+
+// isHostCleared reports whether the host is explicitly tombstoned as emptied.
+func (s *Set) isHostCleared(name string) bool {
+	if s == nil {
+		return false
+	}
+	for _, n := range s.ClearedHosts {
+		if strings.EqualFold(n, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// setHostCleared adds or removes a host from ClearedHosts, returning whether
+// the list changed. Host names are canonicalized when known.
+func (s *Set) setHostCleared(name string, cleared bool) bool {
+	if h, ok := specByName(name); ok {
+		name = h.name
+	}
+	idx := -1
+	for i, n := range s.ClearedHosts {
+		if strings.EqualFold(n, name) {
+			idx = i
+			break
+		}
+	}
+	if cleared {
+		if idx >= 0 {
+			return false
+		}
+		s.ClearedHosts = append(s.ClearedHosts, name)
+		return true
+	}
+	if idx >= 0 {
+		s.ClearedHosts = append(s.ClearedHosts[:idx], s.ClearedHosts[idx+1:]...)
+		return true
+	}
+	return false
+}
+
+// shouldClearHost reports whether a Managed store's empty host list is
+// authoritative and must clear the node's env/config fallback for that host.
+//
+// Schema 2+ stores record explicit deletions in ClearedHosts. Legacy schema 0
+// stores only know which hosts had keys, so for a partial legacy blob (the
+// production store only carried 4 of the 13 hosts) an absent host means "not
+// migrated into the central store yet" and MUST keep its env/config keys.
+// Only an entirely empty legacy store unambiguously means the operator
+// deleted every key.
+func (s *Set) shouldClearHost(name string) bool {
+	if s == nil || !s.Managed {
+		return false
+	}
+	if s.Schema >= storeSchema {
+		return s.isHostCleared(name)
+	}
+	return !s.nonEmpty()
 }
 
 // KeyStatus is one credential's health as last determined by the prober or
@@ -273,10 +342,11 @@ func Load() (*Set, error) {
 }
 
 // Save writes the central credential set to Supabase. Any set we persist is by
-// definition operator-owned, so it is stamped Managed: from then on empty host
-// lists mean "removed on purpose" and are cleared on every node.
+// definition operator-owned, so it is stamped Managed and Schema 2: from then
+// on explicitly tombstoned host lists (ClearedHosts) are cleared on every node.
 func Save(s *Set) error {
 	s.Managed = true
+	s.Schema = storeSchema
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -298,6 +368,7 @@ func cloneSet(s *Set) *Set {
 		return nil
 	}
 	cp := *s
+	cp.ClearedHosts = append([]string(nil), s.ClearedHosts...)
 	cp.VoeSX = append([]Cred(nil), s.VoeSX...)
 	cp.Streamtape = append([]Cred(nil), s.Streamtape...)
 	cp.Mixdrop = append([]Cred(nil), s.Mixdrop...)
@@ -306,6 +377,11 @@ func cloneSet(s *Set) *Set {
 	cp.Upload18 = append([]Cred(nil), s.Upload18...)
 	cp.Dropload = append([]Cred(nil), s.Dropload...)
 	cp.FileHost = append([]Cred(nil), s.FileHost...)
+	cp.Catbox = append([]Cred(nil), s.Catbox...)
+	cp.ImgBB = append([]Cred(nil), s.ImgBB...)
+	cp.FreeImage = append([]Cred(nil), s.FreeImage...)
+	cp.ImgPile = append([]Cred(nil), s.ImgPile...)
+	cp.ImgChest = append([]Cred(nil), s.ImgChest...)
 	return &cp
 }
 
@@ -331,41 +407,43 @@ func applyToConfig(s *Set) {
 
 	server.ConfigMu.Lock()
 	// Overlay non-empty host lists. A Managed set additionally CLEARS hosts it
-	// carries no keys for: the operator deleted the last key of that host, and
-	// the node's env-derived fallback (GitHub secrets) must not keep uploading
-	// with the dead credential. Unmanaged sets never clear (a missing/failed
-	// central read is indistinguishable from "not configured yet").
-	overlay := func(dst *string, envVar, v string) {
+	// explicitly tombstoned (ClearedHosts): the operator deleted the last key
+	// of that host, and the node's env-derived fallback (GitHub secrets) must
+	// not keep uploading with the dead credential. Hosts merely absent from
+	// the blob keep their env/config fallback — see shouldClearHost. Unmanaged
+	// sets never clear (a missing/failed central read is indistinguishable
+	// from "not configured yet").
+	overlay := func(host, envVar string, dst *string, v string) {
 		if v != "" {
 			*dst = v
 			os.Setenv(envVar, v)
-		} else if s.Managed {
+		} else if s.shouldClearHost(host) {
 			*dst = ""
 			os.Setenv(envVar, "")
 		}
 	}
-	overlay(&server.Config.VoeSXAPIKey, "VOESX_API_KEY", joinKeys(s.VoeSX))
-	overlay(&server.Config.LuluStreamKey, "LULUSTREAM_KEY", joinKeys(s.LuluStream))
-	overlay(&server.Config.DoodStreamKey, "DOODSTREAM_API_KEY", joinKeys(s.DoodStream))
-	overlay(&server.Config.Upload18Key, "UPLOAD18_KEY", joinKeys(s.Upload18))
-	overlay(&server.Config.DroploadKey, "DROPLOAD_KEY", joinKeys(s.Dropload))
-	overlay(&server.Config.FileHostKey, "FILEHOST_KEY", joinKeys(s.FileHost))
+	overlay("VoeSX", "VOESX_API_KEY", &server.Config.VoeSXAPIKey, joinKeys(s.VoeSX))
+	overlay("LuluStream", "LULUSTREAM_KEY", &server.Config.LuluStreamKey, joinKeys(s.LuluStream))
+	overlay("DoodStream", "DOODSTREAM_API_KEY", &server.Config.DoodStreamKey, joinKeys(s.DoodStream))
+	overlay("Upload18", "UPLOAD18_KEY", &server.Config.Upload18Key, joinKeys(s.Upload18))
+	overlay("Dropload", "DROPLOAD_KEY", &server.Config.DroploadKey, joinKeys(s.Dropload))
+	overlay("FileHost", "FILEHOST_KEY", &server.Config.FileHostKey, joinKeys(s.FileHost))
 	// Image / sprite / preview hosts: keep env vars in sync so the uploaders
 	// (which read os.Getenv at construction time) pick up central edits.
 	// server.Config has no image-host fields, so the env overlay below is what
 	// the uploaders actually read; keep it consistent with the managed flag.
-	imgOverlay := func(envVar, v string) {
+	imgOverlay := func(host, envVar, v string) {
 		if v != "" {
 			os.Setenv(envVar, v)
-		} else if s.Managed {
+		} else if s.shouldClearHost(host) {
 			os.Setenv(envVar, "")
 		}
 	}
-	imgOverlay("CATBOX_USERHASH", joinKeys(s.Catbox))
-	imgOverlay("IMGBB_API_KEY", joinKeys(s.ImgBB))
-	imgOverlay("FREEIMAGEHOST_API_KEY", joinKeys(s.FreeImage))
-	imgOverlay("IMGPILE_KEY", joinKeys(s.ImgPile))
-	imgOverlay("IMGCHEST_TOKEN", joinKeys(s.ImgChest))
+	imgOverlay("Catbox", "CATBOX_USERHASH", joinKeys(s.Catbox))
+	imgOverlay("ImgBB", "IMGBB_API_KEY", joinKeys(s.ImgBB))
+	imgOverlay("FreeImage", "FREEIMAGEHOST_API_KEY", joinKeys(s.FreeImage))
+	imgOverlay("ImgPile", "IMGPILE_KEY", joinKeys(s.ImgPile))
+	imgOverlay("ImgChest", "IMGCHEST_TOKEN", joinKeys(s.ImgChest))
 	{
 		logins := make([]string, 0, len(s.Streamtape))
 		keys := make([]string, 0, len(s.Streamtape))
@@ -385,7 +463,7 @@ func applyToConfig(s *Set) {
 			server.Config.StreamtapeLogin = strings.Join(logins, ",")
 			server.Config.StreamtapeKey = strings.Join(keys, ",")
 			os.Setenv("STREAMTAPE_CREDS", joined)
-		} else if s.Managed {
+		} else if s.shouldClearHost("Streamtape") {
 			server.Config.StreamtapeLogin = ""
 			server.Config.StreamtapeKey = ""
 			os.Setenv("STREAMTAPE_CREDS", "")
@@ -395,7 +473,7 @@ func applyToConfig(s *Set) {
 		// The Mixdrop uploader takes a single email/token pair — first wins.
 		server.Config.MixdropEmail = s.Mixdrop[0].Email
 		server.Config.MixdropToken = s.Mixdrop[0].Token
-	} else if s.Managed {
+	} else if s.shouldClearHost("Mixdrop") {
 		server.Config.MixdropEmail = ""
 		server.Config.MixdropToken = ""
 	}
@@ -629,6 +707,12 @@ type change struct {
 // add API and the Settings form both end here, so the two paths cannot drift
 // apart on whether (or when) a saved key is verified.
 func commit(s *Set, changes []change) ([]Verdict, error) {
+	for _, ch := range changes {
+		// Non-empty host lists are centrally managed; an explicit tombstone
+		// only applies while the host is actually empty (re-adding a host
+		// clears its tombstone).
+		s.setHostCleared(ch.host.name, len(ch.host.get(s)) == 0)
+	}
 	if err := Save(s); err != nil {
 		return nil, fmt.Errorf("save central keys: %w", err)
 	}
@@ -873,6 +957,9 @@ func Remove(host, fingerprint string) error {
 		return fmt.Errorf("%s: no credential matching fingerprint %s", h.label, fingerprint)
 	}
 	h.set(s, kept)
+	// Remember the explicit deletion so a Managed apply keeps the host dark
+	// instead of letting the node's env fallback resurrect the removed key.
+	s.setHostCleared(h.name, len(kept) == 0)
 	if err := Save(s); err != nil {
 		return fmt.Errorf("save central keys: %w", err)
 	}

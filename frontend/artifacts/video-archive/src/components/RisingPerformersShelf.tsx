@@ -85,7 +85,7 @@ const RisingPerformerCard = memo(function RisingPerformerCard({
 
   const initial = performer.username.charAt(0).toUpperCase();
   const recCount = performer.recording_count ?? 0;
-  const recency = formatRelativeRecency(performer.latest_timestamp);
+  const addedAgo = formatRelativeRecency(performer.first_seen ?? performer.latest_timestamp);
   const genderLabel = formatGenderLabel(performer.gender);
 
   return (
@@ -93,61 +93,89 @@ const RisingPerformerCard = memo(function RisingPerformerCard({
       href={`/performers/${performer.username}`}
       onMouseEnter={() => prefetchRoute("/performers")}
       onFocus={() => prefetchRoute("/performers")}
-      className="group relative block w-[168px] sm:w-[192px] lg:w-[208px] shrink-0 snap-start rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+      className="group block w-[248px] shrink-0 snap-start rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:w-[272px] lg:w-[288px]"
     >
-      <div
-        className="relative aspect-[3/4] w-full overflow-hidden rounded-2xl border border-transparent bg-card shadow-[0_1px_2px_rgba(0,0,0,0.28),0_8px_24px_-12px_rgba(0,0,0,0.55)] outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10 transition-[transform,box-shadow,border-color] duration-200 ease-out motion-safe:group-hover:-translate-y-0.5 motion-safe:group-active:scale-[0.98] group-hover:border-white/15 group-hover:shadow-[0_4px_12px_rgba(0,0,0,0.35),0_16px_32px_-14px_rgba(0,0,0,0.65)]"
-      >
-        {imageUrl ? (
-          <OptimizedImage
-            src={imageUrl}
-            alt={performer.username}
-            fetchPriority={fetchPriority}
-            width="thumb"
-            className="h-full w-full object-cover object-top transition-transform duration-300 ease-out motion-safe:group-hover:scale-[1.04]"
-            containerClassName="absolute inset-0 h-full w-full"
-            fallback={<ImageUnavailable initials={initial} />}
-            strictProxy={hasMoreCandidates}
-            onError={onImageError}
-          />
-        ) : (
-          <ImageUnavailable initials={initial} />
-        )}
+      <div className="flex flex-col gap-2.5">
+        {/* Native 16:9 frame — matches cam recording thumbnails with zero crop distortion */}
+        <div
+          ref={viewportRef}
+          {...(spriteUrl ? hoverHandlers : {})}
+          className="relative aspect-video w-full overflow-hidden rounded-xl border border-transparent bg-card shadow-[0_1px_2px_rgba(0,0,0,0.24)] outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10 transition-[transform,box-shadow,border-color] duration-200 ease-out motion-safe:group-hover:-translate-y-0.5 motion-safe:group-active:scale-[0.985] group-hover:border-white/15 group-hover:shadow-[0_10px_28px_-14px_rgba(0,0,0,0.65)]"
+        >
+          {imageUrl ? (
+            <OptimizedImage
+              src={imageUrl}
+              alt={performer.username}
+              fetchPriority={fetchPriority}
+              width="card"
+              className="h-full w-full object-cover object-center transition-transform duration-300 ease-out motion-safe:group-hover:scale-[1.03]"
+              containerClassName="absolute inset-0 h-full w-full"
+              fallback={<ImageUnavailable initials={initial} />}
+              strictProxy={hasMoreCandidates}
+              onError={onImageError}
+            />
+          ) : (
+            <ImageUnavailable initials={initial} />
+          )}
 
-        {spriteUrl && (
-          <>
-            <div ref={viewportRef} className="absolute inset-0 z-20" {...hoverHandlers} />
-            {isHovered && (
-              <SpriteSlideshow
-                spriteUrl={spriteUrl}
-                cols={grid?.cols}
-                rows={grid?.rows}
-                className="absolute inset-0 z-30 h-full w-full object-cover"
-              />
-            )}
-          </>
-        )}
+          {spriteUrl && isHovered && (
+            <SpriteSlideshow
+              spriteUrl={spriteUrl}
+              cols={grid?.cols}
+              rows={grid?.rows}
+              className="pointer-events-none absolute inset-0 z-30 h-full w-full object-cover"
+            />
+          )}
 
-        {/* Top badges */}
-        <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-40 flex items-start justify-between gap-2">
-          <PlatformBadge username={performer.username} variant="pill" />
-          {recency && (
-            <span className="ml-auto inline-flex items-center rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-medium text-white/95 backdrop-blur-md ring-1 ring-white/10 tabular-nums">
-              {recency}
+          {/* Single subtle corner badge showing when the performer was added */}
+          {addedAgo && (
+            <span className="pointer-events-none absolute bottom-2 right-2 z-40 inline-flex items-center rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white/95 backdrop-blur-sm ring-1 ring-white/10 tabular-nums">
+              Added {addedAgo}
             </span>
           )}
         </div>
 
-        {/* Bottom editorial scrim */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-3 pb-3 pt-16">
-          <p className="truncate text-[14px] font-semibold leading-snug text-white transition-colors duration-150 group-hover:text-white">
-            {performer.username}
-          </p>
-          <div className="mt-1 flex items-center justify-between gap-2 text-[11px] font-medium text-white/75">
-            <span className="tabular-nums">
-              {recCount === 1 ? "1 video" : `${formatCompactCount(recCount)} videos`}
-            </span>
-            {genderLabel && <span className="text-white/60">{genderLabel}</span>}
+        {/* Clean metadata row below thumbnail (nothing covers the frame) */}
+        <div className="flex items-start gap-2.5 px-0.5">
+          <div className="relative mt-0.5 h-8 w-8 shrink-0 overflow-hidden rounded-full bg-secondary ring-1 ring-border/70 transition-[box-shadow,border-color] duration-150 group-hover:ring-primary/40">
+            {imageUrl ? (
+              <OptimizedImage
+                src={imageUrl}
+                alt=""
+                fetchPriority="low"
+                width="avatar"
+                noShimmer
+                className="h-full w-full object-cover object-top"
+                containerClassName="h-full w-full"
+                fallback={
+                  <div className="flex h-full w-full items-center justify-center text-xs font-semibold text-foreground/80">
+                    {initial}
+                  </div>
+                }
+                strictProxy={hasMoreCandidates}
+                onError={onImageError}
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-xs font-semibold text-foreground/80">
+                {initial}
+              </div>
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <p className="truncate text-[13.5px] font-semibold leading-tight text-foreground transition-colors duration-150 group-hover:text-primary">
+                {performer.username}
+              </p>
+              <span className="shrink-0 text-[11px] font-medium text-muted-foreground tabular-nums">
+                {recCount === 1 ? "1 video" : `${formatCompactCount(recCount)} videos`}
+              </span>
+            </div>
+            <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+              <PlatformBadge username={performer.username} variant="pill" />
+              {genderLabel && (
+                <span className="truncate text-muted-foreground/80">{genderLabel}</span>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -183,7 +211,7 @@ export function RisingPerformersShelf({
   const scrollByAmount = useCallback((dir: -1 | 1) => {
     const el = railRef.current;
     if (!el) return;
-    const step = Math.max(320, Math.round(el.clientWidth * 0.75));
+    const step = Math.max(320, Math.round(el.clientWidth * 0.78));
     const prefersReduced =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -211,10 +239,10 @@ export function RisingPerformersShelf({
                 id="rising-performers-heading"
                 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl"
               >
-                Rising &amp; Fresh Performers
+                New Performers
               </h2>
               <p className="mt-0.5 text-xs text-muted-foreground sm:text-sm">
-                Recently active creators with new uploads
+                Creators just added to the archive
               </p>
             </div>
           </div>
@@ -254,15 +282,22 @@ export function RisingPerformersShelf({
             ref={railRef}
             onScroll={updateScrollState}
             style={{ overscrollBehaviorX: "contain" }}
-            className="-mx-4 flex snap-x snap-mandatory gap-3.5 overflow-x-auto px-4 pb-2 pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:-mx-1 sm:gap-4 sm:px-1"
+            className="-mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-2 pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:-mx-1 sm:px-1"
           >
             {loading
-              ? Array.from({ length: 8 }).map((_, i) => (
+              ? Array.from({ length: 6 }).map((_, i) => (
                   <div
                     key={i}
-                    className="w-[168px] shrink-0 sm:w-[192px] lg:w-[208px]"
+                    className="w-[248px] shrink-0 space-y-2.5 sm:w-[272px] lg:w-[288px]"
                   >
-                    <Skeleton className="aspect-[3/4] w-full rounded-2xl" />
+                    <Skeleton className="aspect-video w-full rounded-xl" />
+                    <div className="flex items-center gap-2.5 px-0.5">
+                      <Skeleton className="h-8 w-8 rounded-full" />
+                      <div className="flex-1 space-y-1.5">
+                        <Skeleton className="h-3.5 w-28" />
+                        <Skeleton className="h-3 w-20" />
+                      </div>
+                    </div>
                   </div>
                 ))
               : performers.map((perf, i) => (
@@ -274,7 +309,6 @@ export function RisingPerformersShelf({
                 ))}
           </div>
 
-          {/* Subtle edge fade to hint horizontal scrollability when more cards exist */}
           {!loading && canScrollRight && (
             <div
               aria-hidden="true"

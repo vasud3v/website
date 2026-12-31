@@ -272,10 +272,11 @@ export const globalRateLimiter = rateLimit({
 });
 
 /** Convenience: per-token (authenticated) limiter for expensive endpoints. */
-export function authenticatedRateLimit() {
+export function authenticatedRateLimit(overrides: { limit?: number; burstLimit?: number } = {}) {
   return rateLimit({
     bucket: "user",
     keyFn: tokenKey,
+    ...overrides,
   });
 }
 

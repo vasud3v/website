@@ -424,10 +424,10 @@ func TestMergeStatusesNewerWins(t *testing.T) {
 	}
 }
 
-// A Managed store with an emptied-out host must actually dark that host on the
-// node — otherwise the env-derived fallback (GitHub secrets) resurrects the
-// deleted keys. An UNMANAGED set (Supabase unreachable / never seeded) must
-// never clear anything.
+// A Managed store with an explicitly tombstoned host must actually dark that
+// host on the node — otherwise the env-derived fallback (GitHub secrets)
+// resurrects the deleted keys. An UNMANAGED set (Supabase unreachable / never
+// seeded) must never clear anything.
 func TestManagedClearsRemovedHosts(t *testing.T) {
 	stubStore(t)
 	cfg := stubConfig(t)
@@ -444,25 +444,155 @@ func TestManagedClearsRemovedHosts(t *testing.T) {
 		t.Fatalf("unmanaged set cleared voesx: %q", cfg.VoeSXAPIKey)
 	}
 
-	// Managed: empty lists mean deleted on purpose.
-	applyToConfig(&Set{Managed: true, Dropload: []Cred{{Key: "drop"}}})
+	// Managed without tombstones: absent hosts keep their env/config keys.
+	applyToConfig(&Set{Managed: true, Schema: storeSchema, Dropload: []Cred{{Key: "drop"}}})
+	if cfg.VoeSXAPIKey != "env-still-there" || cfg.StreamtapeLogin != "sl" {
+		t.Errorf("managed set cleared non-tombstoned hosts: voesx=%q st=%q", cfg.VoeSXAPIKey, cfg.StreamtapeLogin)
+	}
+
+	// Managed with explicit tombstones: cleared hosts are darked, non-empty
+	// hosts still overlay.
+	applyToConfig(&Set{
+		Managed:      true,
+		Schema:       storeSchema,
+		ClearedHosts: []string{"VoeSX", "Streamtape", "Mixdrop"},
+		Dropload:     []Cred{{Key: "drop"}},
+	})
 	if cfg.VoeSXAPIKey != "" || os.Getenv("VOESX_API_KEY") != "" {
-		t.Errorf("managed empty voesx not cleared: cfg=%q env=%q", cfg.VoeSXAPIKey, os.Getenv("VOESX_API_KEY"))
+		t.Errorf("managed cleared voesx not cleared: cfg=%q env=%q", cfg.VoeSXAPIKey, os.Getenv("VOESX_API_KEY"))
 	}
 	if cfg.StreamtapeLogin != "" || cfg.StreamtapeKey != "" || os.Getenv("STREAMTAPE_CREDS") != "" {
-		t.Errorf("managed empty streamtape not cleared: %q / %q / %q", cfg.StreamtapeLogin, cfg.StreamtapeKey, os.Getenv("STREAMTAPE_CREDS"))
+		t.Errorf("managed cleared streamtape not cleared: %q / %q / %q", cfg.StreamtapeLogin, cfg.StreamtapeKey, os.Getenv("STREAMTAPE_CREDS"))
 	}
 	if cfg.MixdropEmail != "" || cfg.MixdropToken != "" {
-		t.Errorf("managed empty mixdrop not cleared: %q / %q", cfg.MixdropEmail, cfg.MixdropToken)
+		t.Errorf("managed cleared mixdrop not cleared: %q / %q", cfg.MixdropEmail, cfg.MixdropToken)
 	}
 	if cfg.DroploadKey != "drop" {
 		t.Errorf("managed non-empty dropload must still overlay: %q", cfg.DroploadKey)
 	}
 
-	// Save stamps Managed so every persisted set is authoritative.
+	// Save stamps Managed + Schema 2 so every persisted set is explicit.
 	s := &Set{}
-	if err := Save(s); err != nil || !s.Managed {
-		t.Fatalf("Save must stamp Managed (err=%v managed=%v)", err, s.Managed)
+	if err := Save(s); err != nil || !s.Managed || s.Schema != storeSchema {
+		t.Fatalf("Save must stamp Managed/Schema (err=%v managed=%v schema=%d)", err, s.Managed, s.Schema)
+	}
+}
+
+// Regression: the production upload_host_keys blob is a legacy Managed blob
+// that only ever carried VoeSX/Catbox/DoodStream/LuluStream. Absent hosts
+// (Streamtape/Upload18/Dropload/FileHost/Mixdrop + the other image hosts) must
+// keep their dvr_settings/.env keys instead of being zeroed at boot — that wipe
+// silently dropped four playback hosts from the processor's fan-out.
+func TestLegacyManagedPartialBlobPreservesEnvHosts(t *testing.T) {
+	stubStore(t)
+	cfg := stubConfig(t)
+	cfg.VoeSXAPIKey = "env-voesx"
+	cfg.LuluStreamKey = "env-lulu"
+	cfg.DoodStreamKey = "env-dood"
+	cfg.StreamtapeLogin = "st-login"
+	cfg.StreamtapeKey = "st-key"
+	cfg.MixdropEmail = "mix@a.c"
+	cfg.MixdropToken = "mix-tok"
+	cfg.Upload18Key = "u18-env"
+	cfg.DroploadKey = "drop-env"
+	cfg.FileHostKey = "fh-env"
+	t.Setenv("UPLOAD18_KEY", "u18-env")
+	t.Setenv("DROPLOAD_KEY", "drop-env")
+	t.Setenv("FILEHOST_KEY", "fh-env")
+	t.Setenv("IMGBB_API_KEY", "imgbb-env")
+	t.Setenv("CATBOX_USERHASH", "catbox-env")
+
+	legacy := &Set{
+		Managed:    true,
+		VoeSX:      []Cred{{Key: "central-voesx"}},
+		Catbox:     []Cred{{Key: "central-catbox"}},
+		DoodStream: []Cred{{Key: "central-dood"}},
+		LuluStream: []Cred{{Key: "central-lulu"}},
+	}
+	applyToConfig(legacy)
+
+	if cfg.Upload18Key != "u18-env" || os.Getenv("UPLOAD18_KEY") != "u18-env" {
+		t.Errorf("legacy blob wiped upload18: cfg=%q env=%q", cfg.Upload18Key, os.Getenv("UPLOAD18_KEY"))
+	}
+	if cfg.DroploadKey != "drop-env" || os.Getenv("DROPLOAD_KEY") != "drop-env" {
+		t.Errorf("legacy blob wiped dropload: cfg=%q env=%q", cfg.DroploadKey, os.Getenv("DROPLOAD_KEY"))
+	}
+	if cfg.FileHostKey != "fh-env" || os.Getenv("FILEHOST_KEY") != "fh-env" {
+		t.Errorf("legacy blob wiped filehost: cfg=%q env=%q", cfg.FileHostKey, os.Getenv("FILEHOST_KEY"))
+	}
+	if cfg.StreamtapeLogin != "st-login" || cfg.StreamtapeKey != "st-key" {
+		t.Errorf("legacy blob wiped streamtape: %q / %q", cfg.StreamtapeLogin, cfg.StreamtapeKey)
+	}
+	if cfg.MixdropEmail != "mix@a.c" || cfg.MixdropToken != "mix-tok" {
+		t.Errorf("legacy blob wiped mixdrop: %q / %q", cfg.MixdropEmail, cfg.MixdropToken)
+	}
+	if os.Getenv("IMGBB_API_KEY") != "imgbb-env" {
+		t.Errorf("legacy blob wiped imgbb env: %q", os.Getenv("IMGBB_API_KEY"))
+	}
+	// Central non-empty values still win.
+	if cfg.VoeSXAPIKey != "central-voesx" || cfg.DoodStreamKey != "central-dood" || cfg.LuluStreamKey != "central-lulu" {
+		t.Errorf("central values not applied: %q / %q / %q", cfg.VoeSXAPIKey, cfg.DoodStreamKey, cfg.LuluStreamKey)
+	}
+}
+
+// Boot on a node with a legacy partial Managed blob must backfill the absent,
+// non-tombstoned hosts from config/env so they become centrally visible and
+// managed; explicitly tombstoned hosts must never be resurrected.
+func TestSeedBackfillsUnmanagedHostsButNotCleared(t *testing.T) {
+	blobs := stubStore(t)
+	cfg := stubConfig(t)
+	cfg.VoeSXAPIKey = "env-voesx"
+	cfg.StreamtapeLogin = "st-login"
+	cfg.StreamtapeKey = "st-key"
+	cfg.FileHostKey = "fh-env"
+	t.Setenv("IMGBB_API_KEY", "imgbb-env")
+
+	legacy := &Set{
+		Managed:    true,
+		VoeSX:      []Cred{{Key: "central-voesx"}},
+		Catbox:     []Cred{{Key: "central-catbox"}},
+		DoodStream: []Cred{{Key: "central-dood"}},
+		LuluStream: []Cred{{Key: "central-lulu"}},
+	}
+	data, _ := json.Marshal(legacy)
+	blobs[keysKey] = &data
+
+	seedFromConfig()
+	got := storedSet(t, blobs)
+	if len(got.VoeSX) != 1 || got.VoeSX[0].Key != "central-voesx" {
+		t.Errorf("central VoeSX overwritten: %+v", got.VoeSX)
+	}
+	if len(got.Streamtape) != 1 || got.Streamtape[0].Login != "st-login" || got.Streamtape[0].Key != "st-key" {
+		t.Errorf("streamtape not backfilled: %+v", got.Streamtape)
+	}
+	if len(got.FileHost) != 1 || got.FileHost[0].Key != "fh-env" {
+		t.Errorf("filehost not backfilled: %+v", got.FileHost)
+	}
+	if len(got.ImgBB) != 1 || got.ImgBB[0].Key != "imgbb-env" {
+		t.Errorf("imgbb image host not backfilled: %+v", got.ImgBB)
+	}
+
+	// Explicit Remove of the last key tombstones the host; a subsequent seed
+	// must not resurrect it from env.
+	if err := Remove("FileHost", Fingerprint("fh-env")); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	after := storedSet(t, blobs)
+	if !after.isHostCleared("FileHost") {
+		t.Errorf("Remove did not tombstone empty host: %+v", after.ClearedHosts)
+	}
+	mu.Lock()
+	current = nil
+	mu.Unlock()
+	cfg.FileHostKey = "fh-env" // still present in the node's config; tombstone must win
+	seedFromConfig()
+	got2 := storedSet(t, blobs)
+	if len(got2.FileHost) != 0 {
+		t.Errorf("cleared host resurrected from env: %+v", got2.FileHost)
+	}
+	applyToConfig(got2)
+	if cfg.FileHostKey != "" || os.Getenv("FILEHOST_KEY") != "" {
+		t.Errorf("cleared host not darked on apply: cfg=%q env=%q", cfg.FileHostKey, os.Getenv("FILEHOST_KEY"))
 	}
 }
 

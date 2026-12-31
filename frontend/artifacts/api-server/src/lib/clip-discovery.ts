@@ -1,0 +1,162 @@
+/**
+ * Pure validation/helpers for public clip discovery (Phases 6 + 7).
+ */
+
+import { createHash } from "node:crypto";
+
+export const PUBLIC_CLIP_SORTS = ["new", "popular", "trending", "liked"] as const;
+export type PublicClipSort = (typeof PUBLIC_CLIP_SORTS)[number];
+
+export const PUBLIC_CLIP_KINDS = [
+  "auto_highlight",
+  "auto_moment",
+  "user_clip",
+  "showreel",
+] as const;
+export type PublicClipKind = (typeof PUBLIC_CLIP_KINDS)[number];
+
+export const PUBLIC_CLIP_COLS =
+  "id,performer_key,performer_username,recording_id,kind,source,start_sec,duration_sec,score,reason,status,clip_url,clip_mirrors,thumb_url,size_bytes,view_count,like_count,created_at,updated_at";
+
+export const PUBLIC_CLIP_DEFAULT_LIMIT = 24;
+export const PUBLIC_CLIP_MAX_LIMIT = 48;
+export const PUBLIC_CLIP_MAX_OFFSET = 10_000;
+export const TRENDING_WINDOW_DAYS = 7;
+
+export type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+const PERFORMER_FILTER_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+function queryString(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value) && typeof value[0] === "string") return value[0].trim();
+  return "";
+}
+
+export interface PublicClipFilters {
+  kind: PublicClipKind | null;
+  sort: PublicClipSort;
+  performer: string | null;
+  limit: number;
+  offset: number;
+}
+
+export function parsePublicClipFilters(
+  query: Record<string, unknown>,
+): ValidationResult<PublicClipFilters> {
+  const rawKind = queryString(query.kind).toLowerCase();
+  let kind: PublicClipKind | null = null;
+  if (rawKind && rawKind !== "all") {
+    if (!(PUBLIC_CLIP_KINDS as readonly string[]).includes(rawKind)) {
+      return { ok: false, error: "Invalid kind filter" };
+    }
+    kind = rawKind as PublicClipKind;
+  }
+
+  const rawSort = queryString(query.sort).toLowerCase();
+  let sort: PublicClipSort = "new";
+  if (rawSort) {
+    if (!(PUBLIC_CLIP_SORTS as readonly string[]).includes(rawSort)) {
+      return { ok: false, error: "sort must be one of: new, popular, trending, liked" };
+    }
+    sort = rawSort as PublicClipSort;
+  }
+
+  const rawPerformer = queryString(query.performer).toLowerCase();
+  let performer: string | null = null;
+  if (rawPerformer) {
+    if (!PERFORMER_FILTER_RE.test(rawPerformer)) {
+      return { ok: false, error: "Invalid performer filter" };
+    }
+    performer = rawPerformer;
+  }
+
+  const limitRaw = Number.parseInt(queryString(query.limit), 10);
+  const limit = Number.isFinite(limitRaw)
+    ? Math.min(Math.max(limitRaw, 1), PUBLIC_CLIP_MAX_LIMIT)
+    : PUBLIC_CLIP_DEFAULT_LIMIT;
+  const offsetRaw = Number.parseInt(queryString(query.offset), 10);
+  const offset = Number.isFinite(offsetRaw)
+    ? Math.min(Math.max(offsetRaw, 0), PUBLIC_CLIP_MAX_OFFSET)
+    : 0;
+
+  return { ok: true, value: { kind, sort, performer, limit, offset } };
+}
+
+/** True when the DB schema for Phase 6 has not been applied yet. */
+export function isMissingClipViewSchemaError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: string; message?: string; details?: string };
+  if (e.code === "42703" || e.code === "PGRST202" || e.code === "PGRST204") return true;
+  const text = `${e.message ?? ""} ${e.details ?? ""}`;
+  return (
+    /column .*(view_count|like_count).* does not exist/i.test(text) ||
+    /could not find the function .*increment_clip_view/i.test(text) ||
+    /function .*increment_clip_view.* does not exist/i.test(text)
+  );
+}
+
+/** True when the Phase 8 likes schema/table has not been applied yet. */
+export function isMissingLikeSchemaError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: string; message?: string; details?: string };
+  if (
+    e.code === "42703" ||
+    e.code === "42P01" ||
+    e.code === "PGRST202" ||
+    e.code === "PGRST205"
+  ) {
+    return true;
+  }
+  const text = `${e.message ?? ""} ${e.details ?? ""}`;
+  return /clip_likes|like_count/i.test(text);
+}
+
+/**
+ * True when the Phase 7 trending RPC itself is not deployed yet. The API then
+ * gracefully degrades `sort=trending` to the Phase 6 `popular` ordering.
+ */
+export function isMissingTrendingRpcError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: string; message?: string; details?: string };
+  const text = `${e.message ?? ""} ${e.details ?? ""}`;
+  if (/get_trending_clips/i.test(text)) return true;
+  if (e.code === "42883" || e.code === "42P01") return true;
+  if (e.code === "PGRST202" && !/view_count/i.test(text)) return true;
+  return false;
+}
+
+/**
+ * True when the Phase 7 view-dedup RPC/table is not deployed yet. The API then
+ * falls back to the Phase 6 `increment_clip_view` counter-only behavior.
+ */
+export function isMissingViewDedupSchemaError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: string; message?: string; details?: string };
+  const text = `${e.message ?? ""} ${e.details ?? ""}`;
+  if (/record_clip_view/i.test(text) || /clip_views/i.test(text)) return true;
+  if (e.code === "42883" || e.code === "42P01") return true;
+  if (e.code === "PGRST202" && !/view_count/i.test(text)) return true;
+  return false;
+}
+
+/** UTC calendar day key (YYYY-MM-DD) used for daily unique view dedup. */
+export function utcDateKey(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * Stable, privacy-preserving daily viewer fingerprint. The day is embedded in
+ * both the hash and the DB row, so a viewer can increment a clip at most once
+ * per UTC day while raw IP/UA data never leaves the API process.
+ */
+export function buildClipViewerKey(
+  ip: string,
+  userAgent: string,
+  day: string,
+  salt: string,
+): string {
+  return createHash("sha256")
+    .update(`${salt}|${day}|${ip.trim().toLowerCase()}|${userAgent.slice(0, 256)}`)
+    .digest("hex");
+}

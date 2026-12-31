@@ -402,9 +402,7 @@ func publishEmbeddableMasterLinks(ch *Channel, fileHash, filename string) {
 	deleted := map[string]bool{}
 	links := map[string]string{}
 	for _, e := range entries {
-		switch e.Host {
-		case uploader.AnonDropHost, "MewPocket":
-		default:
+		if !uploader.IsEmbeddableMasterHost(e.Host) {
 			continue
 		}
 		if e.Status == "deleted" {

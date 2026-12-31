@@ -3,7 +3,7 @@ import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import {
   SquaresFour, ListNumbers, UsersThree, Database, CaretLeft,
-  Shield, SignOut, Crown, Megaphone,
+  Shield, SignOut, Crown, Megaphone, FilmStrip,
 } from "@phosphor-icons/react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { href: "/admin/requests", label: "Requests", icon: ListNumbers },
   { href: "/admin/users", label: "Users", icon: UsersThree },
   { href: "/admin/ads", label: "Ads", icon: Megaphone },
+  { href: "/admin/clips", label: "Clips", icon: FilmStrip },
   { href: "/admin/cache", label: "Cache", icon: Database },
   { href: "/admin/premium", label: "Premium", icon: Crown },
 ];

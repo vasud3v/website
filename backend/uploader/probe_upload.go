@@ -272,7 +272,14 @@ func VerifyStreamtape(login, key string) ProbeResult {
 
 // VerifyUpload18 performs a live test upload to upload18.org.
 func VerifyUpload18(apiKey string) ProbeResult {
-	if res := ProbeUpload18(apiKey); !res.OK || res.Rejected || res.Quota {
+	res := ProbeUpload18(apiKey)
+	if !res.OK || res.Rejected || res.Quota {
+		return res
+	}
+	if strings.Contains(res.Message, "ip_not_allowed") {
+		// Key is valid but this node's IP is not on the key's whitelist; the
+		// full test upload would fail with the same 403. Skip it and keep the
+		// key alive - the account creator refreshes IP whitelists.
 		return res
 	}
 	file, cleanup, err := writeProbeVideo()

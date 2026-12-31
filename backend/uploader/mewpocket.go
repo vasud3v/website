@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1163,10 +1164,7 @@ func (u *MewPocketUploader) createAlbumForKindWithMode(kind, oldShort, fileURL s
 		desc = "Thumbnails for the chuglii fleet"
 	}
 	if dated && oldShort != "" {
-		if oldTitle := u.albumTitle(oldShort); oldTitle != "" {
-			title = oldTitle
-		}
-		title = fmt.Sprintf("%s %s", title, time.Now().UTC().Format("2006-01-02"))
+		title = formatRolloverAlbumTitle(title, u.albumTitle(oldShort), time.Now())
 	}
 
 	var body bytes.Buffer
@@ -1265,4 +1263,49 @@ func (u *MewPocketUploader) albumInfo(short string) (title string, count int, st
 func (u *MewPocketUploader) albumTitle(short string) string {
 	title, _, _ := u.albumInfo(short)
 	return title
+}
+
+// mewPocketMaxAlbumTitleLen caps generated rollover album titles so MewPocket
+// never rejects an overly long custom base title + timestamp.
+const mewPocketMaxAlbumTitleLen = 64
+
+// mewPocketTrailingStampRe strips one or more trailing date/timestamp/part
+// suffixes (e.g. " 2026-12-28", " 2026-12-31 05:30", " #2", " (part 2)") so
+// album rollovers never stack duplicate suffixes or grow unboundedly.
+var mewPocketTrailingStampRe = regexp.MustCompile(`(?i)(?:^|\s+)(?:\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?|#\d+|\(part\s+\d+\))(?:\s+(?:\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?|#\d+|\(part\s+\d+\)))*$`)
+
+func stripTrailingAlbumDates(title string) string {
+	return strings.TrimSpace(mewPocketTrailingStampRe.ReplaceAllString(strings.TrimSpace(title), ""))
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max]))
+}
+
+func formatRolloverAlbumTitle(baseTitle, oldTitle string, now time.Time) string {
+	title := strings.TrimSpace(baseTitle)
+	if strings.TrimSpace(oldTitle) != "" {
+		title = oldTitle
+	}
+	title = stripTrailingAlbumDates(title)
+	if title == "" {
+		title = stripTrailingAlbumDates(baseTitle)
+	}
+	if title == "" {
+		title = "Chuglii Archive"
+	}
+	stamp := now.UTC().Format("2006-01-02 15:04")
+	maxBase := mewPocketMaxAlbumTitleLen - len(stamp) - 1
+	title = truncateRunes(title, maxBase)
+	if title == "" {
+		return stamp
+	}
+	return fmt.Sprintf("%s %s", title, stamp)
 }

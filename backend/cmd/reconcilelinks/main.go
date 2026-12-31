@@ -1,6 +1,8 @@
 // Command reconcilelinks restores upload_links rows for recordings whose upload
 // leg died between the journal write and the per-host link save, running the same
 // code path every node uses at startup (server.ReconcileMissingUploadLinks).
+// It also restores the embeddable master links (AnonDrop/MewPocket) that the
+// processor's playback persist used to wipe.
 //
 // The fleet already runs that sweep on every restart and on the maintenance
 // ticker, so this command exists to repair without waiting for a restart: right
@@ -60,6 +62,11 @@ func main() {
 
 	restored := server.ReconcileMissingUploadLinks()
 	log.Printf("restored %d upload link(s) from the upload journal", restored)
+	// Also restore the embeddable master links (AnonDrop/MewPocket) that the
+	// processor's playback persist used to wipe.
+	if restoredEmbed := server.ReconcileEmbeddableMasterLinks(); restoredEmbed > 0 {
+		log.Printf("restored %d embeddable master upload link(s)", restoredEmbed)
+	}
 }
 
 func env(k string) string { return os.Getenv(k) }

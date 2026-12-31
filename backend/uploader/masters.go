@@ -104,9 +104,20 @@ func IsDurableMasterHost(host string) bool {
 
 // IsMasterHost reports whether the given host is an archive-tier host whose
 // links must be journaled but never shown on the site (download-page link
-// shapes). PeeStream is a fan-out master but NOT journal-classified — its
+// shapes). PeeStream is a fan-out master but NOT journal-classified - its
 // links are genuine players in both stages.
 func IsMasterHost(host string) bool { return masterHostSet[host] }
+
+// IsEmbeddableMasterHost reports whether an archive-tier copy is ALSO
+// player-capable through the site's /api/player resolver. AnonDrop pages and
+// MewPocket direct files are embeddable, so they may appear in upload_links
+// alongside the playback fan-out; the other master hosts are download pages
+// only and must stay journal-only. Kept separate from IsMasterHost so the
+// processing/cleanup code can still tell archive copies apart from playback
+// links when deciding what to download or delete.
+func IsEmbeddableMasterHost(host string) bool {
+	return host == AnonDropHost || host == "MewPocket"
+}
 
 // masterFileSizeCaps maps master hosts to their free per-file caps. Files
 // larger than the cap are SKIPPED for that host (per-file skip, not a

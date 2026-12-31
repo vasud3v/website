@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,19 +21,21 @@ import (
 )
 
 const (
-	highlightDurationSec     = 15
-	highlightEdgeMarginSec   = 60
-	highlightMinVideoSec     = 120
-	highlightPreRollSec      = 6
-	highlightSmoothWindowSec = 7
-	highlightMaxBytes        = 20 * 1024 * 1024 // hard 20 MB ceiling (MewPocket small tier)
-	highlightMinBytes        = 50 * 1024        // reject corrupt/empty outputs
-	highlightFreshnessTTL    = 14 * 24 * time.Hour
-	highlightDecayStart      = 3 * 24 * time.Hour
-	highlightDarkYAVG        = 22.0
-	highlightBudget          = 90 * time.Second
-	highlightHostTimeout     = 45 * time.Second
-	fileDitchWAFCooldown     = 30 * time.Minute
+	highlightDurationSec        = 15
+	highlightEdgeMarginSec      = 60
+	highlightMinVideoSec        = 120
+	highlightPreRollSec         = 6
+	highlightSmoothWindowSec    = 7
+	highlightMaxBytes           = 20 * 1024 * 1024 // hard 20 MB ceiling (MewPocket small tier)
+	highlightMinBytes           = 50 * 1024        // reject corrupt/empty outputs
+	highlightFreshnessTTL       = 14 * 24 * time.Hour
+	highlightDecayStart         = 3 * 24 * time.Hour
+	highlightDarkYAVG           = 22.0
+	highlightBudget             = 90 * time.Second
+	highlightHostTimeout        = 45 * time.Second
+	fileDitchWAFCooldown        = 30 * time.Minute
+	highlightMomentsPerRecord   = 3
+	highlightMomentMinScoreFrac = 0.35
 )
 
 var (
@@ -260,6 +263,26 @@ func normalizeSeries(vals []float64) []float64 {
 	return out
 }
 
+func parseRecordingTimestamp(ts string) time.Time {
+	ts = strings.TrimSpace(ts)
+	if ts == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05.999999-07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05",
+	} {
+		if t, err := time.Parse(layout, ts); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
 func rollingAverage(vals []float64, window int) []float64 {
 	n := len(vals)
 	out := make([]float64, n)
@@ -297,16 +320,37 @@ func pickBestHighlightWindowWithEngagement(motionMap, audioMap map[int]float64, 
 	return pickBestHighlightWindowFull(frameQualityStats{Motion: motionMap}, audioMap, buckets, durationSec)
 }
 
-func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]float64, buckets []database.EngagementBucket, durationSec float64) (highlightPeak, bool) {
+// highlightTimeline is the normalized, smoothed per-second score timeline
+// shared by the single-peak picker and the top-N non-overlapping moment picker.
+type highlightTimeline struct {
+	dur            int
+	startBound     int
+	endBound       int
+	quality        frameQualityStats
+	motion         []float64
+	hasMotion      bool
+	smoothed       []float64
+	normMotion     []float64
+	normAudio      []float64
+	normTips       []float64
+	normChat       []float64
+	normViewer     []float64
+	hasAudio       bool
+	hasEngagement  bool
+	hasViewerSpike bool
+	buckets        []database.EngagementBucket
+}
+
+func buildHighlightTimeline(quality frameQualityStats, audioMap map[int]float64, buckets []database.EngagementBucket, durationSec float64) (*highlightTimeline, bool) {
 	motionMap := quality.Motion
 	dur := int(math.Floor(durationSec))
 	if dur < highlightMinVideoSec {
-		return highlightPeak{}, false
+		return nil, false
 	}
 	startBound := highlightEdgeMarginSec
 	endBound := dur - highlightEdgeMarginSec
 	if endBound <= startBound+highlightDurationSec {
-		return highlightPeak{}, false
+		return nil, false
 	}
 
 	motion := make([]float64, dur)
@@ -433,26 +477,32 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 			combined[i] *= 0.35
 		}
 	}
-	smoothed := rollingAverage(combined, highlightSmoothWindowSec)
 
-	bestIdx := startBound
-	bestScore := -1.0
-	for i := startBound; i <= endBound-highlightDurationSec; i++ {
-		if smoothed[i] > bestScore {
-			bestScore = smoothed[i]
-			bestIdx = i
-		}
-	}
-	if bestScore <= 0 {
-		// Flat/static video: still pick the midpoint so we never silently skip valid media.
-		bestIdx = (startBound + endBound - highlightDurationSec) / 2
-		bestScore = 0.1
-	}
+	return &highlightTimeline{
+		dur:            dur,
+		startBound:     startBound,
+		endBound:       endBound,
+		quality:        quality,
+		motion:         motion,
+		hasMotion:      len(motionMap) > 0,
+		smoothed:       rollingAverage(combined, highlightSmoothWindowSec),
+		normMotion:     normMotion,
+		normAudio:      normAudio,
+		normTips:       normTips,
+		normChat:       normChat,
+		normViewer:     normViewerSpike,
+		hasAudio:       hasAudio,
+		hasEngagement:  hasEngagement,
+		hasViewerSpike: hasViewerSpike,
+		buckets:        buckets,
+	}, true
+}
 
+func (tl *highlightTimeline) peakAtIndex(bestIdx int) highlightPeak {
 	// Dynamic pre-roll: snap clip start to the lowest-motion onset second in
 	// [bestIdx-10 .. bestIdx-2] so the clip starts right before action builds.
 	start := bestIdx - highlightPreRollSec
-	if len(motionMap) > 0 {
+	if tl.hasMotion {
 		loPre := bestIdx - 10
 		if loPre < 0 {
 			loPre = 0
@@ -461,8 +511,8 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 		if hiPre > loPre {
 			minM := math.MaxFloat64
 			for s := loPre; s <= hiPre; s++ {
-				if !quality.BadSec[s] && motion[s] < minM {
-					minM = motion[s]
+				if !tl.quality.BadSec[s] && tl.motion[s] < minM {
+					minM = tl.motion[s]
 					start = s
 				}
 			}
@@ -471,31 +521,118 @@ func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]flo
 	if start < 0 {
 		start = 0
 	}
-	if start+highlightDurationSec > dur {
-		start = dur - highlightDurationSec
+	if start+highlightDurationSec > tl.dur {
+		start = tl.dur - highlightDurationSec
 	}
 
 	reason := "motion"
-	if hasEngagement && normTips[bestIdx] >= 0.4 && normTips[bestIdx] >= normChat[bestIdx] {
+	if tl.hasEngagement && tl.normTips[bestIdx] >= 0.4 && tl.normTips[bestIdx] >= tl.normChat[bestIdx] {
 		reason = "tip_spike"
-	} else if hasEngagement && normChat[bestIdx] >= 0.4 {
+	} else if tl.hasEngagement && tl.normChat[bestIdx] >= 0.4 {
 		reason = "chat_burst"
-		for _, b := range buckets {
+		for _, b := range tl.buckets {
 			if b.T >= bestIdx && b.T <= bestIdx+20 && (b.HypeScore >= 5 || b.EmojiCount >= 5) {
 				reason = "hype_burst"
 				break
 			}
 		}
-	} else if hasViewerSpike && normViewerSpike[bestIdx] >= 0.4 {
+	} else if tl.hasViewerSpike && tl.normViewer[bestIdx] >= 0.4 {
 		reason = "viewer_spike"
-	} else if hasAudio && normAudio[bestIdx] > normMotion[bestIdx] {
+	} else if tl.hasAudio && tl.normAudio[bestIdx] > tl.normMotion[bestIdx] {
 		reason = "audio"
 	}
 	return highlightPeak{
 		StartSec: start,
-		Score:    math.Round(bestScore*1000) / 1000,
+		Score:    math.Round(tl.smoothed[bestIdx]*1000) / 1000,
 		Reason:   reason,
-	}, true
+	}
+}
+
+// pickTopHighlightWindowsFull returns up to limit non-overlapping highlight
+// moments ordered by score (best first). The first entry is identical to the
+// legacy single-peak picker; weaker detached peaks below a relative threshold
+// are omitted so a mostly-static recording does not get filler clips.
+func pickTopHighlightWindowsFull(quality frameQualityStats, audioMap map[int]float64, buckets []database.EngagementBucket, durationSec float64, limit int) []highlightPeak {
+	if limit <= 0 {
+		limit = 1
+	}
+	tl, ok := buildHighlightTimeline(quality, audioMap, buckets, durationSec)
+	if !ok {
+		return nil
+	}
+
+	maxIdx := tl.endBound - highlightDurationSec
+	maxScore := -1.0
+	for i := tl.startBound; i <= maxIdx; i++ {
+		if tl.smoothed[i] > maxScore {
+			maxScore = tl.smoothed[i]
+		}
+	}
+	if maxScore <= 0 {
+		// Flat/static video: still pick the midpoint so we never silently skip valid media.
+		mid := (tl.startBound + tl.endBound - highlightDurationSec) / 2
+		peak := tl.peakAtIndex(mid)
+		peak.Score = 0.1
+		return []highlightPeak{peak}
+	}
+
+	type candidate struct {
+		idx   int
+		score float64
+	}
+	threshold := maxScore * highlightMomentMinScoreFrac
+	candidates := make([]candidate, 0, maxIdx-tl.startBound+1)
+	for i := tl.startBound; i <= maxIdx; i++ {
+		if tl.smoothed[i] > 0 && tl.smoothed[i] >= threshold {
+			candidates = append(candidates, candidate{idx: i, score: tl.smoothed[i]})
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].score == candidates[j].score {
+			return candidates[i].idx < candidates[j].idx
+		}
+		return candidates[i].score > candidates[j].score
+	})
+
+	selected := make([]highlightPeak, 0, limit)
+	intervals := make([][2]int, 0, limit)
+	for _, cand := range candidates {
+		if len(selected) >= limit {
+			break
+		}
+		peak := tl.peakAtIndex(cand.idx)
+		end := peak.StartSec + highlightDurationSec
+		overlaps := false
+		for _, iv := range intervals {
+			if peak.StartSec < iv[1] && end > iv[0] {
+				overlaps = true
+				break
+			}
+		}
+		if overlaps {
+			continue
+		}
+		selected = append(selected, peak)
+		intervals = append(intervals, [2]int{peak.StartSec, end})
+	}
+	if len(selected) == 0 {
+		bestIdx := tl.startBound
+		for i := tl.startBound; i <= maxIdx; i++ {
+			if tl.smoothed[i] > tl.smoothed[bestIdx] {
+				bestIdx = i
+			}
+		}
+		return []highlightPeak{tl.peakAtIndex(bestIdx)}
+	}
+	return selected
+}
+
+func pickBestHighlightWindowFull(quality frameQualityStats, audioMap map[int]float64, buckets []database.EngagementBucket, durationSec float64) (highlightPeak, bool) {
+	peaks := pickTopHighlightWindowsFull(quality, audioMap, buckets, durationSec, 1)
+	if len(peaks) == 0 {
+		return highlightPeak{}, false
+	}
+	return peaks[0], true
 }
 
 func analyzeMotionScore(ctx context.Context, videoPath string) (frameQualityStats, error) {
@@ -564,65 +701,14 @@ func analyzeAudioScore(ctx context.Context, videoPath string) map[int]float64 {
 // cutHighlightClip encodes a single 15s HD MP4 clip under 20 MB (with an
 // automatic 480p CRF 28 retry if the 720p encode exceeds 20 MB) plus a JPEG poster.
 func cutHighlightClip(ctx context.Context, videoPath string, startSec int, outMP4, outJPG string) (int64, error) {
-	encode := func(maxWidth, crf, audioKbps int) (int64, error) {
-		vf := fmt.Sprintf("scale='min(%d,iw)':-2", maxWidth)
-		cmd := config.FFmpegCommandContext(ctx,
-			"-hide_banner", "-y",
-			"-ss", strconv.Itoa(startSec),
-			"-i", videoPath,
-			"-t", strconv.Itoa(highlightDurationSec),
-			"-vf", vf,
-			"-c:v", "libx264", "-preset", "veryfast", "-crf", strconv.Itoa(crf),
-			"-pix_fmt", "yuv420p",
-			"-c:a", "aac", "-b:a", fmt.Sprintf("%dk", audioKbps), "-ac", "2",
-			"-movflags", "+faststart",
-			outMP4,
-		)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			return 0, fmt.Errorf("ffmpeg clip encode: %w", err)
-		}
-		st, err := os.Stat(outMP4)
-		if err != nil {
-			return 0, err
-		}
-		return st.Size(), nil
-	}
-
-	size, err := encode(1280, 25, 96)
-	if err != nil {
-		return 0, err
-	}
-	if size > highlightMaxBytes {
-		size, err = encode(854, 28, 64)
-		if err != nil {
-			return 0, err
-		}
-	}
-	if size < highlightMinBytes {
-		return 0, fmt.Errorf("highlight clip too small (%d bytes)", size)
-	}
-	if size > highlightMaxBytes {
-		return 0, fmt.Errorf("highlight clip exceeds 20 MB cap (%d bytes)", size)
-	}
-
-	// Best-effort poster frame 5s into the clip.
-	posterCmd := config.FFmpegCommandContext(ctx,
-		"-hide_banner", "-y",
-		"-ss", strconv.Itoa(startSec+5),
-		"-i", videoPath,
-		"-frames:v", "1", "-update", "1", "-q:v", "4",
-		outJPG,
-	)
-	_ = posterCmd.Run()
-
-	return size, nil
+	return cutClip(ctx, videoPath, float64(startSec), float64(highlightDurationSec), outMP4, outJPG)
 }
 
 // uploadHighlightMirrors uploads the clip in parallel to the 4 free, no-card
 // direct-file hosts (Catbox, MewPocket clips album, FileDitch, AnonDrop), each
 // bounded by highlightHostTimeout so no stalled host can hang the processor.
+// Buzzheavier is intentionally excluded: its uploader returns an HTML landing
+// page (403 to range probes), not a playable direct media URL.
 func uploadHighlightMirrors(ctx context.Context, clipPath string) (primary string, mirrors map[string]string) {
 	mirrors = make(map[string]string)
 	var mu sync.Mutex
@@ -706,20 +792,75 @@ func uploadHighlightMirrors(ctx context.Context, clipPath string) (primary strin
 		return direct, nil
 	})
 
-	// 5. Buzzheavier (extra anonymous mirror; kept last due to ~4d idle expiry)
-	wg.Add(1)
-	go runWithTimeout("Buzzheavier", func() (string, error) {
-		return uploader.NewBuzzheavierUploader().Upload(clipPath)
-	})
-
 	wg.Wait()
 
-	for _, host := range []string{"MewPocket", "Catbox", "AnonDrop", "FileDitch", "Buzzheavier"} {
+	for _, host := range []string{"MewPocket", "Catbox", "AnonDrop", "FileDitch"} {
 		if link := mirrors[host]; link != "" {
 			return link, mirrors
 		}
 	}
 	return "", mirrors
+}
+
+// persistAutoMomentClips stores additional non-overlapping auto_moment clips
+// for a recording. Rows are created in "queued" status; worker.go then enqueues
+// clip_jobs once the recording's playback links have been saved. Existing auto
+// clips for the same recording are skipped (idempotent across retries/backfill).
+func persistAutoMomentClips(
+	client *database.Client,
+	job *database.ProcessingJob,
+	recordingID string,
+	peaks []highlightPeak,
+	logf, warnf func(string, ...any),
+) {
+	if len(peaks) == 0 || recordingID == "" {
+		return
+	}
+	existing, err := client.ListClipsByRecording(recordingID)
+	if err != nil {
+		// Migration 036 may not be deployed yet; stay non-fatal.
+		warnf("highlights: clip list unavailable for %s (auto moments skipped): %v", job.Filename, err)
+		return
+	}
+	var existingStarts []float64
+	for _, c := range existing {
+		if c.Kind == "auto_highlight" || c.Kind == "auto_moment" {
+			existingStarts = append(existingStarts, c.StartSec)
+		}
+	}
+	saved := 0
+	for _, p := range peaks {
+		start := float64(p.StartSec)
+		dup := false
+		for _, prev := range existingStarts {
+			if math.Abs(prev-start) < 2.5 {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		if _, cerr := client.SaveClip(database.Clip{
+			PerformerUsername: job.Username,
+			RecordingID:       recordingID,
+			Kind:              "auto_moment",
+			Source:            "auto",
+			StartSec:          start,
+			DurationSec:       float64(highlightDurationSec),
+			Score:             p.Score,
+			Reason:            p.Reason,
+			Status:            "queued",
+		}); cerr != nil {
+			warnf("highlights: auto moment save failed for %s at %ds: %v", job.Filename, p.StartSec, cerr)
+			continue
+		}
+		existingStarts = append(existingStarts, start)
+		saved++
+	}
+	if saved > 0 {
+		logf("highlights: queued %d auto moment(s) for %s", saved, job.Username)
+	}
 }
 
 // maybeGeneratePerformerHighlight is the non-fatal hook called after remux in
@@ -731,6 +872,8 @@ func maybeGeneratePerformerHighlight(
 	recordingID string,
 	videoPath string,
 	durationSec float64,
+	recordingStart time.Time,
+	fallbackThumbURL string,
 	logf, warnf func(string, ...any),
 ) {
 	if !highlightsEnabled() || client == nil || job == nil || job.Username == "" {
@@ -748,31 +891,80 @@ func maybeGeneratePerformerHighlight(
 		return
 	}
 	audio := analyzeAudioScore(ctx, videoPath)
-	buckets, _ := client.GetRecordingEngagement(job.Filename)
-	peak, ok := pickBestHighlightWindowFull(quality, audio, buckets, durationSec)
-	if !ok {
+	buckets, _ := client.GetEngagementForRecording(job.Filename, job.Username, recordingStart, durationSec)
+	peaks := pickTopHighlightWindowsFull(quality, audio, buckets, durationSec, highlightMomentsPerRecord)
+	if len(peaks) == 0 {
 		return
 	}
+	peak := peaks[0]
 
 	existing, _ := client.GetPerformerHighlight(job.Username)
-	allMirrorsDead := false
 	if existing != nil && existing.ClipURL != "" && !shouldReplaceHighlight(existing, peak.Score, time.Now().UTC()) {
 		pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 		changed, dead := pruneDeadHighlightMirrors(pctx, &http.Client{Timeout: 8 * time.Second}, existing)
 		pcancel()
-		allMirrorsDead = dead
 		if changed && !dead {
 			_ = client.UpsertPerformerHighlight(*existing)
 			logf("highlights: pruned dead mirror(s) for %s (%d remaining)", job.Username, len(existing.ClipMirrors))
 		}
+		if dead && !existing.Locked {
+			// Never leave an unplayable spotlight on the site while the fresh
+			// cut is being generated; if cutting fails the fanout will fall
+			// back to the newest recording's thumbnail until a later recording
+			// produces a working clip.
+			if derr := client.DeletePerformerHighlight(job.Username); derr != nil {
+				warnf("highlights: failed to remove all-dead spotlight for %s: %v", job.Username, derr)
+			} else {
+				logf("highlights: removed all-dead spotlight for %s", job.Username)
+			}
+		}
 		if !dead || existing.Locked {
+			// The spotlight is kept, but this recording's strongest moments
+			// still belong in the performer's clips gallery.
+			persistAutoMomentClips(client, job, recordingID, peaks, logf, warnf)
 			logf("highlights: keeping existing clip for %s (new=%.3f, current=%.3f, locked=%v)",
 				job.Username, peak.Score, existing.Score, existing.Locked)
 			return
 		}
-		warnf("highlights: all mirrors dead for %s — re-cutting fresh highlight", job.Username)
+		warnf("highlights: all mirrors dead for %s - re-cutting fresh highlight", job.Username)
 	}
-	_ = allMirrorsDead
+
+	// Additional non-overlapping moments are queued as clip_jobs. Worker.go
+	// enqueues them immediately after the recording's playback links have been
+	// persisted (and cmd/backfillclips queues them for existing recordings).
+	persistAutoMomentClips(client, job, recordingID, peaks[1:], logf, warnf)
+
+	// Record a clip row first so failures can be retried by cmd/clipworker.
+	// If the clips migration is not deployed yet this is non-fatal: the old
+	// performer_highlights flow below still runs.
+	var clipRow *database.Clip
+	if saved, cerr := client.SaveClip(database.Clip{
+		PerformerUsername: job.Username,
+		RecordingID:       recordingID,
+		Kind:              "auto_highlight",
+		Source:            "auto",
+		StartSec:          float64(peak.StartSec),
+		DurationSec:       float64(highlightDurationSec),
+		Score:             peak.Score,
+		Reason:            peak.Reason,
+		Status:            "processing",
+	}); cerr != nil {
+		warnf("highlights: clip row save failed for %s: %v", job.Filename, cerr)
+	} else {
+		clipRow = saved
+	}
+	failClipAndQueueRetry := func(clipErr error) {
+		if clipRow == nil || clipRow.ID == "" {
+			return
+		}
+		_ = client.UpdateClip(clipRow.ID, map[string]any{
+			"status": "failed",
+			"error":  clipErr.Error(),
+		})
+		if jerr := client.EnqueueClipJob(clipRow.ID, time.Now().UTC().Add(2*time.Minute)); jerr != nil {
+			warnf("highlights: clip job enqueue failed for %s: %v", job.Filename, jerr)
+		}
+	}
 
 	// Suffix ".highlight.mp4" routes MewPocket uploads to the isolated "clips" album.
 	base := strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath))
@@ -791,6 +983,7 @@ func maybeGeneratePerformerHighlight(
 
 	sizeBytes, err := cutHighlightClip(ctx, videoPath, peak.StartSec, outMP4, outJPG)
 	if err != nil {
+		failClipAndQueueRetry(err)
 		warnf("highlights: clip cut failed for %s: %v", job.Filename, err)
 		return
 	}
@@ -799,16 +992,26 @@ func maybeGeneratePerformerHighlight(
 	// when all 4 hosts fail.
 	primaryURL, mirrors := uploadHighlightMirrors(ctx, outMP4)
 	if primaryURL == "" {
+		failClipAndQueueRetry(fmt.Errorf("all clip hosts failed"))
 		warnf("highlights: all 4 clip hosts failed for %s (MewPocket/Catbox/AnonDrop/FileDitch)", job.Filename)
 		return
 	}
 
-	thumbURL := ""
-	if st, serr := os.Stat(outJPG); serr == nil && st.Size() > 0 {
-		if link, uerr := uploader.NewMewPocketUploader().Upload(outJPG); uerr == nil && link != "" {
-			thumbURL = link
-		} else if link, uerr := uploader.NewCatboxUploader().Upload(outJPG); uerr == nil && link != "" {
-			thumbURL = link
+	thumbURL := uploadClipPoster(ctx, outJPG)
+	if thumbURL == "" {
+		thumbURL = strings.TrimSpace(fallbackThumbURL)
+	}
+
+	if clipRow != nil && clipRow.ID != "" {
+		if uerr := client.UpdateClip(clipRow.ID, map[string]any{
+			"status":       "ready",
+			"clip_url":     primaryURL,
+			"clip_mirrors": mirrors,
+			"thumb_url":    thumbURL,
+			"size_bytes":   sizeBytes,
+			"error":        nil,
+		}); uerr != nil {
+			warnf("highlights: clip row ready update failed for %s: %v", job.Filename, uerr)
 		}
 	}
 

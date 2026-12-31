@@ -22,7 +22,18 @@ async function apiFetch<T>(
     ...(options.headers as Record<string, string> | undefined),
   };
   const res = await fetch(resolveApiPath(path), { ...options, headers });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: unknown };
+      if (typeof body?.error === "string" && body.error.trim()) {
+        message = body.error.trim();
+      }
+    } catch {
+      // Non-JSON error body — keep the HTTP status message.
+    }
+    throw new Error(message);
+  }
   if (res.status === 204) return undefined as T;
   return res.json();
 }
@@ -76,6 +87,70 @@ export interface CloudCollection {
 export interface PerformerFollow {
   performer_username: string;
   followed_at: string;
+}
+
+export interface UserClipRecording {
+  id: string;
+  username?: string | null;
+  room_title?: string | null;
+  thumbnail_url?: string | null;
+  duration?: number | null;
+  timestamp?: string | null;
+}
+
+export interface UserClip {
+  id: string;
+  performer_key: string;
+  performer_username: string;
+  recording_id?: string | null;
+  owner_id?: string | null;
+  kind: string;
+  source?: string | null;
+  start_sec: number;
+  duration_sec: number;
+  status: "queued" | "processing" | "ready" | "failed" | string;
+  clip_url?: string | null;
+  clip_mirrors?: Record<string, string> | null;
+  thumb_url?: string | null;
+  size_bytes?: number | null;
+  error?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  recording?: UserClipRecording | null;
+}
+
+export interface CreateUserClipInput {
+  recording_id: string;
+  start_sec: number;
+  duration_sec: number;
+}
+
+export type ClipReportReason =
+  | "privacy"
+  | "consent"
+  | "minors"
+  | "copyright"
+  | "impersonation"
+  | "harassment"
+  | "spam"
+  | "other";
+
+export interface ReportClipInput {
+  reason: ClipReportReason;
+  details?: string;
+}
+
+export interface ClipReportReceipt {
+  id: string;
+  clip_id: string;
+  reason: string;
+  status: string;
+  created_at: string;
+}
+
+export interface ClipLikeState {
+  liked: boolean;
+  like_count: number;
 }
 
 export interface UserNotification {
@@ -271,6 +346,32 @@ export const userApi = {
       `/api/user/collections/${id}/items/reorder`,
       { method: "PUT", body: JSON.stringify({ recording_ids }) },
     ),
+
+  getMyClips: () => apiFetch<{ clips: UserClip[]; total: number }>("/api/user/clips"),
+  createClip: (input: CreateUserClipInput) =>
+    apiFetch<{ clip: UserClip }>("/api/user/clips", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  deleteClip: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/user/clips/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  reportClip: (id: string, input: ReportClipInput) =>
+    apiFetch<{ report: ClipReportReceipt }>(`/api/clips/${encodeURIComponent(id)}/report`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  getClipLike: (id: string) =>
+    apiFetch<ClipLikeState>(`/api/clips/${encodeURIComponent(id)}/like`),
+  likeClip: (id: string) =>
+    apiFetch<ClipLikeState>(`/api/clips/${encodeURIComponent(id)}/like`, {
+      method: "POST",
+    }),
+  unlikeClip: (id: string) =>
+    apiFetch<ClipLikeState>(`/api/clips/${encodeURIComponent(id)}/like`, {
+      method: "DELETE",
+    }),
 
   getFollows: () => apiFetch<PerformerFollow[]>("/api/user/follows"),
   /**
