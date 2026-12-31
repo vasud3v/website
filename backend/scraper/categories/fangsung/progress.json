@@ -17,8 +17,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-30T23:22:16.045213+00:00",
-      "finished_at": "2026-12-30T23:22:29.177593+00:00"
+      "started_at": "2026-12-31T04:51:16.044249+00:00",
+      "finished_at": "2026-12-31T04:52:26.089187+00:00"
     },
     "fangsung:国产": {
       "category": "fangsung:国产",
@@ -36,27 +36,27 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-30T23:22:35.892432+00:00",
-      "finished_at": "2026-12-30T23:23:40.938445+00:00"
+      "started_at": "2026-12-31T04:52:30.184617+00:00",
+      "finished_at": "2026-12-31T04:52:35.612536+00:00"
     },
     "fangsung:大陆": {
-      "mode": "new_only",
-      "errors": 0,
-      "status": "completed",
       "category": "fangsung:大陆",
-      "end_page": 1,
-      "upserted": 0,
-      "items_new": 0,
-      "last_error": null,
+      "mode": "new_only",
+      "status": "completed",
       "start_page": 1,
-      "started_at": "2026-12-30T22:55:07.746862+00:00",
-      "finished_at": "2026-12-30T22:55:36.267943+00:00",
-      "items_found": 5,
+      "end_page": 1,
       "current_page": 0,
-      "skipped_dead": 0,
       "pages_crawled": 1,
+      "items_found": 5,
+      "items_new": 0,
       "skipped_known": 5,
-      "skipped_unresolved": 0
+      "skipped_dead": 0,
+      "skipped_unresolved": 0,
+      "upserted": 0,
+      "errors": 0,
+      "last_error": null,
+      "started_at": "2026-12-31T04:54:19.034014+00:00",
+      "finished_at": "2026-12-31T04:54:35.543711+00:00"
     },
     "fangsung:欧美": {
       "category": "fangsung:欧美",
@@ -74,46 +74,46 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-30T23:23:41.230275+00:00",
-      "finished_at": "2026-12-30T23:23:50.378492+00:00"
+      "started_at": "2026-12-31T04:52:35.946372+00:00",
+      "finished_at": "2026-12-31T04:52:45.295883+00:00"
     },
     "fangsung:泰国": {
-      "mode": "new_only",
-      "errors": 0,
-      "status": "completed",
       "category": "fangsung:泰国",
-      "end_page": 1,
-      "upserted": 0,
-      "items_new": 0,
-      "last_error": null,
+      "mode": "new_only",
+      "status": "completed",
       "start_page": 1,
-      "started_at": "2026-12-30T22:54:19.413126+00:00",
-      "finished_at": "2026-12-30T22:55:03.831140+00:00",
-      "items_found": 19,
+      "end_page": 1,
       "current_page": 0,
-      "skipped_dead": 0,
       "pages_crawled": 1,
+      "items_found": 19,
+      "items_new": 0,
       "skipped_known": 19,
-      "skipped_unresolved": 0
+      "skipped_dead": 0,
+      "skipped_unresolved": 0,
+      "upserted": 0,
+      "errors": 0,
+      "last_error": null,
+      "started_at": "2026-12-31T04:54:05.005228+00:00",
+      "finished_at": "2026-12-31T04:54:10.711433+00:00"
     },
     "fangsung:越南": {
-      "mode": "new_only",
-      "errors": 0,
-      "status": "completed",
       "category": "fangsung:越南",
-      "end_page": 1,
-      "upserted": 0,
-      "items_new": 0,
-      "last_error": null,
+      "mode": "new_only",
+      "status": "completed",
       "start_page": 1,
-      "started_at": "2026-12-30T22:55:04.139816+00:00",
-      "finished_at": "2026-12-30T22:55:07.488329+00:00",
-      "items_found": 20,
+      "end_page": 1,
       "current_page": 0,
-      "skipped_dead": 0,
       "pages_crawled": 1,
+      "items_found": 20,
+      "items_new": 0,
       "skipped_known": 20,
-      "skipped_unresolved": 0
+      "skipped_dead": 0,
+      "skipped_unresolved": 0,
+      "upserted": 0,
+      "errors": 0,
+      "last_error": null,
+      "started_at": "2026-12-31T04:54:11.086273+00:00",
+      "finished_at": "2026-12-31T04:54:18.688829+00:00"
     },
     "fangsung:韩国": {
       "category": "fangsung:韩国",
@@ -122,17 +122,17 @@
       "start_page": 1,
       "end_page": 1,
       "current_page": 0,
-      "pages_crawled": 0,
-      "items_found": 0,
+      "pages_crawled": 1,
+      "items_found": 20,
       "items_new": 0,
-      "skipped_known": 0,
+      "skipped_known": 20,
       "skipped_dead": 0,
       "skipped_unresolved": 0,
       "upserted": 0,
-      "errors": 1,
-      "last_error": "listing unavailable on page 1: HTTP 403 on https://www.fangsung.com/a%E7%89%87/search/%E9%9F%A9%E5%9B%BD?page=1",
-      "started_at": "2026-12-30T23:23:50.667891+00:00",
-      "finished_at": "2026-12-30T23:24:58.674719+00:00"
+      "errors": 0,
+      "last_error": null,
+      "started_at": "2026-12-31T04:52:45.774957+00:00",
+      "finished_at": "2026-12-31T04:52:56.463869+00:00"
     },
     "fangsung:香港": {
       "category": "fangsung:香港",
@@ -141,17 +141,17 @@
       "start_page": 1,
       "end_page": 1,
       "current_page": 0,
-      "pages_crawled": 0,
-      "items_found": 0,
+      "pages_crawled": 1,
+      "items_found": 20,
       "items_new": 0,
-      "skipped_known": 0,
+      "skipped_known": 20,
       "skipped_dead": 0,
       "skipped_unresolved": 0,
       "upserted": 0,
-      "errors": 1,
-      "last_error": "listing unavailable on page 1: HTTP 403 on https://www.fangsung.com/a%E7%89%87/search/%E9%A6%99%E6%B8%AF?page=1",
-      "started_at": "2026-12-30T23:24:58.966747+00:00",
-      "finished_at": "2026-12-30T23:26:19.287611+00:00"
+      "errors": 0,
+      "last_error": null,
+      "started_at": "2026-12-31T04:52:56.728521+00:00",
+      "finished_at": "2026-12-31T04:54:04.620376+00:00"
     },
     "fangsung:中国AV": {
       "category": "fangsung:中国AV",
@@ -169,8 +169,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-30T23:22:29.459968+00:00",
-      "finished_at": "2026-12-30T23:22:35.606122+00:00"
+      "started_at": "2026-12-31T04:52:26.448547+00:00",
+      "finished_at": "2026-12-31T04:52:29.905535+00:00"
     },
     "fangsung:日本AV": {
       "category": "fangsung:日本AV",
@@ -188,8 +188,8 @@
       "upserted": 0,
       "errors": 0,
       "last_error": null,
-      "started_at": "2026-12-30T23:21:09.653140+00:00",
-      "finished_at": "2026-12-30T23:22:15.777623+00:00"
+      "started_at": "2026-12-31T04:51:03.964510+00:00",
+      "finished_at": "2026-12-31T04:51:15.700942+00:00"
     }
   },
   "started_at": "2026-11-25T13:52:42.800733+00:00",
@@ -206,8 +206,8 @@
     "越南",
     "大陆"
   ],
-  "updated_at": "2026-12-30T23:26:19.676137+00:00",
-  "finished_at": "2026-12-30T23:26:19Z",
+  "updated_at": "2026-12-31T04:54:35.780371+00:00",
+  "finished_at": "2026-12-31T04:54:35Z",
   "totals": {
     "upserted": 0
   },
