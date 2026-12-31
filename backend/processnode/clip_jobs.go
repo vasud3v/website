@@ -253,6 +253,20 @@ func processClaimedClipJob(ctx context.Context, client *database.Client, job *da
 			return failClipAttempt(client, clip, job, errors.New("all clip upload hosts failed"))
 		}
 		thumbURL := uploadClipPoster(jobCtx, outJPG)
+		if thumbURL == "" {
+			// Poster hosts can be temporarily blocked (Catbox 412 without a
+			// proxy, MewPocket outage). Fall back to the recording thumbnail so
+			// a ready clip never ships with an empty poster.
+			if rec, rerr := client.GetRecordingByID(clip.RecordingID); rerr == nil && rec != nil {
+				thumbURL = strings.TrimSpace(rec.ThumbnailURL)
+				if thumbURL == "" && strings.HasSuffix(rec.Filename, ".merged.mp4") {
+					base := strings.TrimSuffix(rec.Filename, ".merged.mp4")
+					if baseRec, berr := client.GetRecording(base); berr == nil && baseRec != nil {
+						thumbURL = strings.TrimSpace(baseRec.ThumbnailURL)
+					}
+				}
+			}
+		}
 		if uerr := client.UpdateClip(clip.ID, map[string]any{
 			"status":       "ready",
 			"clip_url":     primaryURL,

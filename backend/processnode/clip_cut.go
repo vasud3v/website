@@ -91,20 +91,21 @@ func cutClipWithHeaders(ctx context.Context, source, headers string, startSec, d
 		return 0, fmt.Errorf("clip exceeds 20 MB cap (%d bytes)", size)
 	}
 
+	// Grab the poster from the already-encoded local MP4 rather than seeking
+	// the remote source a second time. That avoids a second network round-trip
+	// (which often failed after the encode consumed most of the job timeout)
+	// and works for hosts whose remote range seeks are flaky.
 	posterOffset := durationSec / 2
 	if posterOffset > 5 {
 		posterOffset = 5
 	}
-	posterArgs := []string{"-hide_banner", "-nostdin", "-y", "-ss", formatClipTimestamp(startSec + posterOffset)}
-	if strings.TrimSpace(headers) != "" {
-		posterArgs = append(posterArgs, "-headers", headers)
-	}
-	posterArgs = append(posterArgs,
-		"-i", source,
+	posterCmd := config.FFmpegCommandContext(ctx,
+		"-hide_banner", "-nostdin", "-y",
+		"-ss", formatClipTimestamp(posterOffset),
+		"-i", outMP4,
 		"-frames:v", "1", "-update", "1", "-q:v", "4",
 		outJPG,
 	)
-	posterCmd := config.FFmpegCommandContext(ctx, posterArgs...)
 	_ = posterCmd.Run()
 
 	return size, nil
