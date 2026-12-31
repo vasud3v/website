@@ -423,15 +423,33 @@ func (m *MultiImageUploader) StartAll(filePath string, onHost OnSuccessFunc) *im
 		wg.Add(1)
 		go func(j hostJob) {
 			defer wg.Done()
+			backoffKey := "img:" + j.name
+			if isHostTimedOut(backoffKey) {
+				sess.mu.Lock()
+				sess.all = append(sess.all, ImageUploadResult{
+					Host: j.name,
+					Err:  fmt.Errorf("skipped: %s origin backoff active", j.name),
+				})
+				sess.mu.Unlock()
+				return
+			}
 			url, err := uploadWithRetries(3, j.name, func() (string, error) {
 				return j.fn(filePath)
 			})
 			if err != nil {
-				// Hosts skipped by their breaker/backoff are expected and
-				// already handled by the fallback chain — don't spam warnings
-				// for every thumbnail asset.
-				if !strings.Contains(err.Error(), "skipped") {
-					log.Printf("UploadToAll: %s failed for %s: %v", j.name, filepath.Base(filePath), err)
+				if isCloudflareOriginDown(err) {
+					timedDisabledRWM.Lock()
+					if timedDisabled == nil {
+						timedDisabled = map[string]time.Time{}
+					}
+					timedDisabled[backoffKey] = time.Now().Add(10 * time.Minute)
+					timedDisabledRWM.Unlock()
+					log.Printf("UploadToAll: %s origin down (Cloudflare 521/522/523/530) — backing off image uploads for 10m", j.name)
+				} else if !strings.Contains(err.Error(), "skipped") {
+					// Hosts skipped by their breaker/backoff are expected and
+					// already handled by the fallback chain — don't spam warnings
+					// for every thumbnail asset.
+					log.Printf("UploadToAll: %s failed for %s: %s", j.name, filepath.Base(filePath), firstLine(err.Error()))
 				}
 			}
 			if err == nil && url != "" {

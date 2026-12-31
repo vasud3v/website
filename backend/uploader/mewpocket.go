@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1163,10 +1164,7 @@ func (u *MewPocketUploader) createAlbumForKindWithMode(kind, oldShort, fileURL s
 		desc = "Thumbnails for the chuglii fleet"
 	}
 	if dated && oldShort != "" {
-		if oldTitle := u.albumTitle(oldShort); oldTitle != "" {
-			title = oldTitle
-		}
-		title = fmt.Sprintf("%s %s", title, time.Now().UTC().Format("2006-01-02"))
+		title = formatRolloverAlbumTitle(title, u.albumTitle(oldShort), time.Now())
 	}
 
 	var body bytes.Buffer
@@ -1265,4 +1263,25 @@ func (u *MewPocketUploader) albumInfo(short string) (title string, count int, st
 func (u *MewPocketUploader) albumTitle(short string) string {
 	title, _, _ := u.albumInfo(short)
 	return title
+}
+
+// mewPocketTrailingDatesRe strips one or more trailing " YYYY-MM-DD" suffixes
+// so album rollovers never accumulate repeated dates like
+// "Chuglii Thumbnails 2026-12-28 2026-12-28 2026-12-29".
+var mewPocketTrailingDatesRe = regexp.MustCompile(`(?:\s+\d{4}-\d{2}-\d{2})+$`)
+
+func stripTrailingAlbumDates(title string) string {
+	return strings.TrimSpace(mewPocketTrailingDatesRe.ReplaceAllString(strings.TrimSpace(title), ""))
+}
+
+func formatRolloverAlbumTitle(baseTitle, oldTitle string, now time.Time) string {
+	title := strings.TrimSpace(baseTitle)
+	if strings.TrimSpace(oldTitle) != "" {
+		title = oldTitle
+	}
+	title = stripTrailingAlbumDates(title)
+	if title == "" {
+		title = strings.TrimSpace(baseTitle)
+	}
+	return fmt.Sprintf("%s %s", title, now.UTC().Format("2006-01-02"))
 }
