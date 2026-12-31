@@ -5,11 +5,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,6 +20,42 @@ import (
 	"github.com/teacat/chaturbate-dvr/database"
 	"github.com/teacat/chaturbate-dvr/processnode"
 )
+
+// loadDotEnv mirrors main.go's loader: uploader credentials (ANONDROP_KEYS,
+// CATBOX_PROXY_URL, MEWPOCKET_*, FileDitch) live in backend/.env written by the
+// workflow's Config step, while the clipworker step itself only passes the
+// Supabase credentials. Existing process env always wins.
+func loadDotEnv(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		if exe, exeErr := os.Executable(); exeErr == nil {
+			if f2, err2 := os.Open(filepath.Join(filepath.Dir(exe), path)); err2 == nil {
+				f = f2
+				err = nil
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+	defer f.Close()
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		line := strings.TrimSpace(s.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		k := strings.TrimSpace(parts[0])
+		v := strings.Trim(strings.TrimSpace(parts[1]), `"'`)
+		if os.Getenv(k) == "" {
+			os.Setenv(k, v)
+		}
+	}
+}
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -36,6 +74,7 @@ func envInt(key string, def int) int {
 }
 
 func main() {
+	loadDotEnv(".env")
 	url := envOr("SUPABASE_URL", "")
 	key := envOr("SUPABASE_SERVICE_ROLE_KEY", "")
 	if url == "" || key == "" {
