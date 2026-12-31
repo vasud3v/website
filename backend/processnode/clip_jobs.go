@@ -266,6 +266,19 @@ func processClaimedClipJob(ctx context.Context, client *database.Client, job *da
 					}
 				}
 			}
+			// Merged recordings have no thumbnail of their own. Fall back to the
+			// performer's latest recording that does have one so the clip card
+			// still shows a poster instead of a blank/black tile.
+			if thumbURL == "" && clip.PerformerUsername != "" {
+				if recs, lerr := client.GetRecordingsByUsername(clip.PerformerUsername); lerr == nil {
+					for _, r := range recs {
+						if t := strings.TrimSpace(r.ThumbnailURL); t != "" {
+							thumbURL = t
+							break
+						}
+					}
+				}
+			}
 		}
 		if uerr := client.UpdateClip(clip.ID, map[string]any{
 			"status":       "ready",
