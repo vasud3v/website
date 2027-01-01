@@ -31,7 +31,9 @@ const (
 	highlightFreshnessTTL       = 14 * 24 * time.Hour
 	highlightDecayStart         = 3 * 24 * time.Hour
 	highlightDarkYAVG           = 22.0
-	highlightBudget             = 90 * time.Second
+	highlightAnalysisBudget     = 150 * time.Second
+	highlightCutBudget          = 90 * time.Second
+	highlightUploadBudget       = 75 * time.Second
 	highlightHostTimeout        = 45 * time.Second
 	fileDitchWAFCooldown        = 30 * time.Minute
 	highlightMomentsPerRecord   = 3
@@ -1138,15 +1140,19 @@ func maybeGeneratePerformerHighlight(
 	if durationSec < highlightMinVideoSec {
 		return
 	}
-	ctx, cancel := context.WithTimeout(parentCtx, highlightBudget)
-	defer cancel()
-
-	quality, err := analyzeMotionScore(ctx, videoPath)
+	// Each phase gets its own budget. A single shared 90s context previously
+	// meant a long recording's motion/audio analysis left too little time for
+	// the encode and uploads, so healthy moments failed with "context deadline
+	// exceeded" or "all clip hosts failed".
+	analysisCtx, acancel := context.WithTimeout(parentCtx, highlightAnalysisBudget)
+	quality, err := analyzeMotionScore(analysisCtx, videoPath)
 	if err != nil {
+		acancel()
 		warnf("highlights: motion analysis skipped for %s: %v", job.Filename, err)
 		return
 	}
-	audio := analyzeAudioFeatures(ctx, videoPath)
+	audio := analyzeAudioFeatures(analysisCtx, videoPath)
+	acancel()
 	buckets, _ := client.GetEngagementForRecording(job.Filename, job.Username, recordingStart, durationSec)
 	selection := selectMomentWindowsFull(quality, audio, buckets, durationSec, highlightMomentsPerRecord)
 	peaks := selection.Peaks
@@ -1166,7 +1172,7 @@ func maybeGeneratePerformerHighlight(
 		}
 	}
 	if existing != nil && existing.ClipURL != "" && !replace {
-		pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
+		pctx, pcancel := context.WithTimeout(parentCtx, 10*time.Second)
 		changed, dead := pruneDeadHighlightMirrors(pctx, &http.Client{Timeout: 8 * time.Second}, existing)
 		pcancel()
 		if changed && !dead {
@@ -1254,7 +1260,9 @@ func maybeGeneratePerformerHighlight(
 	defer cleanupTemp(outMP4)
 	defer cleanupTemp(outJPG)
 
-	sizeBytes, err := cutHighlightClipDuration(ctx, videoPath, peak.StartSec, clipDuration, outMP4, outJPG)
+	cutCtx, ccancel := context.WithTimeout(parentCtx, highlightCutBudget)
+	sizeBytes, err := cutHighlightClipDuration(cutCtx, videoPath, peak.StartSec, clipDuration, outMP4, outJPG)
+	ccancel()
 	if err != nil {
 		failClipAndQueueRetry(err)
 		warnf("highlights: clip cut failed for %s: %v", job.Filename, err)
@@ -1263,14 +1271,18 @@ func maybeGeneratePerformerHighlight(
 
 	// Note: uploaders run with a 45s per-host deadline and log failures only
 	// when all 4 hosts fail.
-	primaryURL, mirrors := uploadHighlightMirrors(ctx, outMP4)
+	uploadCtx, ucancel := context.WithTimeout(parentCtx, highlightUploadBudget)
+	primaryURL, mirrors := uploadHighlightMirrors(uploadCtx, outMP4)
+	ucancel()
 	if primaryURL == "" {
 		failClipAndQueueRetry(fmt.Errorf("all clip hosts failed"))
 		warnf("highlights: all 4 clip hosts failed for %s (MewPocket/Catbox/AnonDrop/FileDitch)", job.Filename)
 		return
 	}
 
-	thumbURL := uploadClipPoster(ctx, outJPG)
+	posterCtx, postercancel := context.WithTimeout(parentCtx, highlightUploadBudget)
+	thumbURL := uploadClipPoster(posterCtx, outJPG)
+	postercancel()
 	if thumbURL == "" {
 		thumbURL = strings.TrimSpace(fallbackThumbURL)
 	}

@@ -65,7 +65,7 @@ func cutClipWithHeaders(ctx context.Context, source, headers string, startSec, d
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
-			return 0, fmt.Errorf("ffmpeg clip encode: %w: %s", err, tailString(stderr.String(), 400))
+			return 0, fmt.Errorf("ffmpeg clip encode: %w: %s", err, summarizeFFmpegStderr(stderr.String(), 800))
 		}
 		st, err := os.Stat(outMP4)
 		if err != nil {
@@ -117,6 +117,70 @@ func tailString(s string, max int) string {
 		return s
 	}
 	return s[len(s)-max:]
+}
+
+// summarizeFFmpegStderr keeps the diagnostic lines from an ffmpeg failure.
+// ffmpeg writes huge progress update lines (frame=... speed=... time=...) and
+// metadata dumps to stderr; taking only the tail often discards the actual
+// root cause (e.g. "Error opening input: I/O error") behind progress output.
+func summarizeFFmpegStderr(raw string, max int) string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+	lines := strings.Split(raw, "\n")
+	var picked []string
+	seen := make(map[string]bool)
+	push := func(s string) {
+		if s == "" || seen[s] {
+			return
+		}
+		if len(picked) >= 10 {
+			return
+		}
+		seen[s] = true
+		picked = append(picked, s)
+	}
+	for _, line := range lines {
+		s := trimSpace(line)
+		if s == "" {
+			continue
+		}
+		low := strings.ToLower(s)
+		if strings.HasPrefix(s, "frame=") || strings.HasPrefix(s, "size=") ||
+			strings.Contains(low, "speed=") || strings.Contains(low, "bitrate=") ||
+			strings.Contains(low, "q=") && strings.Contains(low, "size=") ||
+			strings.HasPrefix(low, "metadata:") || strings.HasPrefix(low, "  stream") ||
+			strings.Contains(low, "handler_name") || strings.Contains(low, "encoder") {
+			continue
+		}
+		if strings.Contains(low, "error") || strings.Contains(low, "invalid") ||
+			strings.Contains(low, "failed") || strings.Contains(low, "no such") ||
+			strings.Contains(low, "denied") || strings.Contains(low, "unsupported") ||
+			strings.Contains(low, "not found") || strings.Contains(low, "forbidden") ||
+			strings.Contains(low, "timed out") || strings.Contains(low, "connection") ||
+			strings.Contains(low, "moov atom") || strings.Contains(low, "could not") ||
+			strings.Contains(low, "unable") || strings.Contains(low, "protocol") ||
+			strings.Contains(low, "server returned") || strings.Contains(low, "header") {
+			push(s)
+		}
+	}
+	if len(picked) == 0 {
+		// No keyword matched: fall back to non-progress lines, newest last.
+		for _, line := range lines {
+			s := trimSpace(line)
+			if s == "" || strings.HasPrefix(s, "frame=") || strings.Contains(s, "speed=") {
+				continue
+			}
+			push(s)
+		}
+	}
+	if len(picked) == 0 {
+		return tailString(raw, max)
+	}
+	out := strings.Join(picked, " | ")
+	if len(out) > max {
+		out = out[len(out)-max:]
+	}
+	return out
 }
 
 func trimSpace(s string) string {

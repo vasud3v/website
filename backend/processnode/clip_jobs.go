@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	clipWorkerJobTimeout = 5 * time.Minute
-	clipWorkerMaxErrLen  = 1000
+	clipWorkerJobTimeout    = 7 * time.Minute
+	clipWorkerSourceTimeout = 105 * time.Second
+	clipWorkerMaxErrLen     = 1000
 )
 
 // clipSourceHostPriority prefers hosts that are known fast/range-capable for
@@ -228,10 +229,17 @@ func processClaimedClipJob(ctx context.Context, client *database.Client, job *da
 
 	var lastCutErr error
 	for _, sourceURL := range sources {
+		if jobCtx.Err() != nil {
+			break
+		}
 		_ = os.Remove(outMP4)
 		_ = os.Remove(outJPG)
-		resolvedURL, headers, rerr := resolveClipSource(jobCtx, sourceURL)
+		// Bound each source separately so one dead/slow mirror cannot consume
+		// the whole job budget and prevent trying the next (often AnonDrop) link.
+		srcCtx, srcCancel := context.WithTimeout(jobCtx, clipWorkerSourceTimeout)
+		resolvedURL, headers, rerr := resolveClipSource(srcCtx, sourceURL)
 		if rerr != nil {
+			srcCancel()
 			lastCutErr = rerr
 			warnf("clipworker: resolve failed for %s from %s: %v", clip.ID, sourceURL, rerr)
 			continue
@@ -239,10 +247,11 @@ func processClaimedClipJob(ctx context.Context, client *database.Client, job *da
 		var sizeBytes int64
 		var cutErr error
 		if isShowreel {
-			sizeBytes, cutErr = cutShowreelClipWithHeaders(jobCtx, resolvedURL, headers, clip.Segments, outMP4, outJPG)
+			sizeBytes, cutErr = cutShowreelClipWithHeaders(srcCtx, resolvedURL, headers, clip.Segments, outMP4, outJPG)
 		} else {
-			sizeBytes, cutErr = cutClipWithHeaders(jobCtx, resolvedURL, headers, clip.StartSec, clip.DurationSec, outMP4, outJPG)
+			sizeBytes, cutErr = cutClipWithHeaders(srcCtx, resolvedURL, headers, clip.StartSec, clip.DurationSec, outMP4, outJPG)
 		}
+		srcCancel()
 		if cutErr != nil {
 			lastCutErr = cutErr
 			warnf("clipworker: cut failed for %s from %s: %v", clip.ID, sourceURL, cutErr)

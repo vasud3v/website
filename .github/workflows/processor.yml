@@ -262,14 +262,7 @@ jobs:
           CLIP_WORKER_ID: clipworker-leader
           CLIP_WORKER_POLL_SECONDS: '8'
         run: |
-          New-Item -ItemType Directory -Force -Path 'D:/videos' | Out-Null
-          $exe = (Resolve-Path '.\clipworker.exe').Path
-          Start-Process -FilePath $exe `
-            -WorkingDirectory (Get-Location).Path `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput 'D:/videos/clipworker.log' `
-            -RedirectStandardError 'D:/videos/clipworker.err.log'
-          Write-Host 'Started clipworker in background (leader node)'
+          ./.github/scripts/processor/start-clipworkers.ps1 -Workers 3
 
       - name: 'Backfill clip queue (leader only)'
         if: matrix.node == needs.prepare.outputs.leader

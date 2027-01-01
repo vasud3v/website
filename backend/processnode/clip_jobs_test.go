@@ -11,6 +11,21 @@ import (
 	"github.com/teacat/chaturbate-dvr/database"
 )
 
+func TestSummarizeFFmpegStderrKeepsRootCause(t *testing.T) {
+	raw := "Input #0, mov,mp4,m4a,3gp,3g2,mj2\r\n" +
+		"frame=   90 fps= 87 q=31.0 size= 0KiB time=00:00:01.00 bitrate=0.0kbits/s speed=3.1x\r\n" +
+		"[in#0 @ 000001] Error opening input: I/O error\r\n" +
+		"Error opening input file https://example.invalid/clip.mp4\r\n" +
+		"frame=  188 fps= 90 q=31.0 size= 768KiB time=00:00:02.10 speed=3.5x\r\n"
+	got := summarizeFFmpegStderr(raw, 500)
+	if !strings.Contains(got, "Error opening input") {
+		t.Fatalf("expected root cause in summary, got %q", got)
+	}
+	if strings.Contains(got, "frame=") {
+		t.Fatalf("progress lines should be stripped, got %q", got)
+	}
+}
+
 func TestPrioritizeRecordingSources(t *testing.T) {
 	links := []database.RecordingSourceLink{
 		{Host: "Unknown", URL: "https://x/unknown"},

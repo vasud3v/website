@@ -186,6 +186,21 @@ func (c *Client) ListClipsByRecording(recordingID string) ([]Clip, error) {
 	return clips, nil
 }
 
+// ListClipsMissingFeatures returns ready clips that do not have a stored
+// model feature vector yet, oldest first, for the feature backfill command.
+func (c *Client) ListClipsMissingFeatures(limit int) ([]Clip, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	var clips []Clip
+	path := "/clips?status=eq.ready&deleted_at=is.null&recording_id=not.is.null&feature_json=is.null" +
+		fmt.Sprintf("&order=updated_at.asc&limit=%d", limit)
+	if err := c.get(path, &clips); err != nil {
+		return nil, err
+	}
+	return clips, nil
+}
+
 // ListReadyClipsByPerformer returns the ready clips for a performer ordered
 // newest first. performerKey is lowercased to match clips.performer_key.
 func (c *Client) ListReadyClipsByPerformer(performerKey string, limit int) ([]Clip, error) {
@@ -335,15 +350,25 @@ func (c *Client) GetRecordingSourceLinks(recordingID string) ([]RecordingSourceL
 	if err := c.get("/recordings?id=eq."+url.QueryEscape(recordingID)+"&select=filename&limit=1", &recs); err == nil && len(recs) > 0 {
 		filename := strings.TrimSpace(recs[0].Filename)
 		if filename != "" {
-			var journal []struct {
-				Host string `json:"host"`
-				Link string `json:"link"`
+			// Merged recordings store "<base>.merged.mp4", but the archive
+			// journal row is keyed by the original "<base>" filename.
+			journalNames := []string{filename}
+			if strings.HasSuffix(filename, ".merged.mp4") {
+				if base := strings.TrimSuffix(filename, ".merged.mp4"); base != "" {
+					journalNames = append(journalNames, base)
+				}
 			}
-			jpath := "/upload_journal?select=host,link&status=eq.success&link=like.*&host=in.(AnonDrop,MewPocket,GoFileMaster)&filename=eq." +
-				url.QueryEscape(filename) + "&order=updated_at.desc"
-			if err := c.get(jpath, &journal); err == nil {
-				for _, j := range journal {
-					links = append(links, RecordingSourceLink{Host: j.Host, URL: j.Link})
+			for _, name := range journalNames {
+				var journal []struct {
+					Host string `json:"host"`
+					Link string `json:"link"`
+				}
+				jpath := "/upload_journal?select=host,link&status=eq.success&link=like.*&host=in.(AnonDrop,MewPocket,GoFileMaster)&filename=eq." +
+					url.QueryEscape(name) + "&order=updated_at.desc"
+				if err := c.get(jpath, &journal); err == nil {
+					for _, j := range journal {
+						links = append(links, RecordingSourceLink{Host: j.Host, URL: j.Link})
+					}
 				}
 			}
 		}
