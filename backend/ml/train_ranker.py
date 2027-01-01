@@ -388,6 +388,7 @@ def supabase_request(
             "apikey": key,
             "Authorization": f"Bearer {key}",
             "Accept": "application/json",
+            "User-Agent": "chuglii-ml/1.0",
         },
     )
     with urllib.request.urlopen(req, timeout=60) as resp:

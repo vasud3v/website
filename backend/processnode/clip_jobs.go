@@ -32,6 +32,65 @@ var clipSourceHostPriority = []string{
 	"GoFileMaster",
 }
 
+// clipPageOnlyHosts are archive hosts whose recorded links point at embed/page
+// HTML rather than a media stream. ffmpeg cannot cut them directly, so trying
+// them just burns the per-source timeout. Behave as if they were absent unless
+// the stored URL itself is an obvious direct media URL.
+var clipPageOnlyHosts = map[string]bool{
+	"gofile":      true,
+	"doodstream":  true,
+	"streamtape":  true,
+	"voe.sx":      true,
+	"voe":         true,
+	"vidara":      true,
+	"dropload":    true,
+	"uqload":      true,
+	"vikingfile":  true,
+	"peestream":   true,
+	"filehost":    true,
+	"mixdrop":     true,
+	"asiastream":  true,
+	"lulustream":  true,
+	"streamain":   true,
+	"savefiles":   true,
+	"buzzheavier": true,
+	"uploadg":     true,
+	"anonmp4":     true,
+	"videro":      true,
+	"upload18":    true,
+	"freedl":      true,
+}
+
+// looksLikeDirectMediaURL reports whether a URL ends in a media container or
+// explicitly requests a download. Used to keep legitimate direct links from
+// hosts that normally serve HTML pages.
+func looksLikeDirectMediaURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	p := strings.ToLower(u.Path)
+	for _, ext := range []string{".mp4", ".m4v", ".mov", ".webm", ".mkv", ".ts", ".m3u8"} {
+		if strings.HasSuffix(p, ext) {
+			return true
+		}
+	}
+	q := strings.ToLower(u.RawQuery)
+	return strings.Contains(q, "download=true") || strings.Contains(q, "download=1")
+}
+
+func skipUncuttableClipSource(l database.RecordingSourceLink) bool {
+	u := strings.TrimSpace(l.URL)
+	if u == "" || isUnplayableMirrorURL(u) {
+		return true
+	}
+	host := strings.ToLower(strings.TrimSpace(l.Host))
+	if clipPageOnlyHosts[host] && !looksLikeDirectMediaURL(u) {
+		return true
+	}
+	return false
+}
+
 // resolveClipSource turns a stored playback/journal link into an ffmpeg-cuttable
 // URL. AnonDrop links are public pages that embed a direct Range-capable file
 // URL; MewPocket/Catbox/FileDitch/GoFileMaster links are already direct.
@@ -72,8 +131,7 @@ func prioritizeRecordingSources(links []database.RecordingSourceLink) []string {
 	}
 	sorted := make([]database.RecordingSourceLink, 0, len(links))
 	for _, l := range links {
-		u := strings.TrimSpace(l.URL)
-		if u == "" || isUnplayableMirrorURL(u) {
+		if skipUncuttableClipSource(l) {
 			continue
 		}
 		sorted = append(sorted, l)

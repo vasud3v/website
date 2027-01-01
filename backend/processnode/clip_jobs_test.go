@@ -34,6 +34,11 @@ func TestPrioritizeRecordingSources(t *testing.T) {
 		{Host: "MewPocket", URL: "https://x/mew"},
 		{Host: "AnonDrop", URL: ""},
 		{Host: "FileDitch", URL: "https://x/fd"},
+		// Page-only archive hosts cannot be cut by ffmpeg directly and should
+		// not burn the per-source timeout.
+		{Host: "GoFile", URL: "https://gofile.io/d/abc123"},
+		{Host: "DoodStream", URL: "https://dood.to/e/abc123"},
+		{Host: "Streamtape", URL: "https://streamtape.com/e/abc123/"},
 	}
 	got := prioritizeRecordingSources(links)
 	want := []string{"https://x/mew", "https://x/cat", "https://x/fd", "https://x/unknown"}

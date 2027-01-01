@@ -377,7 +377,12 @@ def supabase_config() -> Optional[Tuple[str, str]]:
 def supabase_get_rows(url: str, key: str, path: str) -> List[Dict[str, Any]]:
     req = urllib.request.Request(
         f"{url}/rest/v1/{path}",
-        headers={"apikey": key, "Authorization": f"Bearer {key}", "Accept": "application/json"},
+        headers={
+            "apikey": key,
+            "Authorization": f"Bearer {key}",
+            "Accept": "application/json",
+            "User-Agent": "chuglii-ml/1.0",
+        },
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         data = json.loads(resp.read().decode("utf-8"))
@@ -417,6 +422,7 @@ def supabase_upload_embeddings(
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "Prefer": "resolution=merge-duplicates,return=minimal",
+            "User-Agent": "chuglii-ml/1.0",
         },
     )
     try:
@@ -473,6 +479,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--out", help="Append JSONL embedding records to this file")
     parser.add_argument("--upload", action="store_true", help="Upload to public.moment_embeddings")
     parser.add_argument("--skip-audio", action="store_true", help="Skip audio extraction")
+    parser.add_argument(
+        "--order",
+        choices=["asc", "desc"],
+        default="desc",
+        help="Clip ordering for --from-db (default: newest first)",
+    )
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="In --from-db mode skip clips that already have uploaded embeddings",
+    )
     args = parser.parse_args(argv)
 
     embedder = OnnxEmbedder()
@@ -494,7 +511,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "deleted_at": "is.null",
             "clip_url": "not.is.null",
             "select": "id,recording_id,performer_key,clip_url,clip_mirrors,start_sec,duration_sec,created_at",
-            "order": "created_at.desc",
+            "order": f"created_at.{args.order}",
             "limit": str(max(1, min(args.limit, 200))),
         }
         if args.performer:
@@ -504,9 +521,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except Exception as exc:
             log(f"failed to load clips: {exc}")
             return 1
+        existing_ids = set()
+        if args.skip_existing and clips:
+            ids = [str(c.get("id") or "") for c in clips if c.get("id")]
+            for i in range(0, len(ids), 50):
+                chunk = ids[i : i + 50]
+                try:
+                    rows = supabase_get_rows(
+                        url,
+                        key,
+                        "moment_embeddings?"
+                        + urllib.parse.urlencode(
+                            {
+                                "select": "clip_id",
+                                "clip_id": "in.(" + ",".join(chunk) + ")",
+                                "limit": "500",
+                            }
+                        ),
+                    )
+                    existing_ids.update(str(r.get("clip_id") or "") for r in rows)
+                except Exception as exc:
+                    log(f"failed to load existing embeddings: {exc}")
+                    break
         for clip in clips:
             clip_id = str(clip.get("id") or "")
             if not clip_id:
+                continue
+            if args.skip_existing and clip_id in existing_ids:
                 continue
             result = process_one(
                 clip_id=clip_id,

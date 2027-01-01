@@ -264,6 +264,17 @@ jobs:
         run: |
           ./.github/scripts/processor/start-clipworkers.ps1 -Workers 3
 
+      - name: 'Background - moment embeddings (leader only)'
+        if: matrix.node == needs.prepare.outputs.leader
+        continue-on-error: true
+        shell: pwsh
+        working-directory: backend
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          ./.github/scripts/processor/start-embeddings.ps1 -Limit 50 -SleepSeconds 600
+
       - name: 'Backfill clip queue (leader only)'
         if: matrix.node == needs.prepare.outputs.leader
         continue-on-error: true
