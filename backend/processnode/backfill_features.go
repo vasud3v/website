@@ -26,6 +26,34 @@ type BackfillFeaturesStats struct {
 	Errors          int
 }
 
+// computeEngagementClipFeatures returns the feature vector for a clip window
+// using the recording's stored per-second engagement buckets and the shared
+// timeline builder. Used by the clipworker so clips rendered from the queue
+// always carry provenance features, and reused by backfill code paths.
+func computeEngagementClipFeatures(client *database.Client, rec *database.Recording, startSec, durationSec float64) (map[string]float64, bool) {
+	if client == nil || rec == nil || rec.Duration < highlightMinVideoSec {
+		return nil, false
+	}
+	buckets, _ := client.GetEngagementForRecording(rec.Filename, rec.Username, parseRecordingTimestamp(rec.Timestamp), rec.Duration)
+	tl, ok := buildHighlightTimelineFull(frameQualityStats{}, audioFeatureSet{}, buckets, rec.Duration)
+	if !ok {
+		return nil, false
+	}
+	start := int(math.Round(startSec))
+	duration := int(math.Round(durationSec))
+	if duration <= 0 {
+		duration = highlightDurationSec
+	}
+	peakIdx := start + highlightPreRollSec
+	if peakIdx >= tl.dur {
+		peakIdx = tl.dur - 1
+	}
+	if peakIdx < 0 {
+		peakIdx = 0
+	}
+	return tl.featuresAt(start, duration, peakIdx), true
+}
+
 // BackfillClipFeatures computes and stores clips.feature_json for existing
 // ready clips using the same 16-feature contract as live generation. Without
 // Analyze it uses the stored per-second engagement buckets (fast); with

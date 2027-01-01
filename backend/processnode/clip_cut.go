@@ -47,7 +47,9 @@ func cutClipWithHeaders(ctx context.Context, source, headers string, startSec, d
 
 	encode := func(maxWidth, crf, audioKbps int) (int64, error) {
 		vf := fmt.Sprintf("scale='min(%d,iw)':-2", maxWidth)
-		args := []string{"-hide_banner", "-nostdin", "-y", "-ss", formatClipTimestamp(startSec)}
+		// -loglevel error keeps ffmpeg's huge stream metadata/progress banner
+		// out of stderr so a real failure reason fits in the recorded error.
+		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", formatClipTimestamp(startSec)}
 		if strings.TrimSpace(headers) != "" {
 			args = append(args, "-headers", headers)
 		}
@@ -100,7 +102,7 @@ func cutClipWithHeaders(ctx context.Context, source, headers string, startSec, d
 		posterOffset = 5
 	}
 	posterCmd := config.FFmpegCommandContext(ctx,
-		"-hide_banner", "-nostdin", "-y",
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
 		"-ss", formatClipTimestamp(posterOffset),
 		"-i", outMP4,
 		"-frames:v", "1", "-update", "1", "-q:v", "4",
@@ -129,52 +131,32 @@ func summarizeFFmpegStderr(raw string, max int) string {
 	lines := strings.Split(raw, "\n")
 	var picked []string
 	seen := make(map[string]bool)
-	push := func(s string) {
-		if s == "" || seen[s] {
-			return
-		}
-		if len(picked) >= 10 {
-			return
-		}
-		seen[s] = true
-		picked = append(picked, s)
-	}
 	for _, line := range lines {
 		s := trimSpace(line)
-		if s == "" {
+		if s == "" || seen[s] {
 			continue
 		}
 		low := strings.ToLower(s)
 		if strings.HasPrefix(s, "frame=") || strings.HasPrefix(s, "size=") ||
 			strings.Contains(low, "speed=") || strings.Contains(low, "bitrate=") ||
 			strings.Contains(low, "q=") && strings.Contains(low, "size=") ||
-			strings.HasPrefix(low, "metadata:") || strings.HasPrefix(low, "  stream") ||
-			strings.Contains(low, "handler_name") || strings.Contains(low, "encoder") {
+			strings.HasPrefix(low, "input #") || strings.HasPrefix(low, "metadata:") ||
+			strings.HasPrefix(low, "major_brand") || strings.HasPrefix(low, "minor_version") ||
+			strings.HasPrefix(low, "compatible_brands") || strings.HasPrefix(low, "duration:") ||
+			strings.HasPrefix(low, "stream #") || strings.HasPrefix(low, "handler_name") ||
+			strings.HasPrefix(low, "encoder") {
 			continue
 		}
-		if strings.Contains(low, "error") || strings.Contains(low, "invalid") ||
-			strings.Contains(low, "failed") || strings.Contains(low, "no such") ||
-			strings.Contains(low, "denied") || strings.Contains(low, "unsupported") ||
-			strings.Contains(low, "not found") || strings.Contains(low, "forbidden") ||
-			strings.Contains(low, "timed out") || strings.Contains(low, "connection") ||
-			strings.Contains(low, "moov atom") || strings.Contains(low, "could not") ||
-			strings.Contains(low, "unable") || strings.Contains(low, "protocol") ||
-			strings.Contains(low, "server returned") || strings.Contains(low, "header") {
-			push(s)
-		}
-	}
-	if len(picked) == 0 {
-		// No keyword matched: fall back to non-progress lines, newest last.
-		for _, line := range lines {
-			s := trimSpace(line)
-			if s == "" || strings.HasPrefix(s, "frame=") || strings.Contains(s, "speed=") {
-				continue
-			}
-			push(s)
-		}
+		seen[s] = true
+		picked = append(picked, s)
 	}
 	if len(picked) == 0 {
 		return tailString(raw, max)
+	}
+	// Keep the most recent diagnostics (root cause normally printed last)
+	// rather than the first header/context lines.
+	if len(picked) > 8 {
+		picked = picked[len(picked)-8:]
 	}
 	out := strings.Join(picked, " | ")
 	if len(out) > max {

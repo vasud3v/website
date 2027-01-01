@@ -13,6 +13,11 @@ import (
 
 func TestSummarizeFFmpegStderrKeepsRootCause(t *testing.T) {
 	raw := "Input #0, mov,mp4,m4a,3gp,3g2,mj2\r\n" +
+		"Metadata:\r\n" +
+		"major_brand     : isom\r\n" +
+		"encoder         : Lavf63.16.100\r\n" +
+		"Duration: 00:22:00.15, start: 0.000000, bitrate: 3101 kb/s\r\n" +
+		"Stream #0:0[0x1]: Video: h264\r\n" +
 		"frame=   90 fps= 87 q=31.0 size= 0KiB time=00:00:01.00 bitrate=0.0kbits/s speed=3.1x\r\n" +
 		"[in#0 @ 000001] Error opening input: I/O error\r\n" +
 		"Error opening input file https://example.invalid/clip.mp4\r\n" +
