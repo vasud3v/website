@@ -2,9 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   buildClipViewerKey,
   isMissingClipViewSchemaError,
+  isMissingFeedbackSchemaError,
   isMissingLikeSchemaError,
   isMissingTrendingRpcError,
   isMissingViewDedupSchemaError,
+  parseClipFeedbackPayload,
   parsePublicClipFilters,
   utcDateKey,
   PUBLIC_CLIP_COLS,
@@ -165,6 +167,66 @@ describe("Phase 7 schema fallbacks", () => {
 
   it("exposes the trending window constant", () => {
     expect(TRENDING_WINDOW_DAYS).toBe(7);
+  });
+});
+
+describe("parseClipFeedbackPayload", () => {
+  it("derives and clamps completion from watched/duration", () => {
+    const result = parseClipFeedbackPayload({
+      watched_ms: 7000,
+      duration_ms: 15000,
+      placement: "Modal",
+    });
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        event_type: "watch",
+        watched_ms: 7000,
+        duration_ms: 15000,
+        completion_pct: 0.467,
+        placement: "modal",
+      },
+    });
+  });
+
+  it("clamps over-complete and out-of-range values", () => {
+    const result = parseClipFeedbackPayload({
+      event_type: "complete",
+      watched_ms: 30000,
+      duration_ms: 15000,
+      completion_pct: 4,
+      placement: "bad placement!",
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.completion_pct).toBe(1);
+      expect(result.value.placement).toBe("unknown");
+    }
+  });
+
+  it.each([
+    [null, "Invalid feedback payload"],
+    [{ watched_ms: 0, duration_ms: 15000, event_type: "watch" }, "watched_ms"],
+    [{ watched_ms: -5, duration_ms: 15000 }, "watched_ms"],
+    [{ watched_ms: 1000, duration_ms: -1 }, "duration_ms"],
+    [{ watched_ms: 1000, event_type: "hover" }, "event_type"],
+  ])("rejects invalid payload %j", (payload, expected) => {
+    const result = parseClipFeedbackPayload(payload);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain(expected);
+  });
+});
+
+describe("isMissingFeedbackSchemaError", () => {
+  it("detects unapplied migration 044 errors only", () => {
+    expect(isMissingFeedbackSchemaError({ code: "42P01" })).toBe(true);
+    expect(isMissingFeedbackSchemaError({ code: "PGRST205" })).toBe(true);
+    expect(
+      isMissingFeedbackSchemaError({ message: 'relation "public.clip_feedback" does not exist' }),
+    ).toBe(true);
+    expect(isMissingFeedbackSchemaError({ code: "23505" })).toBe(false);
+    expect(isMissingFeedbackSchemaError({ message: "duplicate key value" })).toBe(false);
+    expect(isMissingFeedbackSchemaError(null)).toBe(false);
   });
 });
 

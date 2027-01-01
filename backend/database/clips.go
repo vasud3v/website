@@ -23,27 +23,30 @@ type ClipSegment struct {
 // Clip is one row in public.clips. A performer can have many clips; the
 // featured spotlight clip stays in public.performer_highlights.
 type Clip struct {
-	ID                string            `json:"id,omitempty"`
-	PerformerKey      string            `json:"performer_key"`
-	PerformerUsername string            `json:"performer_username"`
-	RecordingID       string            `json:"recording_id,omitempty"`
-	OwnerID           string            `json:"owner_id,omitempty"`
-	Kind              string            `json:"kind"`
-	Source            string            `json:"source,omitempty"`
-	StartSec          float64           `json:"start_sec"`
-	DurationSec       float64           `json:"duration_sec"`
-	Score             float64           `json:"score"`
-	Reason            string            `json:"reason,omitempty"`
-	Status            string            `json:"status"`
-	ClipURL           string            `json:"clip_url,omitempty"`
-	ClipMirrors       map[string]string `json:"clip_mirrors,omitempty"`
-	ThumbURL          string            `json:"thumb_url,omitempty"`
-	SizeBytes         int64             `json:"size_bytes,omitempty"`
-	Error             string            `json:"error,omitempty"`
-	Segments          []ClipSegment     `json:"segments,omitempty"`
-	CreatedAt         string            `json:"created_at,omitempty"`
-	UpdatedAt         string            `json:"updated_at,omitempty"`
-	DeletedAt         string            `json:"deleted_at,omitempty"`
+	ID                string             `json:"id,omitempty"`
+	PerformerKey      string             `json:"performer_key"`
+	PerformerUsername string             `json:"performer_username"`
+	RecordingID       string             `json:"recording_id,omitempty"`
+	OwnerID           string             `json:"owner_id,omitempty"`
+	Kind              string             `json:"kind"`
+	Source            string             `json:"source,omitempty"`
+	StartSec          float64            `json:"start_sec"`
+	DurationSec       float64            `json:"duration_sec"`
+	Score             float64            `json:"score"`
+	Reason            string             `json:"reason,omitempty"`
+	Status            string             `json:"status"`
+	ClipURL           string             `json:"clip_url,omitempty"`
+	ClipMirrors       map[string]string  `json:"clip_mirrors,omitempty"`
+	ThumbURL          string             `json:"thumb_url,omitempty"`
+	SizeBytes         int64              `json:"size_bytes,omitempty"`
+	Error             string             `json:"error,omitempty"`
+	Segments          []ClipSegment      `json:"segments,omitempty"`
+	ModelVersion      string             `json:"model_version,omitempty"`
+	HeuristicScore    float64            `json:"heuristic_score,omitempty"`
+	FeatureJSON       map[string]float64 `json:"feature_json,omitempty"`
+	CreatedAt         string             `json:"created_at,omitempty"`
+	UpdatedAt         string             `json:"updated_at,omitempty"`
+	DeletedAt         string             `json:"deleted_at,omitempty"`
 }
 
 // ClipJob is one row in public.clip_jobs. clip_id is both the primary key and

@@ -6,8 +6,10 @@ import {
   TRENDING_WINDOW_DAYS,
   buildClipViewerKey,
   isMissingClipViewSchemaError,
+  isMissingFeedbackSchemaError,
   isMissingTrendingRpcError,
   isMissingViewDedupSchemaError,
+  parseClipFeedbackPayload,
   parsePublicClipFilters,
   utcDateKey,
   type PublicClipFilters,
@@ -17,16 +19,18 @@ import { isMissingRelationError, isUuid } from "../lib/clip-moderation.js";
 /**
  * Phase 6 + 7 — public clip discovery, views, and shareable clip links.
  *
- *   GET  /clips            list ready public clips (new/popular/trending, kind, performer)
- *   GET  /clips/:id        fetch one ready public clip (deep links)
- *   POST /clips/:id/view   record one unique daily view on a ready public clip
+ *   GET  /clips                  list ready public clips (new/popular/trending, kind, performer)
+ *   GET  /clips/:id              fetch one ready public clip (deep links)
+ *   POST /clips/:id/view         record one unique daily view on a ready public clip
+ *   POST /clips/:id/feedback     record anonymized watch-time feedback for the ML ranker
  *
- * Anonymous endpoints; all writes go through atomic SQL RPCs using the
+ * Anonymous endpoints; all writes go through atomic SQL RPCs or the
  * service-role client. Response rows carry only public clip columns.
  */
 
 const router = Router();
 const viewLimiter = rateLimit({ bucket: "write", limit: 120, burstLimit: 20 });
+const feedbackLimiter = rateLimit({ bucket: "write", limit: 180, burstLimit: 30 });
 const UNAVAILABLE = "Clip discovery is not available yet";
 const VIEW_UNAVAILABLE = "Clip views are not available yet";
 
@@ -356,6 +360,80 @@ router.post("/clips/:id/view", viewLimiter, async (req: Request, res: Response) 
   } catch (err) {
     logDiscoveryError(req, err, "POST /clips/:id/view fallback unexpected error", { clipId });
     res.status(500).json({ error: "Failed to record clip view" });
+  }
+});
+
+router.post("/clips/:id/feedback", feedbackLimiter, async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  const clipId = typeof req.params.id === "string" ? req.params.id.trim() : "";
+  if (!isUuid(clipId)) {
+    res.status(400).json({ error: "Invalid clip id" });
+    return;
+  }
+  const parsed = parseClipFeedbackPayload(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const payload = parsed.value;
+
+  const headers = req.headers ?? {};
+  const userAgent =
+    typeof headers["user-agent"] === "string" ? headers["user-agent"] : "unknown";
+  // Daily salted hash only: no raw IP/UA ever reaches the feedback table.
+  const viewerKey = buildClipViewerKey(
+    clientIp(req),
+    userAgent,
+    utcDateKey(),
+    process.env.CLIP_VIEW_SALT || "vault-clip-views-v1",
+  );
+
+  try {
+    const { data: clipRow, error: clipErr } = await supabase
+      .from("clips")
+      .select("id")
+      .eq("id", clipId)
+      .eq("status", "ready")
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (clipErr) {
+      logDiscoveryError(req, clipErr, "POST /clips/:id/feedback clip lookup failed", { clipId });
+      if (isMissingRelationError(clipErr) || isMissingClipViewSchemaError(clipErr)) {
+        res.status(503).json({ error: UNAVAILABLE });
+      } else {
+        res.status(500).json({ error: "Failed to record clip feedback" });
+      }
+      return;
+    }
+    if (!clipRow) {
+      res.status(404).json({ error: "Clip not found" });
+      return;
+    }
+
+    const { error } = await supabase.from("clip_feedback").insert({
+      clip_id: clipId,
+      viewer_key: viewerKey,
+      event_type: payload.event_type,
+      watched_ms: payload.watched_ms,
+      duration_ms: payload.duration_ms,
+      completion_pct: payload.completion_pct,
+      placement: payload.placement,
+    });
+    if (error) {
+      if (isMissingFeedbackSchemaError(error)) {
+        // Migration 044 not applied yet: accept and drop so players stay quiet.
+        req.log?.warn?.({ err: error }, "POST /clips/:id/feedback schema unavailable");
+        res.status(202).json({ recorded: false });
+        return;
+      }
+      logDiscoveryError(req, error, "POST /clips/:id/feedback insert failed", { clipId });
+      res.status(500).json({ error: "Failed to record clip feedback" });
+      return;
+    }
+    res.status(202).json({ recorded: true });
+  } catch (err) {
+    logDiscoveryError(req, err, "POST /clips/:id/feedback unexpected error", { clipId });
+    res.status(500).json({ error: "Failed to record clip feedback" });
   }
 });
 

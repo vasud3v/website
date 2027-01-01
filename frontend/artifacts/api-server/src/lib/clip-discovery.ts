@@ -140,6 +140,92 @@ export function isMissingViewDedupSchemaError(error: unknown): boolean {
   return false;
 }
 
+/** Phase 2 — clip watch-time feedback vocabulary shared with the ML trainer. */
+export const CLIP_FEEDBACK_EVENT_TYPES = ["watch", "impression", "complete", "share"] as const;
+export type ClipFeedbackEventType = (typeof CLIP_FEEDBACK_EVENT_TYPES)[number];
+
+export interface ClipFeedbackPayload {
+  event_type: ClipFeedbackEventType;
+  watched_ms: number;
+  duration_ms: number;
+  completion_pct: number;
+  placement: string;
+}
+
+const MAX_FEEDBACK_MS = 6 * 60 * 60 * 1000;
+const PLACEMENT_RE = /^[a-z0-9_-]{1,32}$/;
+
+/**
+ * Validate and clamp a clip watch-feedback payload. Completion is derived from
+ * watched/duration when the client omits it, then clamped to [0,1] because the
+ * DB CHECK constraint allows up to 1.001.
+ */
+export function parseClipFeedbackPayload(body: unknown): ValidationResult<ClipFeedbackPayload> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, error: "Invalid feedback payload" };
+  }
+  const b = body as Record<string, unknown>;
+  const rawEvent = typeof b.event_type === "string" ? b.event_type.trim().toLowerCase() : "watch";
+  const eventType = rawEvent || "watch";
+  if (!(CLIP_FEEDBACK_EVENT_TYPES as readonly string[]).includes(eventType)) {
+    return { ok: false, error: "Invalid feedback event_type" };
+  }
+
+  const watched = Number(b.watched_ms);
+  if (!Number.isFinite(watched) || watched < 0 || watched > MAX_FEEDBACK_MS) {
+    return { ok: false, error: "watched_ms must be 0..21600000" };
+  }
+  const duration = b.duration_ms == null ? 0 : Number(b.duration_ms);
+  if (!Number.isFinite(duration) || duration < 0 || duration > MAX_FEEDBACK_MS) {
+    return { ok: false, error: "duration_ms must be 0..21600000" };
+  }
+  if ((eventType === "watch" || eventType === "complete") && watched <= 0) {
+    return { ok: false, error: "watched_ms must be greater than zero" };
+  }
+  if (watched <= 0 && duration <= 0) {
+    return { ok: false, error: "watched_ms or duration_ms is required" };
+  }
+
+  let pct =
+    b.completion_pct == null
+      ? duration > 0
+        ? watched / duration
+        : 0
+      : Number(b.completion_pct);
+  if (!Number.isFinite(pct)) pct = duration > 0 ? watched / duration : 0;
+  pct = Math.min(1, Math.max(0, pct));
+
+  const rawPlacement = typeof b.placement === "string" ? b.placement.trim().toLowerCase() : "unknown";
+  const placement = PLACEMENT_RE.test(rawPlacement) ? rawPlacement : "unknown";
+
+  return {
+    ok: true,
+    value: {
+      event_type: eventType as ClipFeedbackEventType,
+      watched_ms: Math.round(watched),
+      duration_ms: Math.round(duration),
+      completion_pct: Math.round(pct * 1000) / 1000,
+      placement,
+    },
+  };
+}
+
+/** True when migration 044's clip_feedback table is not applied yet. */
+export function isMissingFeedbackSchemaError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: string; message?: string; details?: string };
+  if (
+    e.code === "42P01" ||
+    e.code === "42703" ||
+    e.code === "PGRST204" ||
+    e.code === "PGRST205"
+  ) {
+    return true;
+  }
+  const text = `${e.message ?? ""} ${e.details ?? ""}`;
+  return /clip_feedback/i.test(text);
+}
+
 /** UTC calendar day key (YYYY-MM-DD) used for daily unique view dedup. */
 export function utcDateKey(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);

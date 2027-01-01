@@ -15,6 +15,7 @@ import {
   buildClipMirrors,
   clipKindLabel,
   formatClipViews,
+  trackClipFeedback,
   trackClipView,
   type PerformerClip,
 } from "@/lib/clips";
@@ -32,6 +33,30 @@ interface ClipPlayerModalProps {
   onReport: (clip: PerformerClip) => void;
   onViewCount?: (clipId: string, count: number) => void;
   onLikeChange?: (clipId: string, liked: boolean, count: number) => void;
+}
+
+interface WatchFeedbackState {
+  clipId: string | null;
+  lastTime: number;
+  maxPosMs: number;
+  accumulatedMs: number;
+  durationMs: number;
+}
+
+/** Flush max/accumulated watch time once per clip open. */
+function flushWatchFeedback(state: WatchFeedbackState): void {
+  const clipId = state.clipId;
+  if (!clipId) return;
+  const durationMs = Math.max(1, Math.round(state.durationMs));
+  const watchedMs = Math.min(durationMs, Math.round(Math.max(state.maxPosMs, state.accumulatedMs)));
+  if (watchedMs < 1000) return;
+  trackClipFeedback(clipId, {
+    watched_ms: watchedMs,
+    duration_ms: durationMs,
+    completion_pct: Math.round(Math.min(1, watchedMs / durationMs) * 1000) / 1000,
+    placement: "modal",
+    event_type: watchedMs / durationMs >= 0.9 ? "complete" : "watch",
+  });
 }
 
 /**
@@ -59,18 +84,37 @@ export function ClipPlayerModal({
   onCloseRef.current = onClose;
   const onLikeChangeRef = useRef(onLikeChange);
   onLikeChangeRef.current = onLikeChange;
+  const feedbackRef = useRef<WatchFeedbackState>({
+    clipId: null,
+    lastTime: 0,
+    maxPosMs: 0,
+    accumulatedMs: 0,
+    durationMs: 0,
+  });
 
   const activeUrls = useMemo(() => buildClipMirrors(clip), [clip]);
   const activeUrl = clip ? activeUrls[mirrorIdx] ?? null : null;
 
   useEffect(() => {
-    activeClipIdRef.current = clip?.id ?? null;
+    const clipId = clip?.id ?? null;
+    const durationMs = Math.max(0, Math.round((clip?.duration_sec ?? 0) * 1000));
+    feedbackRef.current = {
+      clipId,
+      lastTime: 0,
+      maxPosMs: 0,
+      accumulatedMs: 0,
+      durationMs,
+    };
+    activeClipIdRef.current = clipId;
     setMirrorIdx(0);
     setMuted(false);
     setViewCount(clip?.view_count ?? 0);
     setLiked(Boolean(clip?.liked_by_me));
     setLikeCount(clip?.like_count ?? 0);
     setLikePending(false);
+    return () => {
+      flushWatchFeedback(feedbackRef.current);
+    };
   }, [clip?.id]);
 
   // On pages that don't pre-annotate liked_by_me (performer gallery), fetch
@@ -200,6 +244,31 @@ export function ClipPlayerModal({
               muted={muted}
               controls
               preload="metadata"
+              onLoadedMetadata={(event) => {
+                const d = event.currentTarget.duration;
+                if (Number.isFinite(d) && d > 0) {
+                  feedbackRef.current.durationMs = Math.round(d * 1000);
+                }
+              }}
+              onTimeUpdate={(event) => {
+                const state = feedbackRef.current;
+                if (!state.clipId) return;
+                const t = event.currentTarget.currentTime;
+                if (!Number.isFinite(t) || t < 0) return;
+                const posMs = t * 1000;
+                if (t < state.lastTime - 0.5) {
+                  // Loop wrap or seek backwards: reset the contiguous tracker
+                  // but keep the furthest position reached.
+                  state.lastTime = t;
+                  if (posMs > state.maxPosMs) state.maxPosMs = posMs;
+                  return;
+                }
+                const deltaMs = (t - state.lastTime) * 1000;
+                // Ignore forward seeks (large jumps) when accumulating watch time.
+                if (deltaMs > 0 && deltaMs <= 1500) state.accumulatedMs += deltaMs;
+                state.lastTime = t;
+                if (posMs > state.maxPosMs) state.maxPosMs = posMs;
+              }}
               onError={() => setMirrorIdx((index) => index + 1)}
               className="w-full h-full object-contain"
             />

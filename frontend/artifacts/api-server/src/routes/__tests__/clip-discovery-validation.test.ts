@@ -85,6 +85,24 @@ describe("clip discovery route validation", () => {
     expect(res.body.error).toBe("Invalid clip id");
   });
 
+  it("POST /clips/:id/feedback rejects malformed ids and payloads", async () => {
+    const badId = makeRes();
+    await handlerFor("post", "/clips/:id/feedback")(
+      makeReq({ params: { id: "nope" }, body: { watched_ms: 1000 } }),
+      badId,
+    );
+    expect(badId.statusCode).toBe(400);
+    expect(badId.body.error).toBe("Invalid clip id");
+
+    const badBody = makeRes();
+    await handlerFor("post", "/clips/:id/feedback")(
+      makeReq({ params: { id: CLIP_ID }, body: { watched_ms: 0, event_type: "watch" } }),
+      badBody,
+    );
+    expect(badBody.statusCode).toBe(400);
+    expect(badBody.body.error).toContain("watched_ms");
+  });
+
   it("has a valid UUID constant for positive-path tests", () => {
     expect(CLIP_ID).toMatch(/^[0-9a-f-]{36}$/);
   });

@@ -13,6 +13,7 @@ import (
 
 func TestBackfillClipsQueuesEngagementMoments(t *testing.T) {
 	var clipBody string
+	var momentBody string
 	var jobBodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -38,6 +39,12 @@ func TestBackfillClipsQueuesEngagementMoments(t *testing.T) {
 			clipBody = string(b)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`[{"id":"c1","kind":"auto_moment","start_sec":194,"status":"queued"}]`))
+		case r.Method == http.MethodDelete && path == "/rest/v1/moment_candidates":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && path == "/rest/v1/moment_candidates":
+			b, _ := io.ReadAll(r.Body)
+			momentBody = string(b)
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && path == "/rest/v1/clip_jobs":
 			b, _ := io.ReadAll(r.Body)
 			jobBodies = append(jobBodies, string(b))
@@ -70,6 +77,14 @@ func TestBackfillClipsQueuesEngagementMoments(t *testing.T) {
 	}
 	if !strings.Contains(jobBodies[0], `"clip_id":"c1"`) {
 		t.Fatalf("unexpected job body: %s", jobBodies[0])
+	}
+	for _, want := range []string{`"recording_id":"r1"`, `"features":{`, `"model_score":`} {
+		if !strings.Contains(momentBody, want) {
+			t.Fatalf("moment candidate body %s missing %s", momentBody, want)
+		}
+	}
+	if !strings.Contains(momentBody, `"model_version":"`) {
+		t.Fatalf("moment candidate body missing model_version: %s", momentBody)
 	}
 }
 

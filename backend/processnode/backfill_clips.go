@@ -155,31 +155,42 @@ func BackfillClips(
 		}
 
 		quality := frameQualityStats{}
-		var audio map[int]float64
+		audio := audioFeatureSet{}
 		sourceLabel := "backfill_engagement"
 		useEngagement := engagementHasSignal(buckets)
 
-		if !useEngagement {
-			if !opts.Analyze {
-				stats.SkippedNoSignal++
-				continue
-			}
-			// Optional slow path: sample motion/audio from the best mirror.
+		if !useEngagement && !opts.Analyze {
+			stats.SkippedNoSignal++
+			continue
+		}
+		if opts.Analyze {
+			// Optional slow path: sample motion/audio from the best mirror. When
+			// engagement exists too, combine both modalities instead of replacing
+			// one with the other.
 			actx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 			q, qerr := analyzeMotionScore(actx, sources[0])
 			if qerr != nil {
 				cancel()
-				warnf("backfillclips: remote motion analysis failed for %s: %v", rec.Filename, qerr)
-				stats.Errors++
-				continue
+				if !useEngagement {
+					warnf("backfillclips: remote motion analysis failed for %s: %v", rec.Filename, qerr)
+					stats.Errors++
+					continue
+				}
+				warnf("backfillclips: remote motion analysis skipped for %s, using engagement only: %v", rec.Filename, qerr)
+			} else {
+				audio = analyzeAudioFeatures(actx, sources[0])
+				cancel()
+				quality = q
+				if useEngagement {
+					sourceLabel = "backfill_engagement_av"
+				} else {
+					sourceLabel = "backfill_motion"
+				}
 			}
-			audio = analyzeAudioScore(actx, sources[0])
-			cancel()
-			quality = q
-			sourceLabel = "backfill_motion"
 		}
 
-		peaks := pickTopHighlightWindowsFull(quality, audio, buckets, rec.Duration, moments)
+		selection := selectMomentWindowsFull(quality, audio, buckets, rec.Duration, moments)
+		peaks := selection.Peaks
 		if len(peaks) == 0 {
 			stats.SkippedNoSignal++
 			continue
@@ -198,11 +209,16 @@ func BackfillClips(
 			continue
 		}
 
+		persistMomentCandidates(client, rec.ID, rec.Username, selection, logf, warnf)
 		queuedForRecording := 0
 		for _, p := range peaks {
 			start := float64(p.StartSec)
 			if recordingHasClipNear(existing, start) {
 				continue
+			}
+			duration := p.DurationSec
+			if duration <= 0 {
+				duration = highlightDurationSec
 			}
 			saved, serr := client.SaveClip(database.Clip{
 				PerformerUsername: rec.Username,
@@ -210,8 +226,11 @@ func BackfillClips(
 				Kind:              "auto_moment",
 				Source:            sourceLabel,
 				StartSec:          start,
-				DurationSec:       float64(highlightDurationSec),
+				DurationSec:       float64(duration),
 				Score:             p.Score,
+				HeuristicScore:    p.HeuristicScore,
+				ModelVersion:      p.ModelVersion,
+				FeatureJSON:       p.Features,
 				Reason:            p.Reason,
 				Status:            "queued",
 			})

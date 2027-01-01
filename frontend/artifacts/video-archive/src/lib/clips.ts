@@ -385,3 +385,52 @@ export async function trackClipView(clipId: string): Promise<number | null> {
     return null;
   }
 }
+
+export interface ClipFeedbackInput {
+  watched_ms: number;
+  duration_ms: number;
+  completion_pct?: number;
+  placement?: string;
+  event_type?: "watch" | "impression" | "complete" | "share";
+}
+
+/**
+ * Send anonymized watch-time feedback for the moment ranker. Fire-and-forget
+ * with `keepalive` so the request survives modal unmount/navigation. Failures
+ * are swallowed: the feedback table is supplementary and may not be deployed.
+ */
+export function trackClipFeedback(clipId: string, input: ClipFeedbackInput): void {
+  const id = clipId.trim();
+  if (!id || typeof window === "undefined") return;
+  const watched = Math.max(0, Math.round(Number(input.watched_ms) || 0));
+  const duration = Math.max(0, Math.round(Number(input.duration_ms) || 0));
+  if (watched <= 0 && duration <= 0) return;
+  const pct =
+    input.completion_pct != null && Number.isFinite(Number(input.completion_pct))
+      ? Math.min(1, Math.max(0, Number(input.completion_pct)))
+      : duration > 0
+        ? Math.min(1, watched / duration)
+        : 0;
+  const body = JSON.stringify({
+    event_type: input.event_type ?? (pct >= 0.9 ? "complete" : "watch"),
+    watched_ms: watched,
+    duration_ms: duration,
+    completion_pct: Math.round(pct * 1000) / 1000,
+    placement: input.placement ?? "unknown",
+  });
+  try {
+    const url = resolveApiPath(`/api/clips/${encodeURIComponent(id)}/feedback`);
+    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+      const blob = new Blob([body], { type: "application/json" });
+      if (navigator.sendBeacon(url, blob)) return;
+    }
+    void fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // Feedback is best-effort.
+  }
+}
