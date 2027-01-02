@@ -166,3 +166,44 @@ func TestEnqueueClipJobResetsAttempts(t *testing.T) {
 		t.Fatalf("expected attempts reset to 0: %s", gotBody)
 	}
 }
+
+func TestSaveClipDuplicateNaturalKeyIsIdempotent(t *testing.T) {
+	var lookups int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/rest/v1/clips" {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"23505","details":"Key (recording_id, kind, start_sec)=(r1, auto_highlight, 488.00) already exists.","message":"duplicate key value violates unique constraint \"idx_clips_auto_dedupe\""}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/rest/v1/clips" {
+			lookups++
+			q := r.URL.Query()
+			if q.Get("recording_id") != "eq.r1" || q.Get("kind") != "eq.auto_highlight" || q.Get("start_sec") != "eq.488" {
+				t.Errorf("unexpected lookup query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`[{"id":"existing-1","performer_key":"vika","recording_id":"r1","kind":"auto_highlight","start_sec":488,"status":"queued"}]`))
+			return
+		}
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "test-key")
+	clip, err := c.SaveClip(Clip{
+		PerformerUsername: "vika",
+		RecordingID:       "r1",
+		Kind:              "auto_highlight",
+		StartSec:          488,
+		DurationSec:       20,
+	})
+	if err != nil {
+		t.Fatalf("SaveClip duplicate should be idempotent, got error: %v", err)
+	}
+	if clip == nil || clip.ID != "existing-1" {
+		t.Fatalf("expected existing clip existing-1, got %+v", clip)
+	}
+	if lookups != 1 {
+		t.Fatalf("expected 1 duplicate lookup, got %d", lookups)
+	}
+}

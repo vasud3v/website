@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -118,12 +119,51 @@ func (c *Client) SaveClip(clip Clip) (*Clip, error) {
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusConflict {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		// Auto-highlight/auto-moment clips are deduped by the DB unique index
+		// idx_clips_auto_dedupe on (recording_id, kind, start_sec). A plain
+		// insert (ID == "") from a retry or concurrent highlights pass hits
+		// 409/23505 on the existing row — treat the existing row as the saved
+		// clip instead of surfacing a warning (observed live 2027-01-02).
+		if strings.Contains(string(body), "23505") || strings.Contains(string(body), "duplicate key") {
+			if existing, lerr := c.findDuplicateClip(clip); lerr == nil && existing != nil {
+				return existing, nil
+			}
+		}
+		return nil, fmt.Errorf("save clip: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
 	rows, err := decodePostgrestRows[Clip](resp)
 	if err != nil {
 		return nil, fmt.Errorf("save clip: %w", err)
 	}
 	if len(rows) == 0 {
 		return &clip, nil
+	}
+	return &rows[0], nil
+}
+
+// findDuplicateClip looks up the row that owns the (recording_id, kind,
+// start_sec) natural key of clip when a plain insert collides with
+// idx_clips_auto_dedupe. Returns an error when no natural key is present or
+// no row matches.
+func (c *Client) findDuplicateClip(clip Clip) (*Clip, error) {
+	if strings.TrimSpace(clip.RecordingID) == "" {
+		return nil, fmt.Errorf("no recording_id")
+	}
+	q := url.Values{}
+	q.Set("recording_id", "eq."+clip.RecordingID)
+	q.Set("kind", "eq."+clip.Kind)
+	q.Set("start_sec", "eq."+strconv.FormatFloat(clip.StartSec, 'f', -1, 64))
+	q.Set("select", "*")
+	q.Set("limit", "1")
+	var rows []Clip
+	if err := c.get("/clips?"+q.Encode(), &rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("duplicate clip not found")
 	}
 	return &rows[0], nil
 }
