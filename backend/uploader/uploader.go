@@ -430,8 +430,9 @@ func (m *MultiHostUploader) recordHostFailure(name string) int {
 // successful upload.
 func (m *MultiHostUploader) recordHostSuccess(name string) {
 	m.disabledMu.Lock()
-	defer m.disabledMu.Unlock()
 	m.consecFails.recordSuccess(name)
+	m.disabledMu.Unlock()
+	noteOriginUp(name)
 }
 
 // markFullSend records that the given host's last attempt streamed FILE's
@@ -774,7 +775,38 @@ func isKeysExhausted(err error) bool {
 // cloudflareOriginBackoff pauses a host whose origin is returning Cloudflare
 // 521/522/523/530 errors so per-job MultiHostUploader instances stop hammering
 // a dead origin on every file (observed live: LuluStream 521 hit 182x in #60).
+// Consecutive origin-down events escalate 15m -> 30m -> 60m, so a host whose
+// origin stays down for hours stops re-bursting every 15 minutes.
 var cloudflareOriginBackoff = 15 * time.Minute
+
+var (
+	originDownMu     sync.Mutex
+	originDownStreak = map[string]int{}
+)
+
+// nextCloudflareOriginBackoff bumps the host's consecutive origin-down streak
+// and returns the escalated backoff (capped at 1h).
+func nextCloudflareOriginBackoff(host string) time.Duration {
+	originDownMu.Lock()
+	defer originDownMu.Unlock()
+	originDownStreak[host]++
+	n := originDownStreak[host]
+	d := cloudflareOriginBackoff
+	for i := 1; i < n && d < time.Hour; i++ {
+		d *= 2
+	}
+	if d > time.Hour {
+		d = time.Hour
+	}
+	return d
+}
+
+// noteOriginUp clears a host's origin-down streak after a successful upload.
+func noteOriginUp(host string) {
+	originDownMu.Lock()
+	delete(originDownStreak, host)
+	originDownMu.Unlock()
+}
 
 // isCloudflareOriginDown reports whether an error is a Cloudflare edge response
 // indicating the upstream origin/tunnel itself is unreachable (521/522/523/530).
@@ -931,9 +963,18 @@ func (m *MultiHostUploader) handleUploadFailure(host, filePath string, err error
 		m.log.Info("upload: %s processing queue full — backing off %s: %v", host, backoff, firstLine(err.Error()))
 		disableHostFor(host, backoff, "processing queue full: "+firstLine(err.Error()))
 	} else if isCloudflareOriginDown(err) {
-		m.log.Error("upload: %s origin unreachable (Cloudflare 521/522/523/530) — backing off %s", host, cloudflareOriginBackoff)
-		disableHostFor(host, cloudflareOriginBackoff, "origin unreachable (Cloudflare 521/522/523/530): "+firstLine(err.Error()))
+		backoff := nextCloudflareOriginBackoff(host)
+		m.log.Error("upload: %s origin unreachable (Cloudflare 521/522/523/530) — backing off %s", host, backoff)
+		disableHostFor(host, backoff, "origin unreachable (Cloudflare 521/522/523/530): "+firstLine(err.Error()))
 		m.DisableHost(host)
+	} else if strings.Contains(strings.ToLower(err.Error()), "complete-upload") || strings.Contains(strings.ToLower(err.Error()), "complete upload") {
+		// The bytes landed but the finalize call failed (5xx/HTML edge page).
+		// A single bad upload server must not permanently disable the host
+		// (isHostDead already excludes it); a short timed backoff lets peers
+		// retry without hammering the broken edge.
+		backoff := nextCloudflareOriginBackoff(host)
+		m.log.Info("upload: %s complete-upload failed — backing off %s: %v", host, backoff, firstLine(err.Error()))
+		disableHostFor(host, backoff, "complete-upload failed: "+firstLine(err.Error()))
 	} else if isHostDead(err) {
 		m.log.Error("upload: %s is permanently unreachable — disabling it for the rest of this run", host)
 		m.DisableHost(host)

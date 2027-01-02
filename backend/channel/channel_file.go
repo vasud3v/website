@@ -626,8 +626,45 @@ func (ch *Channel) runFFmpegFinalizer(filename string) (string, error) {
 	// source duration, so a broken recording can never be destroyed.
 	outDur, probeErr := VideoDurationSeconds(tempOutput)
 	if probeErr != nil {
-		_ = os.Remove(tempOutput)
-		return "", fmt.Errorf("finalize output unreadable: %v", probeErr)
+		// ffmpeg can exit 0 after writing a moov-late/oddly-muxed file that
+		// ffprobe cannot read directly (observed 14x in 2 days: "finalize
+		// output unreadable ... could not parse duration"). Try one tolerant
+		// stream-copy remux to make it readable before giving up and keeping
+		// the original recording.
+		origProbeErr := probeErr
+		if st, serr := os.Stat(tempOutput); serr == nil && st.Size() > 0 {
+			repairPath := tempOutput + ".repair.mp4"
+			_ = os.Remove(repairPath)
+			rerr := runFFmpegFresh(5*time.Minute,
+				"-y", "-hide_banner", "-loglevel", "warning", "-nostats",
+				"-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err",
+				"-i", tempOutput, "-map", "0", "-c", "copy",
+				"-movflags", "+faststart", "-avoid_negative_ts", "make_zero",
+				"-max_muxing_queue_size", "4096", "-f", "mp4", repairPath,
+			)
+			if rerr == nil {
+				if d2, p2 := VideoDurationSeconds(repairPath); p2 == nil && d2 > 0 {
+					_ = os.Remove(tempOutput)
+					tempOutput = repairPath
+					outDur = d2
+					probeErr = nil
+					ch.Warn("finalize %s: output probe failed (%v) — repaired via stream-copy remux (%.1fs)",
+						filepath.Base(filename), origProbeErr, outDur)
+				} else {
+					_ = os.Remove(repairPath)
+				}
+			} else {
+				_ = os.Remove(repairPath)
+			}
+		}
+		if probeErr != nil {
+			sz := int64(0)
+			if st, serr := os.Stat(tempOutput); serr == nil {
+				sz = st.Size()
+			}
+			_ = os.Remove(tempOutput)
+			return "", fmt.Errorf("finalize output unreadable (%d bytes, rescue=%v): %v", sz, rescueUsed, origProbeErr)
+		}
 	}
 	if rescueUsed {
 		inDur, inErr := VideoDurationSeconds(filename)
@@ -2178,6 +2215,34 @@ func VideoDurationSeconds(videoPath string) (float64, error) {
 		return 0, fmt.Errorf("probe %s: %w", filepath.Base(videoPath), err)
 	}
 	return 0, fmt.Errorf("probe %s: could not parse duration from ffprobe or ffmpeg", filepath.Base(videoPath))
+}
+
+// compactFFmpegErr collapses multi-line ffmpeg stderr (libavcodec banner,
+// build config, etc.) into a bounded single line keeping the LAST few lines —
+// where the actual failure usually is. Keeps channel_logs rows readable.
+func compactFFmpegErr(out []byte, err error) string {
+	raw := strings.TrimSpace(string(out))
+	if raw == "" && err != nil {
+		raw = err.Error()
+	}
+	lines := make([]string, 0, 8)
+	for _, l := range strings.Split(raw, "\n") {
+		l = strings.TrimSpace(l)
+		if l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > 4 {
+		lines = lines[len(lines)-4:]
+	}
+	msg := strings.Join(lines, " | ")
+	if len(msg) > 400 {
+		msg = "..." + msg[len(msg)-400:]
+	}
+	if msg == "" && err != nil {
+		msg = err.Error()
+	}
+	return msg
 }
 
 // mergeVideos concatenates multiple video files into a single output.

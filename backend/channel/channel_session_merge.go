@@ -276,11 +276,7 @@ func mergeTwoFiles(a, b string) (string, error) {
 	out, err := config.FFmpegCommandContext(ctx, args...).CombinedOutput()
 	if err != nil {
 		_ = os.Remove(tmpPath)
-		msg := strings.TrimSpace(string(out))
-		if len(msg) > 600 {
-			msg = msg[len(msg)-600:]
-		}
-		return "", fmt.Errorf("%s", msg)
+		return "", fmt.Errorf("concat demux failed: %s", compactFFmpegErr(out, err))
 	}
 
 	// Validate the merged duration is (approximately) the sum of the inputs.

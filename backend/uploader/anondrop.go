@@ -2,6 +2,7 @@ package uploader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -234,6 +235,28 @@ func anonDropKeyHealthy(key string) bool {
 	return !ok || !until.After(time.Now())
 }
 
+// anonDropAuthError marks a failure where every configured AnonDrop key was
+// rejected (or rate-limited). It is deliberately NOT counted toward the
+// host-wide probation streak: the host may be healthy, only the credentials
+// are bad — a single bad key must never arm a fleet-wide 30-minute backoff.
+type anonDropAuthError struct{ msg string }
+
+func (e *anonDropAuthError) Error() string { return e.msg }
+
+// anonDropInvalidKeyResponse recognises AnonDrop's rejected-key responses.
+// The provider answers 400 {"msg":"Invalid key"} (observed 2027-01-01) as well
+// as the usual 401/403, so status alone is not enough.
+func anonDropInvalidKeyResponse(status int, body []byte) bool {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return true
+	}
+	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+		lower := strings.ToLower(string(body))
+		return strings.Contains(lower, "invalid key") || strings.Contains(lower, "invalid_key") || strings.Contains(lower, "unauthorized")
+	}
+	return false
+}
+
 // uploadKeyCandidates returns keys in round-robin order, healthy keys first.
 // With no ANONDROP_KEYS/ANONDROP_KEY configured it falls back to the single
 // legacy/auto-registered key.
@@ -297,7 +320,13 @@ func (u *AnonDropUploader) UploadWithProgress(filePath string, progress Progress
 	}
 	defer func() {
 		if err != nil {
-			recordProbationFailure(AnonDropHost, err)
+			// Rejected credentials are per-key, not a host failure: retrying
+			// the host-wide probation here is what armed a 30-minute fleet
+			// backoff from a single bad key (observed 2027-01-01).
+			var aerr *anonDropAuthError
+			if !errors.As(err, &aerr) {
+				recordProbationFailure(AnonDropHost, err)
+			}
 		} else if link != "" {
 			recordProbationSuccess(AnonDropHost)
 		}
@@ -310,6 +339,8 @@ func (u *AnonDropUploader) UploadWithProgress(filePath string, progress Progress
 	}
 	var key, session string
 	var initErr error
+	authRejected := 0
+	rateLimited := 0
 	for _, cand := range candidates {
 		initURL := anonDropBaseURL() + "/initiateupload?key=" + url.QueryEscape(cand) +
 			"&filename=" + url.QueryEscape(name)
@@ -327,8 +358,17 @@ func (u *AnonDropUploader) UploadWithProgress(filePath string, progress Progress
 		initBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-				markAnonDropKeyBad(cand, 0)
+			if anonDropInvalidKeyResponse(resp.StatusCode, initBody) {
+				// Bad key: park it for a while so the next upload starts on a
+				// healthy key, and try the remaining keys.
+				markAnonDropKeyBad(cand, 30*time.Minute)
+				authRejected++
+				initErr = fmt.Errorf("anondrop: initiate HTTP %d: %s", resp.StatusCode, snippet(initBody))
+				continue
+			}
+			if resp.StatusCode == http.StatusTooManyRequests {
+				markAnonDropKeyBad(cand, 5*time.Minute)
+				rateLimited++
 			}
 			initErr = fmt.Errorf("anondrop: initiate HTTP %d: %s", resp.StatusCode, snippet(initBody))
 			continue
@@ -343,6 +383,12 @@ func (u *AnonDropUploader) UploadWithProgress(filePath string, progress Progress
 		break
 	}
 	if session == "" {
+		if authRejected > 0 && authRejected == len(candidates) {
+			return "", &anonDropAuthError{msg: fmt.Sprintf("anondrop: all %d configured keys rejected (Invalid key) — rotate ANONDROP_KEYS", authRejected)}
+		}
+		if rateLimited > 0 && rateLimited == len(candidates) {
+			return "", &anonDropAuthError{msg: fmt.Sprintf("anondrop: all %d configured keys rate-limited (HTTP 429) — backing off", rateLimited)}
+		}
 		if initErr == nil {
 			initErr = fmt.Errorf("anondrop: initiate failed for all keys")
 		}

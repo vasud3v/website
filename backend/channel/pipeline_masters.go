@@ -216,6 +216,9 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 	// MewPocket as the emergency fallback. There is no early exit after the
 	// first success — each host is given a chance so the processor can fail
 	// over between copies when one host is quota-limited or dead.
+	// hostErrs remembers the latest per-host error so we can tell real
+	// failures apart from known-unavailable states (quota/backoff/disabled).
+	hostErrs := map[string]error{}
 	journalAttempt := func(attempt []uploader.UploadResult) bool {
 		archived := false
 		for _, r := range attempt {
@@ -232,11 +235,15 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 			}
 			if r.Error != nil {
 				ch.Warn("master: [%s] %s: %v", r.Host, filename, r.Error)
+				mu2.Lock()
+				hostErrs[r.Host] = r.Error
+				mu2.Unlock()
 				continue
 			}
 			ch.Info("master: [%s] archived — %s", r.Host, r.DownloadLink)
 			mu2.Lock()
 			done[r.Host] = true
+			delete(hostErrs, r.Host)
 			mu2.Unlock()
 			archived = true
 		}
@@ -297,11 +304,27 @@ func (p *Pipeline) stageUploadMasters(ch *Channel) error {
 			return nil
 		}
 
+		// If every eligible primary host was a known-unavailable state
+		// (quota exhausted / probation-backoff / disabled / too-large) there is
+		// nothing to retry in 3s: return a deferral so the pipeline keeps the
+		// recording and retries exactly when the earliest host reopens,
+		// without consuming its retry budget.
+		mu2.Lock()
+		errSnapshot := make(map[string]error, len(hostErrs))
+		for h, e := range hostErrs {
+			errSnapshot[h] = e
+		}
+		mu2.Unlock()
+		if derr := masterDeferralFromHostErrors(primaryAvail, errSnapshot, time.Now()); derr != nil {
+			return derr
+		}
+
 		if primaryOK {
 			return fmt.Errorf("no durable primary master for %s (only ephemeral GoFileMaster copy; local file kept)", filename)
 		}
 		return fmt.Errorf("all primary master hosts failed for %s (MewPocket fallback unavailable or failed)", filename)
-	}, WithUploadSem(), WithMaxAttempts(3), WithBaseBackoff(channelUploadRetryDelay))
+	}, WithUploadSem(), WithMaxAttempts(3), WithBaseBackoff(channelUploadRetryDelay),
+		WithStopRetryOn(isMasterDeferredError))
 
 	_ = results
 	ch.SetUploadProgress("", "", 0, 0, 0, 0, 0, "", nil)

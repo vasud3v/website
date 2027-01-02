@@ -274,6 +274,7 @@ func prepareVideo(ctx context.Context, rawPath, outPath string, expectedDur floa
 	// of x264 before accepting the honest duration anyway.
 	authDur := pickAuthDuration(probe, expectedDur, warnf)
 	_, _, _, _, _, rawVDur, rawHasVideo := probe.video()
+	_, _, _, rawADur, rawHasAudio := probe.audio()
 	canAcceptDurationMismatch := func(outFile string) bool {
 		// If a copy/audio-fix output matches either the declared session
 		// duration or the raw video stream duration, the container header
@@ -322,7 +323,23 @@ func prepareVideo(ctx context.Context, rawPath, outPath string, expectedDur floa
 	}
 	// If auto mode only needs an audio repair, stream-copy the video (no
 	// quality loss) and re-encode/fix audio only — seconds instead of an
-	// hour-long decode/encode.
+	// hour-long decode/encode. A huge raw video/audio duration gap (measured
+	// 600s on merged/truncated captures) cannot be repaired by the stream-copy
+	// audio-fix; skip straight to transcode instead of burning a full pass.
+	const (
+		audioFixMaxAVGapSeconds = 30.0
+		audioFixMaxAVGapRatio   = 0.02
+	)
+	if plan.AudioFix && !plan.Transcode && rawHasAudio && rawHasVideo && rawVDur > 0 && rawADur > 0 {
+		gap := math.Abs(rawVDur - rawADur)
+		limit := math.Max(audioFixMaxAVGapSeconds, audioFixMaxAVGapRatio*rawVDur)
+		if gap > limit {
+			warnf("processing: skipping audio-fix — raw a/v duration gap %.1fs exceeds %.1fs (video %.1fs audio %.1fs) — going straight to transcode", gap, limit, rawVDur, rawADur)
+			plan.AudioFix = false
+			plan.Transcode = true
+			plan.Reason = "audio/video gap too large for audio-only fix — transcode"
+		}
+	}
 	if plan.AudioFix && !plan.Transcode {
 		if err := runFFmpeg(ctx, buildAudioFixArgs(rawPath, outPath, plan, audioBitrate, loudnorm), warnf); err == nil {
 			if verr := validateMediaOutput(ctx, outPath, authDur); verr == nil {
@@ -365,12 +382,12 @@ func prepareVideo(ctx context.Context, rawPath, outPath string, expectedDur floa
 
 	// Cap concurrent full transcodes (default 1) so x264 does not starve the
 	// other workers' downloads/uploads on the 4-vCPU runner.
-	release, ok := acquireTranscodeSlot(ctx, cfg)
+	release, slotWait, ok := acquireTranscodeSlot(ctx, cfg)
 	if !ok {
 		if ctx.Err() != nil {
 			return outPath, ctx.Err()
 		}
-		return outPath, fmt.Errorf("transcode slot busy (waited %s)", transcodeSlotWaitBudget)
+		return outPath, fmt.Errorf("transcode slot busy (waited %s)", slotWait.Round(time.Second))
 	}
 	defer release()
 
@@ -435,7 +452,7 @@ type transcodeOpts struct {
 // timestamps with genpts and avoiding negative start times.
 func buildRemuxArgs(in, out string) []string {
 	return []string{
-		"-y", "-hide_banner", "-loglevel", "error", "-nostats",
+		"-y", "-hide_banner", "-loglevel", "warning", "-nostats",
 		"-fflags", "+genpts",
 		"-i", in,
 		"-map", "0:v:0",
@@ -511,7 +528,7 @@ var (
 
 const transcodeSlotWaitBudget = 15 * time.Minute
 
-func acquireTranscodeSlot(ctx context.Context, cfg *Config) (func(), bool) {
+func acquireTranscodeSlot(ctx context.Context, cfg *Config) (func(), time.Duration, bool) {
 	n := 1
 	if cfg != nil && cfg.TranscodeConcurrency > 0 {
 		n = cfg.TranscodeConcurrency
@@ -524,16 +541,35 @@ func acquireTranscodeSlot(ctx context.Context, cfg *Config) (func(), bool) {
 	sem := transcodeSem
 	transcodeSemMu.Unlock()
 	// Bound the wait so a queued worker releases cleanly instead of burning
-	// the entire 60-minute job timeout waiting behind a long encode.
-	timer := time.NewTimer(transcodeSlotWaitBudget)
+	// the entire 60-minute job timeout waiting behind a long encode. Make the
+	// wait deadline-aware: never wait past (job deadline - 2m), and fail fast
+	// when there is no room left to actually run the encode. Workers treat a
+	// slot-busy error as contention and requeue without counting an attempt.
+	wait := transcodeSlotWaitBudget
+	if dl, ok := ctx.Deadline(); ok {
+		remaining := time.Until(dl) - 2*time.Minute
+		if remaining <= 0 {
+			// Remaining budget is smaller than the 2m reserve (very short job
+			// budget or a unit test). Allow a bounded short wait instead of
+			// refusing immediately — the encode may get a free slot at once.
+			remaining = time.Until(dl) / 2
+		}
+		if remaining <= 0 {
+			return func() {}, 0, false
+		}
+		if remaining < wait {
+			wait = remaining
+		}
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case sem <- struct{}{}:
-		return func() { <-sem }, true
+		return func() { <-sem }, wait, true
 	case <-timer.C:
-		return func() {}, false
+		return func() {}, wait, false
 	case <-ctx.Done():
-		return func() {}, false
+		return func() {}, wait, false
 	}
 }
 
@@ -542,7 +578,7 @@ func acquireTranscodeSlot(ctx context.Context, cfg *Config) (func(), bool) {
 // drift/timestamp gaps from merged recording segments.
 func buildAudioFixArgs(in, out string, plan processingPlan, audioBitrate string, loudnorm bool) []string {
 	args := []string{
-		"-y", "-hide_banner", "-loglevel", "error", "-nostats",
+		"-y", "-hide_banner", "-loglevel", "warning", "-nostats",
 		"-fflags", "+genpts",
 		"-i", in,
 		"-map", "0:v:0", "-map", "0:a:0?",
@@ -581,7 +617,7 @@ func buildAudioFixArgs(in, out string, plan processingPlan, audioBitrate string,
 //     gaps from merged recording segments (plus optional loudnorm)
 //   - faststart + make_zero timestamps
 func buildTranscodeArgs(in, out string, plan processingPlan, o transcodeOpts) []string {
-	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-nostats"}
+	args := []string{"-y", "-hide_banner", "-loglevel", "warning", "-nostats"}
 	if o.Tolerant {
 		args = append(args, "-err_detect", "ignore_err", "-fflags", "+genpts+discardcorrupt")
 	} else {
@@ -664,6 +700,7 @@ func buildTranscodeArgs(in, out string, plan processingPlan, o transcodeOpts) []
 }
 
 func runFFmpeg(ctx context.Context, args []string, warnf func(string, ...any)) error {
+	start := time.Now()
 	cmd := config.FFmpegCommandContext(ctx, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -676,12 +713,38 @@ func runFFmpeg(ctx context.Context, args []string, warnf func(string, ...any)) e
 		if msg == "" {
 			msg = "no stderr/stdout output"
 		}
-		if len(msg) > 600 {
-			msg = msg[len(msg)-600:]
+		const maxTail = 2000
+		if len(msg) > maxTail {
+			msg = "..." + msg[len(msg)-maxTail:]
 		}
-		return fmt.Errorf("ffmpeg: %w: %s", err, msg)
+		// Always make the failure self-describing: context deadline kills
+		// ffmpeg before it may write anything, and some failures only emit
+		// warning-level lines (we run with -loglevel warning).
+		ctxNote := ""
+		if cerr := ctx.Err(); cerr != nil {
+			ctxNote = fmt.Sprintf(" (ctx=%v elapsed=%s)", cerr, time.Since(start).Round(time.Second))
+		}
+		return fmt.Errorf("ffmpeg: %w%s: %s [args: %s]", err, ctxNote, msg, formatFFmpegArgs(args))
 	}
 	return nil
+}
+
+// formatFFmpegArgs renders a compact, bounded single-line summary of the
+// effective ffmpeg arguments for failure diagnostics (no secrets: paths and
+// codec/filter flags only).
+func formatFFmpegArgs(args []string) string {
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		if len(a) > 120 {
+			a = a[:117] + "..."
+		}
+		parts = append(parts, a)
+	}
+	s := strings.Join(parts, " ")
+	if len(s) > 500 {
+		s = s[:497] + "..."
+	}
+	return s
 }
 
 // verifyMP4FastStart walks top-level ISO BMFF / MP4 boxes and verifies that

@@ -71,6 +71,15 @@ func isAccountDisabledError(err error) bool {
 		"api_access_required",
 		"verify your website first",
 		"api access for this account needs approval",
+		// AsiaStream storage-policy lock (2027-01-01): HTTP 403 with JSON
+		// code ACCOUNT_PLAY_ONLY / account_status locked_play_only — existing
+		// videos stay online but no new uploads/downloads until the operator
+		// frees space or upgrades. Without these needles every recording paid
+		// a full upload attempt (57x/run).
+		"play-only mode",
+		"locked_play_only",
+		"account_play_only",
+		"new uploads and downloads are paused",
 	} {
 		if strings.Contains(msg, needle) {
 			return true

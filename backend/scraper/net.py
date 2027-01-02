@@ -72,7 +72,7 @@ CF_MAX_SOLVES_PER_HOST = int(os.environ.get("SCRAPER_CF_MAX_SOLVES", "4"))
 # A host that fails this many solves in a row is not solvable from this runner:
 # give up on the browser for it and let the proxy tier answer (or fail fast).
 CF_MAX_FAILED_SOLVES = int(os.environ.get("SCRAPER_CF_MAX_FAILED_SOLVES", "2"))
-CF_HOPELESS_COOLDOWN = float(os.environ.get("SCRAPER_CF_HOPELESS_COOLDOWN", "1800"))
+CF_HOPELESS_COOLDOWN = float(os.environ.get("SCRAPER_CF_HOPELESS_COOLDOWN", "10800"))
 
 # Proxy escalation. Origins routinely reject datacenter egress (GitHub Actions
 # runners) with a non-standard status instead of a Cloudflare challenge —
@@ -81,10 +81,12 @@ CF_HOPELESS_COOLDOWN = float(os.environ.get("SCRAPER_CF_HOPELESS_COOLDOWN", "180
 # category scraped zero rows forever. A blocked answer is now routed through a
 # validated proxy (and through Scrapling's stealth browser for Cloudflare).
 PROXY_FALLBACK = os.environ.get("SCRAPER_PROXY_FALLBACK", "1") not in ("0", "false", "False", "")
-PROXY_TIMEOUT = float(os.environ.get("SCRAPER_PROXY_TIMEOUT", "20"))
-# Free proxies are cheap and fail often: try several distinct ones per fetch
-# instead of two, and never the same one twice.
-PROXY_ATTEMPTS_PER_FETCH = int(os.environ.get("SCRAPER_PROXY_ATTEMPTS", "4"))
+# 10s (was 20s): a blocked proxy attempt must fail fast. Two attempts × 10s
+# caps one fetch's proxy cost at ~20s instead of ~80s.
+PROXY_TIMEOUT = float(os.environ.get("SCRAPER_PROXY_TIMEOUT", "10"))
+# Free proxies are cheap and fail often, but four attempts x 20s per URL is how
+# a dead host ate whole feed slices (1626 curl(28) timeouts across 3 runs).
+PROXY_ATTEMPTS_PER_FETCH = int(os.environ.get("SCRAPER_PROXY_ATTEMPTS", "2"))
 
 # Statuses a WAF/origin uses to reject the *client*, not to describe the URL.
 # 404/410 stay out of this set: those mean "gone" and are cached as dead.
@@ -93,7 +95,7 @@ BLOCK_STATUSES = frozenset({401, 402, 403, 406, 407, 409, 418, 429, 451, 466, 46
 # Once a host has proved it blocks our direct egress, go proxy-first for a
 # while instead of burning three doomed attempts per URL (madouhd has 40+
 # zones and two passes each — 250+ wasted requests per session otherwise).
-BLOCKED_HOST_TTL = float(os.environ.get("SCRAPER_BLOCKED_HOST_TTL", "1800"))
+BLOCKED_HOST_TTL = float(os.environ.get("SCRAPER_BLOCKED_HOST_TTL", "3600"))
 _BLOCKED_HOSTS: Dict[str, float] = {}
 _BLOCKED_LOCK = threading.Lock()
 
@@ -104,11 +106,23 @@ _BLOCKED_LOCK = threading.Lock()
 # the host is skipped entirely for HOST_DOWN_COOLDOWN seconds, so the feed moves
 # on (items stay unmarked in the ledger and are retried later) instead of
 # burning its whole slice on a dead route.
-HOST_DOWN_STRIKES = int(os.environ.get("SCRAPER_HOST_DOWN_STRIKES", "3"))
-HOST_DOWN_COOLDOWN = float(os.environ.get("SCRAPER_HOST_DOWN_COOLDOWN", "600"))
+HOST_DOWN_STRIKES = int(os.environ.get("SCRAPER_HOST_DOWN_STRIKES", "2"))
+HOST_DOWN_COOLDOWN = float(os.environ.get("SCRAPER_HOST_DOWN_COOLDOWN", "3600"))
 _HOST_DOWN_STRIKES: Dict[str, int] = {}
 _HOST_DOWN_UNTIL: Dict[str, float] = {}
+# Hosts that failed DNS resolution: no proxy can fix NXDOMAIN, so skip the
+# proxy tier entirely for these until the cooldown lifts.
+_HOST_NO_PROXY_UNTIL: Dict[str, float] = {}
 _HOST_DOWN_LOCK = threading.Lock()
+
+
+def _host_skip_proxies(host: str) -> bool:
+    with _HOST_DOWN_LOCK:
+        until = _HOST_NO_PROXY_UNTIL.get(host, 0.0)
+        if until and time.time() >= until:
+            _HOST_NO_PROXY_UNTIL.pop(host, None)
+            return False
+        return bool(until)
 
 
 def _host_is_down(host: str) -> bool:
@@ -817,13 +831,15 @@ def _plain_get(
         resp = Fetcher.get(url, **kwargs)
     except Exception as exc:
         msg = str(exc).lower()
-        if "could not resolve host" in msg or "name or service not known" in msg:
+        if "could not resolve host" in msg or "name or service not known" in msg or "domain name not found" in msg:
+            now = time.time()
             with _HOST_DOWN_LOCK:
-                _HOST_DOWN_UNTIL[host] = time.time() + HOST_DOWN_COOLDOWN
+                _HOST_DOWN_UNTIL[host] = now + HOST_DOWN_COOLDOWN
                 _HOST_DOWN_STRIKES[host] = 0
+                _HOST_NO_PROXY_UNTIL[host] = now + HOST_DOWN_COOLDOWN
             print(
                 f"    [!] {host} DNS resolution failed; cooling down for "
-                f"{int(HOST_DOWN_COOLDOWN / 60)} min."
+                f"{int(HOST_DOWN_COOLDOWN / 60)} min (proxy tier skipped)."
             )
         return None
 
@@ -868,6 +884,9 @@ def _proxy_get(
     back into the pool so the next request starts from a better place.
     """
     if not PROXY_FALLBACK:
+        return None
+    if _host_skip_proxies(host):
+        # Dead DNS (NXDOMAIN) cannot be routed by any proxy.
         return None
     pool = _proxy_pool()
     if pool is None:
@@ -1053,8 +1072,9 @@ def fetch(
     if _host_is_down(host):
         # Cool-down: no direct attempt. But a host that refused our egress is
         # exactly the case the free-proxy pool exists for, so still offer the
-        # queue a proxy route before declaring the URL unobtainable.
-        if accept_challenge_fallback:
+        # queue a proxy route before declaring the URL unobtainable — unless the
+        # host is DNS-dead (NXDOMAIN), where a proxy cannot help.
+        if accept_challenge_fallback and not _host_skip_proxies(host):
             proxied = _proxy_get(url, timeout, headers, referer, host)
             if proxied is not None:
                 if allow_cache:
@@ -1091,7 +1111,7 @@ def fetch(
                 # Try the proxy pool *before* concluding the URL is lost: the
                 # breaker used to short-circuit here, so a host that fails
                 # fast never reached the pool at all (uxj.838238.xyz).
-                if accept_challenge_fallback and not tried_proxy_first:
+                if accept_challenge_fallback and not tried_proxy_first and not _host_skip_proxies(host):
                     tried_proxy_first = True
                     proxied = _proxy_get(url, timeout, headers, referer, host)
                     if proxied is not None:

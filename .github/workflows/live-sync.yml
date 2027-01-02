@@ -1,8 +1,10 @@
 name: Watch Live Sync
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
+  # The */15 cadence now runs inside the fleet's scraper job (see
+  # scrapers-auto-sync.yml "Background · Watch Live Sync loop") because a
+  # standalone scheduled run sat 1h47m in the runner queue behind the fleet
+  # and the catalogue was only refreshing ~2-hourly. Manual fallback only.
   workflow_dispatch:
 
 concurrency:
@@ -32,7 +34,9 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          fi
           pip install -q requests pycryptodome curl_cffi
 
       - name: Sync live catalogue

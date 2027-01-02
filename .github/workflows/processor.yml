@@ -257,6 +257,7 @@ jobs:
         shell: pwsh
         working-directory: backend
         env:
+          NODE_ID: ${{ matrix.node }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           CLIP_WORKER_ID: clipworker-leader
@@ -270,6 +271,7 @@ jobs:
         shell: pwsh
         working-directory: backend
         env:
+          NODE_ID: ${{ matrix.node }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
@@ -282,13 +284,16 @@ jobs:
         working-directory: backend
         timeout-minutes: 10
         env:
+          NODE_ID: ${{ matrix.node }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           New-Item -ItemType Directory -Force -Path 'D:/videos' | Out-Null
           & .\backfillclips.exe -limit 20 2>&1 | Tee-Object -FilePath 'D:/videos/backfillclips.log'
-          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::backfillclips exited with code $LASTEXITCODE" }
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) { Write-Host "::warning::backfillclips exited with code $rc" }
           Write-Host 'Backfill pass complete (leader node)'
+          exit 0
 
       - name: 'Run · processing node'
         shell: pwsh
@@ -307,6 +312,10 @@ jobs:
           DISABLED_UPLOAD_HOSTS: ${{ secrets.DISABLED_UPLOAD_HOSTS }}
           UPLOADG_TOKEN: ${{ secrets.UPLOADG_TOKEN }}
           UPLOADG_TOKENS: ${{ secrets.UPLOADG_TOKENS }}
+          # Per-account daily master-upload budgets (UTC-day ledger). Empty falls
+          # back to the calibrated default (40/day/account).
+          UPLOADG_DAILY_UPLOAD_CAP: ${{ vars.UPLOADG_DAILY_UPLOAD_CAP }}
+          GOFILE_DAILY_UPLOAD_CAP: ${{ vars.GOFILE_DAILY_UPLOAD_CAP }}
           # Legacy Uploadg account token: DOWNLOAD-ONLY. A master is only
           # downloadable by the account that uploaded it, so the backlog recorded
           # before the 5-account rotation stays readable while uploads spread across

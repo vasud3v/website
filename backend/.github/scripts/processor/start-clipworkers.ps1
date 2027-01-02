@@ -20,13 +20,19 @@ for ($i = 1; $i -le $Workers; $i++) {
     Write-Host "::warning::failed to start $workerId : $($_.Exception.Message)"
   }
 }
-Start-Sleep -Seconds 4
+Start-Sleep -Seconds 6
 $alive = @(Get-Process clipworker -ErrorAction SilentlyContinue).Count
 Write-Host "Started $Workers clipworker loop(s) (run $runId); $alive clipworker process(es) alive"
 if ($alive -eq 0) {
-  Write-Host '::warning::no clipworker process alive after 4s'
-  Get-ChildItem 'D:/videos/clipworker-*-events.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | ForEach-Object {
+  Write-Host '::warning::no clipworker process alive after 6s'
+  # clipworker-loop.ps1 writes clipworker-<worker>-<run>.events.log (dot before
+  # events), so the old clipworker-*-events.log glob never matched anything.
+  Get-ChildItem 'D:/videos/clipworker-*.events.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | ForEach-Object {
     Write-Host "--- $($_.Name) ---"
+    Get-Content $_.FullName -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
+  }
+  Get-ChildItem 'D:/videos/clipworker-*.err.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | ForEach-Object {
+    Write-Host "--- $($_.Name) (stderr) ---"
     Get-Content $_.FullName -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
   }
 }

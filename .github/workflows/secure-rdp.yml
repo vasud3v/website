@@ -189,6 +189,11 @@ jobs:
       # these at stageUploadMasters).
       UPLOADG_TOKEN: ${{ secrets.UPLOADG_TOKEN }}
       UPLOADG_TOKENS: ${{ secrets.UPLOADG_TOKENS }}
+      # Per-account daily master-upload budgets (UTC-day ledger). Leave unset to
+      # use the calibrated defaults (40 uploads/account/day). Set repo vars after
+      # verifying a provider's real limit instead of hardcoding in code.
+      UPLOADG_DAILY_UPLOAD_CAP: ${{ vars.UPLOADG_DAILY_UPLOAD_CAP }}
+      GOFILE_DAILY_UPLOAD_CAP: ${{ vars.GOFILE_DAILY_UPLOAD_CAP }}
       # Legacy Uploadg account token: DOWNLOAD-ONLY. A master is only
       # downloadable by the account that uploaded it, so the backlog recorded
       # before the 5-account rotation stays readable while uploads spread across

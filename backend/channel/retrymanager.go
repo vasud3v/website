@@ -28,6 +28,10 @@ type retryJob struct {
 	priority    int
 	enqueuedAt  time.Time
 	resultCh    chan error
+	// stopOn, when set, short-circuits the retry loop for errors that will
+	// not change by retrying (e.g. a master-archive deferral: every host is
+	// quota-exhausted until a known time — retrying in 3s is pure waste).
+	stopOn func(error) bool
 }
 
 const (
@@ -174,6 +178,13 @@ func WithPriority(p int) RetryOption {
 	return func(j *retryJob) { j.priority = p }
 }
 
+// WithStopRetryOn short-circuits the retry loop: when fn returns an error for
+// which stopOn reports true, the error is returned immediately without further
+// attempts. Used for deferrable states where retrying immediately cannot help.
+func WithStopRetryOn(stopOn func(error) bool) RetryOption {
+	return func(j *retryJob) { j.stopOn = stopOn }
+}
+
 // worker runs a single retry worker goroutine.  Workers exit only when the
 // queue is closed AND drained, so Stop() reliably finishes every already-
 // queued job (drain semantics) before returning.
@@ -203,6 +214,14 @@ func (rm *RetryManager) executeJob(job *retryJob) {
 	if err == nil {
 		if job.resultCh != nil {
 			job.resultCh <- nil
+			close(job.resultCh)
+		}
+		return
+	}
+
+	if job.stopOn != nil && job.stopOn(err) {
+		if job.resultCh != nil {
+			job.resultCh <- err
 			close(job.resultCh)
 		}
 		return

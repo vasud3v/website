@@ -1163,7 +1163,11 @@ func (pq *PipelineQueue) scheduleRetry(p *Pipeline) bool {
 	retries := p.Retries
 	delay := pipelineRetryDelay(retries, p.LastError)
 	p.retried = true
-	pq.ch.Warn("pipeline: %s will retry in %s (retry %d/%d)", p.Filename, delay, retries, maxPipelineRetries)
+	if isMasterDeferredText(p.LastError) {
+		pq.ch.Warn("pipeline: %s deferred — will retry in %s (master hosts unavailable, retry budget preserved)", p.Filename, delay)
+	} else {
+		pq.ch.Warn("pipeline: %s will retry in %s (retry %d/%d)", p.Filename, delay, retries, maxPipelineRetries)
+	}
 
 	go func() {
 		timer := time.NewTimer(delay)
@@ -1312,6 +1316,18 @@ func (pq *PipelineQueue) processPipeline(p *Pipeline) {
 			case p.CurrentStage == StageDone:
 				if delErr := server.DeletePipelineState(p.FileHash); delErr != nil {
 					ch.Warn("pipeline: could not delete state for %s: %v", filename, delErr)
+				}
+			case isMasterDeferredText(p.LastError):
+				// Master-archive hosts are known-unavailable (daily quota exhausted,
+				// probation/backoff until T, disabled, keys rejected). Keep the
+				// recording + state and revisit when the earliest host reopens —
+				// do NOT consume the 3-attempt retry budget (that is for genuine
+				// failures).
+				if saveErr := server.SavePipelineState(p.toDBState()); saveErr != nil {
+					ch.Warn("pipeline: could not persist state for %s: %v", filename, saveErr)
+				}
+				if p.Failed {
+					pq.scheduleRetry(p)
 				}
 			case p.Retries < maxPipelineRetries:
 				// Keep the recording and retry in-process with backoff.  The

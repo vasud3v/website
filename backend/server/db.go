@@ -98,10 +98,13 @@ func detectNodeID() string {
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		// Single-repo matrix jobs share GITHUB_REPOSITORY; without an explicit
-		// NODE_ID every job would claim the same nodes row and record duplicate
-		// channels. Fail fast instead of silently corrupting the fleet.
-		fmt.Fprintln(os.Stderr, "[FATAL] NODE_ID is required in GitHub Actions — the matrix sets it per job (e.g. NODE_ID: ${{ matrix.node }})")
-		os.Exit(2)
+		// NODE_ID a long-lived node would claim the same nodes row as every
+		// other job and record duplicate channels. Do NOT os.Exit here: this
+		// function also runs in package init() of every helper binary that
+		// merely imports server/processnode (clipworker, backfillclips,
+		// backfillfeatures, ...) and those must keep working without NODE_ID.
+		// The actual node runtime enforces NODE_ID via RequireNodeID() (main.go).
+		return ""
 	}
 	if repo := os.Getenv("GITHUB_REPOSITORY"); repo != "" {
 		base := repo
@@ -124,6 +127,19 @@ func detectNodeID() string {
 
 // NodeID returns the current node's unique identifier.
 func NodeID() string { return nodeID }
+
+// RequireNodeID enforces an explicit node identity for the long-lived recorder /
+// processor runtime in GitHub Actions. Helper CLIs (clipworker, backfillclips,
+// ...) intentionally skip this check — they only need Supabase credentials.
+func RequireNodeID() error {
+	if id := strings.TrimSpace(os.Getenv("NODE_ID")); id != "" && id != "-" {
+		return nil
+	}
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		return fmt.Errorf("NODE_ID is required in GitHub Actions — the matrix sets it per job (e.g. NODE_ID: ${{ matrix.node }})")
+	}
+	return nil
+}
 
 // SyncNodeEnvironment re-derives the cached node id / pool mode after .env has
 // been loaded. See syncNodeEnvironment.

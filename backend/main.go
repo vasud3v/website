@@ -212,6 +212,13 @@ func main() {
 	// id / pool mode now that NODE_ID & GITHUB_REPOSITORY are present. Keeps
 	// NodeID(), the per-node cookie key, and the coordinator in sync.
 	server.SyncNodeEnvironment()
+	// The recorder/processor runtime must have an explicit node identity in
+	// GitHub Actions (helper CLIs that import server/processnode are no longer
+	// killed at package init — see server.RequireNodeID).
+	if err := server.RequireNodeID(); err != nil {
+		fmt.Fprintf(os.Stderr, "[FATAL] %v\n", err)
+		os.Exit(2)
+	}
 	app := &cli.App{
 		Name:    "chaturbate-dvr",
 		Version: version,

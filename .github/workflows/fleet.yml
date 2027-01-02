@@ -93,6 +93,29 @@ jobs:
       triggered_by: ${{ inputs.triggered_by || 'manual' }}
     secrets: inherit
 
+  # Session-long watchdog: reconciles nodes whose runner died (stale
+  # heartbeat / failed recorder job) by marking them offline + clearing the
+  # dead tunnel URL, and alerts Discord once per node. Exits as soon as all
+  # other jobs in the run complete, so it never delays the next chained
+  # session. Best-effort: a missing secret just skips it.
+  supervisor:
+    if: ${{ inputs.services == '' || inputs.services == 'all' || contains(inputs.services, 'recorder') || contains(inputs.services, 'processor') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Supervisor loop
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL || secrets.DISCORD_WEBHOOK }}
+          SUPERVISOR_MAX_SECONDS: '21000'
+        run: bash backend/scripts/fleet-supervisor.sh
+
   # Queue the next fleet session exactly ONCE after every service finishes.
   schedule-next:
     needs: [recorders, processors, supabase, scraper]

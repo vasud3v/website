@@ -621,8 +621,10 @@ func detectNodeID() string {
 		return id
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		log.Printf("[FATAL] NODE_ID is required in GitHub Actions — the matrix sets it per job (e.g. NODE_ID: ${{ matrix.node }})")
-		os.Exit(2)
+		// Keep in sync with server/db.go:detectNodeID(). Never exit from
+		// package init paths — main.go enforces NODE_ID via
+		// server.RequireNodeID() before the node runtime starts.
+		return ""
 	}
 	if repo := os.Getenv("GITHUB_REPOSITORY"); repo != "" {
 		base := repo

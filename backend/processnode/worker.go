@@ -518,7 +518,8 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 
 		cfg.Logger.Info("[%s/w%d] claimed job %s (attempt %d/%d)", cfg.NodeID, idx, job.Filename, job.Attempts, cfg.MaxAttempts)
 		activeJobCount.Add(1)
-		jobCtx, cancel := context.WithTimeout(ctx, cfg.JobTimeout)
+		jobTimeout := effectiveJobTimeout(cfg, job)
+		jobCtx, cancel := context.WithTimeout(ctx, jobTimeout)
 		jobErr := func() (err error) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -542,6 +543,19 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 					cfg.Logger.Warn("[%s/w%d] release job %s: %v", cfg.NodeID, idx, job.Filename, rerr)
 				}
 				return
+			}
+			if isTranscodeSlotBusyError(jobErr) {
+				// Slot contention is not the job's fault: release WITHOUT counting
+				// the attempt and park briefly so another job can take the slot
+				// instead of this worker burning its 5-attempt budget.
+				cfg.Logger.Warn("[%s/w%d] %s: %v — releasing with attempts preserved", cfg.NodeID, idx, job.Filename, jobErr)
+				if rerr := client.ReleaseProcessingJob(job.ID, cfg.NodeID, job.Attempts-1); rerr != nil {
+					cfg.Logger.Warn("[%s/w%d] release slot-busy %s: %v", cfg.NodeID, idx, job.Filename, rerr)
+				}
+				if !sleepCtx(ctx, 20*time.Second) {
+					return
+				}
+				continue
 			}
 			if isUploadgOwnerQuotaError(jobErr) {
 				cfg.Logger.Warn("[%s/w%d] %s: %s — deferring this job (owner Uploadg account quota cooling; other accounts stay usable)", cfg.NodeID, idx, job.Filename, jobErr)
@@ -583,6 +597,38 @@ func workerLoop(ctx context.Context, client *database.Client, cfg *Config, idx i
 			cfg.Logger.Info("[%s/w%d] job %s done", cfg.NodeID, idx, job.Filename)
 		}
 	}
+}
+
+// effectiveJobTimeout returns the per-job deadline. Short jobs keep the
+// configured base (default 60m); long recordings get extra headroom because a
+// 1h+ source can legitimately need >60m to download, wait for the shared
+// transcode slot, encode, and upload. Bounded at 150m.
+func effectiveJobTimeout(cfg *Config, job *database.ProcessingJob) time.Duration {
+	base := cfg.JobTimeout
+	if base <= 0 {
+		base = 60 * time.Minute
+	}
+	if job == nil || job.Duration <= 0 {
+		return base
+	}
+	need := time.Duration(job.Duration*float64(time.Second)*1.6) + 20*time.Minute
+	if need <= base {
+		return base
+	}
+	if need > 150*time.Minute {
+		return 150 * time.Minute
+	}
+	return need
+}
+
+// isTranscodeSlotBusyError reports whether a job failed only because the shared
+// transcode concurrency slot was busy. Contention is not a job failure: the
+// worker releases the claim without consuming an attempt.
+func isTranscodeSlotBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "transcode slot busy")
 }
 
 func heartbeatLoop(ctx context.Context, client *database.Client, cfg *Config) {

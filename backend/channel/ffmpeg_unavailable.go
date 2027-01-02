@@ -165,6 +165,22 @@ func pipelineRetryDelay(retries int, lastErr string) time.Duration {
 	if IsFFmpegSpawnFailureText(lastErr) {
 		return ffmpegUnavailableRetryDelay
 	}
+	// Deferred master-archive upload: wait for the earliest known reopening
+	// time instead of the 30s/60s/120s ramp (retrying into an exhausted daily
+	// quota or an armed backoff achieves nothing).
+	if until, ok := masterDeferredUntil(lastErr); ok {
+		d := time.Until(until)
+		if d < time.Minute {
+			d = time.Minute
+		}
+		if d > 6*time.Hour {
+			d = 6 * time.Hour
+		}
+		return d
+	}
+	if isMasterDeferredText(lastErr) {
+		return 30 * time.Minute
+	}
 	if retries < 1 {
 		retries = 1
 	}

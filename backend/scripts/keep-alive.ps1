@@ -473,9 +473,37 @@ function Test-TunnelLiveness {
   elseif ($rc -eq 28) { Write-Host "(WARN)   → probe timed out" }
   return $false
 }
+# Persist tunnel swap/dead events to Supabase channel_logs (instance_id = node)
+# so tunnel churn is queryable after the session, not just buried in job logs.
+function Log-TunnelEvent {
+  param([string]$Message, [string]$Level = "warn", [string]$NodeId = "")
+  if ([string]::IsNullOrWhiteSpace($Message)) { return }
+  if ([string]::IsNullOrWhiteSpace($NodeId)) { $NodeId = Get-NodeId }
+  $sbUrl = if (-not [string]::IsNullOrWhiteSpace($env:SUPABASE_URL)) { $env:SUPABASE_URL.Trim() } else { $null }
+  $sbKey = if (-not [string]::IsNullOrWhiteSpace($env:SUPABASE_SERVICE_ROLE_KEY)) { $env:SUPABASE_SERVICE_ROLE_KEY.Trim() } else { $null }
+  if (-not $sbUrl -or -not $sbKey) {
+    $sb = Get-Content "$repoDir\.env" -Raw -ErrorAction SilentlyContinue
+    if ($sb) {
+      if (-not $sbUrl -and ($sb -match '(?m)^SUPABASE_URL=(.+)$')) { $sbUrl = $matches[1].Trim() }
+      if (-not $sbKey -and ($sb -match '(?m)^SUPABASE_SERVICE_ROLE_KEY=(.+)$')) { $sbKey = $matches[1].Trim() }
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($sbUrl) -or [string]::IsNullOrWhiteSpace($sbKey)) { return }
+  if ($sbUrl -notmatch '^https?://') { $sbUrl = 'https://' + $sbUrl }
+  $sbUrl = $sbUrl.TrimEnd('/')
+  $apiUrl = "$sbUrl/rest/v1/channel_logs"
+  $body = @{ username = "_fleet"; log_level = "$Level"; message = "$Message"; instance_id = "$NodeId" } | ConvertTo-Json -Compress
+  try {
+    & "curl.exe" -s -o NUL -w "%{http_code}" -X POST $apiUrl -H "apikey: $sbKey" -H "Authorization: Bearer $sbKey" -H "Content-Type: application/json" -d $body --noproxy "*" --tlsv1.2 -m 15 2>&1 | Out-Null
+  } catch {}
+}
+
 $myNodeId = Get-NodeId
 Write-Host "(OK) Node ID: $myNodeId"; $null = [System.Console]::Out.Flush()
 $cachedShortUrl = $null; $lastTunnelUrl = $null; $shortUrlJob = $null
+# Unix timestamp when the current tunnel URL became live — the probe waits
+# a 120s grace window so fresh trycloudflare DNS propagation never looks dead.
+$tunnelUrlSince = $null
 
 # Enable Tailscale Funnel in background (can hang, so timeout via job)
 $funnelUrl = $null
@@ -509,6 +537,7 @@ if (-not $tunnelUrl -and $tun -and (-not $tun.HasExited)) {
 if ($tunnelUrl -and $myNodeId) {
   $tunnelUrl | Set-Content $tunnelUrlFile -Force
   $lastTunnelUrl = $tunnelUrl
+  $tunnelUrlSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   # FIX: Show-Url bypasses GitHub's hyphen-split secret masking (*** in logs)
   Write-Host "(OK) Tunnel URL: $(Show-Url $tunnelUrl)"; $null = [System.Console]::Out.Flush()
   # Write real (unmasked) URL to Step Summary — clickable markdown link
@@ -697,6 +726,8 @@ while ($true) {
         $tunnelUrl = $m.Value
         $tunnelUrl | Set-Content $tunnelUrlFile -Force
         $lastTunnelUrl = $tunnelUrl
+        $tunnelUrlSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        Log-TunnelEvent "tunnel published: $tunnelUrl" "info" $myNodeId
         Write-Host "(OK) Tunnel URL found on main-loop retry #${tunnelRetryCount}: $(Show-Url $tunnelUrl)"
         $null = [System.Console]::Out.Flush()
         Write-TunnelSummary $tunnelUrl
@@ -741,6 +772,7 @@ while ($true) {
     # refresh keeps advertising the dead hostname (Error 1033 on the Visit link).
     $tunnelUrl = $null
     $lastTunnelUrl = $null
+    $tunnelUrlSince = $null
     $stderr = "$repoDir\tunnel-stderr.log"
     if (Test-Path $stderr) { Remove-Item $stderr -Force }
     $tun = Start-Process -FilePath $cloudflaredPath -ArgumentList "tunnel --url http://localhost:8080 --protocol http2" -WorkingDirectory $repoDir -NoNewWindow -RedirectStandardError $stderr -PassThru
@@ -762,21 +794,27 @@ while ($true) {
     if (-not $lastWebUrlUpdate) { $lastWebUrlUpdate = 0 }
     if (-not $tunnelProbeFails) { $tunnelProbeFails = 0 }
     $probeInterval = if ($tunnelProbeFails -gt 0) { 60 } else { 300 }
-    if ($elapsed - $lastWebUrlUpdate -ge $probeInterval) {
+    # Grace: never judge a tunnel younger than 120s (fresh trycloudflare
+    # hostnames can lag in DNS/DoH; restarting there only churns hostnames).
+    $tunnelAge = if ($tunnelUrlSince) { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $tunnelUrlSince } else { 999 }
+    if ($tunnelAge -ge 120 -and $elapsed - $lastWebUrlUpdate -ge $probeInterval) {
       $lastWebUrlUpdate = $elapsed
       # Verify the advertised URL still answers BEFORE refreshing web_url. Require
-      # 2 consecutive probe failures (60s apart) so transient trycloudflare DNS
+      # 3 consecutive probe failures (60s apart) so transient trycloudflare DNS
       # propagation lag doesn't kill a healthy cloudflared process.
       if (-not (Test-TunnelLiveness $tunnelUrl)) {
         $tunnelProbeFails++
-        if ($tunnelProbeFails -lt 2) {
-          Write-Host "(WARN) Tunnel probe failed ($tunnelProbeFails/2) for $tunnelUrl — will recheck in 60s before restarting"; $null = [System.Console]::Out.Flush()
+        $maxProbeFails = 3
+        if ($tunnelProbeFails -lt $maxProbeFails) {
+          Write-Host "(WARN) Tunnel probe failed ($tunnelProbeFails/$maxProbeFails) for $tunnelUrl — will recheck in 60s before restarting"; $null = [System.Console]::Out.Flush()
         } else {
           $tunnelProbeFails = 0
-          Write-Host "(TUNNEL-DEAD) $($tunnelUrl) failed 2 consecutive probes — restarting cloudflared for a fresh hostname"; $null = [System.Console]::Out.Flush()
+          $localCode = & curl.exe -s -o NUL -w "%{http_code}" --max-time 5 "http://127.0.0.1:8080/" 2>$null
+          Log-TunnelEvent "tunnel went dead (3 failed probes, local DVR HTTP $localCode): $tunnelUrl — restarting cloudflared" "warn" $myNodeId
+          Write-Host "(TUNNEL-DEAD) $($tunnelUrl) failed 3 consecutive probes (local DVR HTTP $localCode) — restarting cloudflared for a fresh hostname"; $null = [System.Console]::Out.Flush()
           Send-Notify "warn" "Tunnel URL went dead (no longer resolves/answers): $tunnelUrl — restarting cloudflared."
           Clear-NodeWebUrl $myNodeId
-          $tunnelUrl = $null; $lastTunnelUrl = $null; $cachedShortUrl = $null
+          $tunnelUrl = $null; $lastTunnelUrl = $null; $cachedShortUrl = $null; $tunnelUrlSince = $null
           if ($tun) { try { $tun.Kill() } catch {}; try { $tun.WaitForExit(5000) } catch {} }
           $stderrL = "$repoDir\tunnel-stderr.log"
           if (Test-Path $stderrL) { Remove-Item $stderrL -Force }
