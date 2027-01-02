@@ -27,7 +27,10 @@ WEBHOOK="${DISCORD_WEBHOOK_URL:-${DISCORD_WEBHOOK:-}}"
 INTERVAL="${SUPERVISOR_INTERVAL_SECONDS:-120}"
 STALE_MIN="${SUPERVISOR_STALE_MINUTES:-6}"
 MAX_SECONDS="${SUPERVISOR_MAX_SECONDS:-21000}"
-SELF_JOB_NAME="${SUPERVISOR_JOB_NAME:-supervisor}"
+# The supervisor runs inside an existing job (currently the Supabase job), so
+# identify the host job by a name substring (the API reports reusable-workflow
+# jobs as "<caller> / <callee>", e.g. "supabase / supabase").
+SELF_JOB_SUBSTR="${SUPERVISOR_SKIP_JOB_SUBSTR:-${SUPERVISOR_JOB_NAME:-supervisor}}"
 
 if [ -z "$RUN_ID" ] || [ -z "$REPO" ] || [ -z "$SUPA_URL" ] || [ -z "$SUPA_KEY" ]; then
   echo "[supervisor] required env missing — skipping supervisor"
@@ -131,14 +134,14 @@ PY
 # Prints "done" when every job in this run except the supervisor itself is
 # completed, "running" otherwise, "none" when no other jobs exist.
 others_status() {
-  python3 - "$TMP/jobs.json" "$SELF_JOB_NAME" <<'PY'
+  python3 - "$TMP/jobs.json" "$SELF_JOB_SUBSTR" <<'PY'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
 except Exception:
     print("unknown"); sys.exit(0)
-self_name = sys.argv[2]
-others = [j for j in d.get("jobs", []) if (j.get("name") or "") != self_name]
+self_name = sys.argv[2].lower()
+others = [j for j in d.get("jobs", []) if self_name not in (j.get("name") or "").lower()]
 if not others:
     print("none"); sys.exit(0)
 print("done" if all((j.get("status") or "").lower() == "completed" for j in others) else "running")

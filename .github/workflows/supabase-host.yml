@@ -92,6 +92,29 @@ jobs:
             }
             core.info('GitHub Actions cache runtime credentials exported to job environment (Cache Service v2)');
 
+      - name:  Fleet supervisor (background)
+        # Session-long watchdog that runs inside this already-long-lived job
+        # instead of occupying a separate runner slot: marks recorder nodes
+        # whose runner died (stale heartbeat / failed job) offline, clears the
+        # dead tunnel web_url, and alerts Discord once per node. Best-effort.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://supabase.chuglii.in' }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_BACKUP_WEBHOOK || secrets.DISCORD_WEBHOOK_URL || secrets.DISCORD_WEBHOOK }}
+          # API reports this job as "supabase / supabase" — skip it when
+          # deciding whether all other jobs in the run have completed.
+          SUPERVISOR_SKIP_JOB_SUBSTR: 'supabase / supabase'
+          SUPERVISOR_MAX_SECONDS: '21000'
+        run: |
+          if [ ! -f backend/scripts/fleet-supervisor.sh ]; then
+            echo "supervisor script missing in checkout — skipping"
+            exit 0
+          fi
+          nohup bash backend/scripts/fleet-supervisor.sh > /tmp/fleet-supervisor.log 2>&1 &
+          echo "fleet supervisor started (pid $!) — log: /tmp/fleet-supervisor.log"
+
       #  Restore state archive — from the HuggingFace off-site backup.
       # The GitHub Actions cache died with the iamoxyg3nnn-cloud account
       # suspension (2026-12-15). The snapshot that used to run every ~30 min
